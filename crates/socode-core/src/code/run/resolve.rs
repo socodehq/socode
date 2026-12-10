@@ -4,6 +4,7 @@
 //! becomes the checkout's interpreter.
 use super::config::RunConfig;
 use super::variables::{used, RunContext, Values, Variable};
+use crate::code::environments::apply_interpreter_environment;
 use crate::code::spawn::Spawn;
 use crate::code::toolchain::Toolchain;
 use crate::terminal_setup::parse_environment;
@@ -164,6 +165,10 @@ pub fn resolve(
     }
     let mut typed = split(&config.command)?;
     typed.extend(split(&config.args)?);
+    let from_python_var = matches!(
+        typed.first().map(String::as_str),
+        Some("$PYTHON" | "${PYTHON}")
+    );
     let mut words = Vec::with_capacity(typed.len());
     for word in &typed {
         words.push(values.substitute(word)?);
@@ -176,18 +181,26 @@ pub fn resolve(
     };
     let mut words = words.into_iter();
     let mut command = words.next().filter(|command| !command.is_empty());
+    let mut explicit_interpreter = None;
     if command.as_deref().is_some_and(is_bare_python) {
         // The venv's interpreter is all `activate` amounts to for Python.
         command = values.python().or(command);
-    } else if let Some(explicit) = command.as_deref() {
-        if explicit.contains(['/', '\\']) && is_python_runner(explicit) {
-            command = Some(resolve_interpreter_path(explicit, &cwd));
+    } else if !from_python_var {
+        if let Some(explicit) = command.as_deref() {
+            if explicit.contains(['/', '\\']) && is_python_runner(explicit) {
+                let resolved = resolve_interpreter_path(explicit, &cwd);
+                explicit_interpreter = Some(PathBuf::from(&resolved));
+                command = Some(resolved);
+            }
         }
     }
     let command = command.ok_or(Unresolved::Empty)?;
     let mut env = Vec::new();
     for (key, value) in parse_environment(&config.env) {
         env.push((key, values.substitute(&value)?));
+    }
+    if let Some(interpreter) = explicit_interpreter {
+        apply_interpreter_environment(&interpreter, &mut env, toolchain);
     }
     Ok(Spawn {
         label: config.label(),
@@ -232,11 +245,25 @@ fn resolve_in_shell(
     let cwd = values.substitute(config.cwd.trim())?;
     let cwd = match cwd.is_empty() {
         true => context.checkout.clone(),
-        false if Path::new(&cwd).is_absolute() => PathBuf::from(cwd),
-        false => context.checkout.join(cwd),
+        false if Path::new(&cwd).is_absolute() => clean_path(Path::new(&cwd)),
+        false => clean_path(&context.checkout.join(cwd)),
     };
     for (key, value) in parse_environment(&config.env) {
         env.push((key, values.substitute(&value)?));
+    }
+    if let Some(raw_first) = shlex::split(&line).and_then(|words| words.into_iter().next()) {
+        if !matches!(raw_first.as_str(), "$PYTHON" | "${PYTHON}") {
+            if let Ok(first) = values.substitute(&raw_first) {
+                if first.contains(['/', '\\']) && is_python_runner(&first) {
+                    let resolved = resolve_interpreter_path(&first, &cwd);
+                    apply_interpreter_environment(
+                        Path::new(&resolved),
+                        &mut env,
+                        values.toolchain(),
+                    );
+                }
+            }
+        }
     }
     Ok(Spawn {
         label: config.label(),
@@ -633,5 +660,82 @@ mod tests {
         }
         assert!(is_python_runner("./venv3.14/bin/pytest"));
         assert!(is_python_runner("py.test"));
+    }
+
+    #[test]
+    fn explicit_venv_action_preserves_env_and_isolates_virtual_env() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path();
+        let action_venv = project.join("venv3.14");
+        let project_venv = project.join(".venv");
+        std::fs::create_dir_all(action_venv.join("bin")).unwrap();
+        std::fs::write(action_venv.join("pyvenv.cfg"), "version = 3.14.0\n").unwrap();
+        std::fs::write(action_venv.join("bin/python"), "").unwrap();
+        std::fs::create_dir_all(project_venv.join("bin")).unwrap();
+        std::fs::write(project_venv.join("pyvenv.cfg"), "version = 3.12.0\n").unwrap();
+        std::fs::write(project_venv.join("bin/python"), "").unwrap();
+
+        let search_path = std::env::join_paths([
+            project_venv.join("bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+        ])
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+        let toolchain = Toolchain {
+            venv: Some(project_venv.clone()),
+            search_path: search_path.clone(),
+            ..Toolchain::default()
+        };
+        let ctx = RunContext::new(project, project);
+
+        let mut flask = config("./venv3.14/bin/python -m flask run --host=0.0.0.0 --port=5000");
+        flask.env = "FLASK_APP=hydra_aziz.py\nFLASK_ENV=development\nFLASK_DEBUG=0".into();
+        let spawn = resolve(&flask, &ctx, &toolchain).unwrap();
+        assert_eq!(
+            PathBuf::from(&spawn.command),
+            action_venv.join("bin/python")
+        );
+        assert_eq!(
+            spawn.args,
+            ["-m", "flask", "run", "--host=0.0.0.0", "--port=5000"]
+        );
+        let env_map: std::collections::HashMap<_, _> = spawn.env.into_iter().collect();
+        assert_eq!(env_map["FLASK_APP"], "hydra_aziz.py");
+        assert_eq!(env_map["FLASK_ENV"], "development");
+        assert_eq!(env_map["FLASK_DEBUG"], "0");
+        assert_eq!(
+            PathBuf::from(&env_map["VIRTUAL_ENV"]),
+            action_venv,
+            "VIRTUAL_ENV should point at the action's venv"
+        );
+        let path_entries: Vec<PathBuf> = std::env::split_paths(&env_map["PATH"]).collect();
+        assert_eq!(path_entries.first(), Some(&action_venv.join("bin")));
+        assert!(
+            !path_entries.contains(&project_venv.join("bin")),
+            "an unrelated project venv bin must not stay on PATH: {path_entries:?}"
+        );
+
+        // User-supplied VIRTUAL_ENV and PATH are never overridden.
+        let mut custom = config("./venv3.14/bin/python app.py");
+        custom.env = "VIRTUAL_ENV=/custom/env\nPATH=/custom/bin:/usr/bin".into();
+        let custom_spawn = resolve(&custom, &ctx, &toolchain).unwrap();
+        let custom_env: std::collections::HashMap<_, _> = custom_spawn.env.into_iter().collect();
+        assert_eq!(custom_env["VIRTUAL_ENV"], "/custom/env");
+        assert_eq!(custom_env["PATH"], "/custom/bin:/usr/bin");
+
+        // Another action without an explicit venv does not inherit venv3.14.
+        let other = config("$PYTHON -m pytest");
+        let other_spawn = resolve(&other, &ctx, &toolchain).unwrap();
+        assert_eq!(
+            PathBuf::from(&other_spawn.command),
+            project_venv.join("bin/python")
+        );
+        assert!(
+            other_spawn.env.is_empty(),
+            "other actions must not be affected by venv3.14: {:?}",
+            other_spawn.env
+        );
     }
 }

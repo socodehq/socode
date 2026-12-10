@@ -2,6 +2,7 @@
 //! without a terminal, and following it. Runs live in the shared registry,
 //! so the user sees an agent's runs and an agent sees the user's.
 use super::tools::{one_line, tail, untrusted, Call};
+use crate::code::environments::apply_interpreter_environment;
 use crate::code::run::{
     builtin_tasks, is_python_runner, resolve, resolve_interpreter_path, RunConfig, RunContext,
     RunId, RunInfo, RunState, StartedBy, Variable,
@@ -142,6 +143,7 @@ fn explicit(call: &Call, command: &str, toolchain: &Toolchain) -> Result<Spawn, 
         .next()
         .filter(|program| !program.is_empty())
         .ok_or("The configuration has no command.")?;
+    let mut explicit_interpreter = None;
     if matches!(typed[0].as_str(), "python" | "python3") {
         // The venv's interpreter is all `activate` amounts to for Python.
         if let Ok(interpreter) = python() {
@@ -149,6 +151,7 @@ fn explicit(call: &Call, command: &str, toolchain: &Toolchain) -> Result<Spawn, 
         }
     } else if program.contains(['/', '\\']) && is_python_runner(&program) {
         program = resolve_interpreter_path(&program, &cwd);
+        explicit_interpreter = Some(std::path::PathBuf::from(&program));
     }
     let mut env = Vec::new();
     for (key, value) in call.object("env")?.into_iter().flatten() {
@@ -165,6 +168,9 @@ fn explicit(call: &Call, command: &str, toolchain: &Toolchain) -> Result<Spawn, 
             return Err(format!("`env.{key}` cannot hold a line break or a NUL."));
         }
         env.push((key.clone(), with_python(value, &python)?));
+    }
+    if let Some(interpreter) = &explicit_interpreter {
+        apply_interpreter_environment(interpreter, &mut env, toolchain);
     }
     Ok(Spawn {
         label: command.trim().to_owned(),

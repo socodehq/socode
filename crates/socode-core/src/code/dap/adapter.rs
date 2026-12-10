@@ -8,6 +8,9 @@ use super::client::{AdapterStart, Transport};
 use super::delve::Delve;
 use super::js_debug::JsDebug;
 use super::types::DapError;
+use crate::code::environments::{
+    apply_interpreter_environment, toolchain_environment_for_interpreter,
+};
 use crate::code::run::{is_python_command, resolve_interpreter_path};
 use crate::code::spawn::Spawn;
 use crate::code::toolchain::Toolchain;
@@ -93,6 +96,9 @@ pub trait Adapter: Send + Sync {
     ) -> Result<AdapterStart, DapError> {
         self.locate(toolchain, &request.cwd)
     }
+
+    /// Adjusts `request` with `toolchain` context before starting the session.
+    fn prepare_request(&self, _request: &mut DebugRequest, _toolchain: &Toolchain) {}
 
     /// The request that debugs `spawn`, or `None` when this adapter cannot.
     fn launch(&self, spawn: &Spawn, options: &LaunchOptions) -> Option<DebugRequest>;
@@ -244,6 +250,43 @@ impl Adapter for Debugpy {
         }
         let requested = requested_python(request);
         locate_debugpy(toolchain, &request.cwd, requested.as_deref())
+    }
+
+    fn prepare_request(&self, request: &mut DebugRequest, toolchain: &Toolchain) {
+        let Some(explicit) = requested_python(request) else {
+            return;
+        };
+        let resolved = explicit.to_string_lossy().into_owned();
+        match request.arguments.get_mut("python") {
+            Some(Value::String(path)) => *path = resolved,
+            Some(Value::Array(items)) => {
+                if let Some(first) = items.first_mut() {
+                    *first = json!(resolved);
+                }
+            }
+            _ => {}
+        }
+        let mut env: Vec<(String, String)> = request
+            .arguments
+            .get("env")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .collect();
+        let before = env.len();
+        apply_interpreter_environment(&explicit, &mut env, toolchain);
+        if env.len() != before {
+            let map = request
+                .arguments
+                .entry("env".to_owned())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(object) = map.as_object_mut() {
+                for (key, value) in env.into_iter().skip(before) {
+                    object.insert(key, json!(value));
+                }
+            }
+        }
     }
 
     fn launch(&self, spawn: &Spawn, options: &LaunchOptions) -> Option<DebugRequest> {
@@ -458,13 +501,10 @@ fn locate_debugpy(
 ) -> Result<AdapterStart, DapError> {
     if let Some(explicit) = requested {
         validate_interpreter(explicit)?;
-        match can_import(explicit, cwd, &toolchain.environment, DEBUGPY) {
+        let action_env = toolchain_environment_for_interpreter(explicit, toolchain);
+        match can_import(explicit, cwd, &action_env, DEBUGPY) {
             Ok(status) if status.success() => {
-                return Ok(adapter_start(
-                    explicit.to_path_buf(),
-                    cwd,
-                    toolchain.environment.clone(),
-                ));
+                return Ok(adapter_start(explicit.to_path_buf(), cwd, action_env));
             }
             Ok(_) => {
                 // If the action's environment lacks debugpy, reuse the project's
@@ -489,7 +529,7 @@ fn locate_debugpy(
                     explicit,
                     "the action's environment",
                     cwd,
-                    &toolchain.environment,
+                    &action_env,
                 ));
             }
             Err(error) => {
@@ -1212,5 +1252,96 @@ mod tests {
             request.arguments["python"],
             json!([python.to_string_lossy()])
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_request_preserves_action_env_and_applies_explicit_venv_vars() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let action_venv = project.join("venv3.14");
+        let project_venv = project.join(".venv");
+        let action_py = action_venv.join("bin/python");
+        let project_py = project_venv.join("bin/python");
+        std::fs::create_dir_all(action_venv.join("bin")).unwrap();
+        std::fs::write(action_venv.join("pyvenv.cfg"), "version = 3.14.0\n").unwrap();
+        make_fake_python(&action_py, true, true);
+        std::fs::create_dir_all(project_venv.join("bin")).unwrap();
+        std::fs::write(project_venv.join("pyvenv.cfg"), "version = 3.12.0\n").unwrap();
+        make_fake_python(&project_py, true, true);
+
+        let search_path =
+            std::env::join_paths([project_venv.join("bin"), PathBuf::from("/usr/bin")])
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+        let toolchain = Toolchain {
+            venv: Some(project_venv.clone()),
+            search_path: search_path.clone(),
+            environment: vec![
+                (
+                    "VIRTUAL_ENV".into(),
+                    project_venv.to_string_lossy().into_owned(),
+                ),
+                ("PATH".into(), search_path),
+            ],
+            ..Toolchain::default()
+        };
+
+        let spawn = Spawn {
+            label: "Flask".into(),
+            command: "./venv3.14/bin/python".into(),
+            args: vec![
+                "-m".into(),
+                "flask".into(),
+                "run".into(),
+                "--host=0.0.0.0".into(),
+                "--port=5000".into(),
+            ],
+            cwd: project.clone(),
+            env: vec![
+                ("FLASK_APP".into(), "hydra_aziz.py".into()),
+                ("FLASK_ENV".into(), "development".into()),
+                ("FLASK_DEBUG".into(), "0".into()),
+            ],
+        };
+        let mut request = derive(&spawn, &LaunchOptions::default()).unwrap();
+        Debugpy.prepare_request(&mut request, &toolchain);
+        // Idempotent when called a second time.
+        let snapshot = request.arguments.clone();
+        Debugpy.prepare_request(&mut request, &toolchain);
+        assert_eq!(request.arguments, snapshot);
+
+        let env = request.arguments["env"].as_object().unwrap();
+        assert_eq!(env["FLASK_APP"], json!("hydra_aziz.py"));
+        assert_eq!(env["FLASK_ENV"], json!("development"));
+        assert_eq!(env["FLASK_DEBUG"], json!("0"));
+        assert_eq!(env["VIRTUAL_ENV"], json!(action_venv.to_string_lossy()));
+        let path_entries: Vec<PathBuf> =
+            std::env::split_paths(env["PATH"].as_str().unwrap()).collect();
+        assert_eq!(path_entries.first(), Some(&action_venv.join("bin")));
+        assert!(!path_entries.contains(&project_venv.join("bin")));
+
+        // User-supplied VIRTUAL_ENV / PATH are preserved untouched.
+        let mut custom_request = derive(
+            &Spawn {
+                env: vec![
+                    ("VIRTUAL_ENV".into(), "/custom/venv".into()),
+                    ("PATH".into(), "/custom/bin".into()),
+                ],
+                ..spawn
+            },
+            &LaunchOptions::default(),
+        )
+        .unwrap();
+        Debugpy.prepare_request(&mut custom_request, &toolchain);
+        let custom_env = custom_request.arguments["env"].as_object().unwrap();
+        assert_eq!(custom_env["VIRTUAL_ENV"], json!("/custom/venv"));
+        assert_eq!(custom_env["PATH"], json!("/custom/bin"));
+
+        // Adapter spawned for the action's interpreter also gets action_venv's env.
+        let start = Debugpy.locate_for(&toolchain, &request).unwrap();
+        let adapter_env: std::collections::HashMap<_, _> = start.env.into_iter().collect();
+        assert_eq!(PathBuf::from(&adapter_env["VIRTUAL_ENV"]), action_venv);
     }
 }
