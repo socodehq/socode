@@ -165,7 +165,7 @@ impl Manager {
                 request.adapter
             ))
         })?;
-        let start = adapter.locate(toolchain, &request.cwd)?;
+        let start = adapter.locate_for(toolchain, &request)?;
         let (client, incoming) = Client::start(&start)?;
         let endpoint = match &start.transport {
             Transport::Tcp { host, port } => Some((host.clone(), *port)),

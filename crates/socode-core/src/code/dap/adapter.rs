@@ -8,6 +8,7 @@ use super::client::{AdapterStart, Transport};
 use super::delve::Delve;
 use super::js_debug::JsDebug;
 use super::types::DapError;
+use crate::code::run::{is_python_command, resolve_interpreter_path};
 use crate::code::spawn::Spawn;
 use crate::code::toolchain::Toolchain;
 use serde_json::{json, Map, Value};
@@ -82,6 +83,16 @@ pub trait Adapter: Send + Sync {
     /// The adapter process for this toolchain, or which tool is missing.
     /// May run the interpreter briefly; not for the interface thread.
     fn locate(&self, toolchain: &Toolchain, cwd: &Path) -> Result<AdapterStart, DapError>;
+
+    /// The adapter process for `request`, defaulting to [`Self::locate`].
+    /// May run the interpreter briefly; not for the interface thread.
+    fn locate_for(
+        &self,
+        toolchain: &Toolchain,
+        request: &DebugRequest,
+    ) -> Result<AdapterStart, DapError> {
+        self.locate(toolchain, &request.cwd)
+    }
 
     /// The request that debugs `spawn`, or `None` when this adapter cannot.
     fn launch(&self, spawn: &Spawn, options: &LaunchOptions) -> Option<DebugRequest>;
@@ -217,58 +228,22 @@ impl Adapter for Debugpy {
     }
 
     fn locate(&self, toolchain: &Toolchain, cwd: &Path) -> Result<AdapterStart, DapError> {
-        let python = toolchain.python().ok_or_else(|| DapError::ToolMissing {
-            tool: "python".into(),
-            hint: "Create a virtual environment in the project or put python3 on the PATH.".into(),
-        })?;
-        // Asked of the interpreter itself: only it knows what it can import.
-        let can_import = |module: &str| {
-            let mut probe = Command::new(&python);
-            probe
-                .args([
-                    "-c",
-                    &format!("import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('{module}') else 3)"),
-                ])
-                .envs(toolchain.environment.iter().map(|(key, value)| (key, value)))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            crate::process::configure_child(&mut probe);
-            crate::process::status(&mut probe)
-        };
-        match can_import(DEBUGPY) {
-            Ok(status) if status.success() => {}
-            Ok(_) => {
-                // An environment made by `uv venv` has no pip to ask.
-                let hint = match can_import("pip") {
-                    Ok(status) if !status.success() => format!(
-                        "Install it in the project's environment: uv pip install --python {} debugpy",
-                        python.display()
-                    ),
-                    _ => format!(
-                        "Install it in the project's environment: {} -m pip install debugpy",
-                        python.display()
-                    ),
-                };
-                return Err(DapError::ToolMissing {
-                    tool: DEBUGPY.into(),
-                    hint,
-                });
-            }
-            Err(error) => {
-                return Err(DapError::Start(format!(
-                    "Could not run {}: {error}.",
-                    python.display()
-                )));
-            }
+        locate_debugpy(toolchain, cwd, None)
+    }
+
+    fn locate_for(
+        &self,
+        toolchain: &Toolchain,
+        request: &DebugRequest,
+    ) -> Result<AdapterStart, DapError> {
+        if !request.cwd.is_dir() {
+            return Err(DapError::Start(format!(
+                "The working directory {} does not exist.",
+                request.cwd.display()
+            )));
         }
-        Ok(AdapterStart {
-            program: python,
-            args: vec!["-m".into(), "debugpy.adapter".into()],
-            cwd: cwd.to_path_buf(),
-            env: toolchain.environment.clone(),
-            transport: Transport::Stdio,
-        })
+        let requested = requested_python(request);
+        locate_debugpy(toolchain, &request.cwd, requested.as_deref())
     }
 
     fn launch(&self, spawn: &Spawn, options: &LaunchOptions) -> Option<DebugRequest> {
@@ -364,6 +339,189 @@ impl Adapter for Debugpy {
     }
 }
 
+fn requested_python(request: &DebugRequest) -> Option<PathBuf> {
+    let raw = match request.arguments.get("python")? {
+        Value::String(path) => path.as_str(),
+        Value::Array(items) => items.first()?.as_str()?,
+        _ => return None,
+    };
+    if raw.trim().is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(resolve_interpreter_path(raw, &request.cwd)))
+}
+
+fn validate_interpreter(path: &Path) -> Result<(), DapError> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => Err(DapError::Start(format!(
+            "{} is a directory, not a Python interpreter.",
+            path.display()
+        ))),
+        Ok(meta) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if meta.permissions().mode() & 0o111 == 0 {
+                    return Err(DapError::Start(format!(
+                        "The Python interpreter {} is not executable.",
+                        path.display()
+                    )));
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = meta;
+            Ok(())
+        }
+        Err(_) => {
+            if std::fs::symlink_metadata(path).is_ok() {
+                Err(DapError::Start(format!(
+                    "The Python interpreter {} is a broken link.",
+                    path.display()
+                )))
+            } else {
+                Err(DapError::Start(format!(
+                    "The Python interpreter {} was not found.",
+                    path.display()
+                )))
+            }
+        }
+    }
+}
+
+/// Asked of the interpreter itself: only it knows what it can import.
+fn can_import(
+    python: &Path,
+    cwd: &Path,
+    env: &[(String, String)],
+    module: &str,
+) -> std::io::Result<std::process::ExitStatus> {
+    let mut probe = Command::new(python);
+    probe
+        .args([
+            "-c",
+            &format!(
+                "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('{module}') else 3)"
+            ),
+        ])
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if cwd.is_dir() {
+        probe.current_dir(cwd);
+    }
+    crate::process::configure_child(&mut probe);
+    crate::process::status(&mut probe)
+}
+
+fn format_hint_path(path: &Path) -> String {
+    let shown = path.display().to_string();
+    shlex::try_quote(&shown)
+        .map(|quoted| quoted.into_owned())
+        .unwrap_or(shown)
+}
+
+fn missing_debugpy_error(
+    python: &Path,
+    scope: &str,
+    cwd: &Path,
+    env: &[(String, String)],
+) -> DapError {
+    let shown = format_hint_path(python);
+    // An environment made by `uv venv` has no pip to ask.
+    let hint = match can_import(python, cwd, env, "pip") {
+        Ok(status) if !status.success() => {
+            format!("Install it in {scope}: uv pip install --python {shown} debugpy")
+        }
+        _ => format!("Install it in {scope}: {shown} -m pip install debugpy"),
+    };
+    DapError::ToolMissing {
+        tool: DEBUGPY.into(),
+        hint,
+    }
+}
+
+fn adapter_start(python: PathBuf, cwd: &Path, env: Vec<(String, String)>) -> AdapterStart {
+    AdapterStart {
+        program: python,
+        args: vec!["-m".into(), "debugpy.adapter".into()],
+        cwd: cwd.to_path_buf(),
+        env,
+        transport: Transport::Stdio,
+    }
+}
+
+fn locate_debugpy(
+    toolchain: &Toolchain,
+    cwd: &Path,
+    requested: Option<&Path>,
+) -> Result<AdapterStart, DapError> {
+    if let Some(explicit) = requested {
+        validate_interpreter(explicit)?;
+        match can_import(explicit, cwd, &toolchain.environment, DEBUGPY) {
+            Ok(status) if status.success() => {
+                return Ok(adapter_start(
+                    explicit.to_path_buf(),
+                    cwd,
+                    toolchain.environment.clone(),
+                ));
+            }
+            Ok(_) => {
+                // If the action's environment lacks debugpy, reuse the project's
+                // virtual environment as the adapter interpreter when it has
+                // debugpy (the debuggee still runs under the action's interpreter).
+                // Never fall back to a system Python outside the project.
+                if let Some(project_python) = toolchain
+                    .venv_python()
+                    .filter(|project_python| project_python != explicit)
+                {
+                    if can_import(&project_python, cwd, &toolchain.environment, DEBUGPY)
+                        .is_ok_and(|status| status.success())
+                    {
+                        return Ok(adapter_start(
+                            project_python,
+                            cwd,
+                            toolchain.environment.clone(),
+                        ));
+                    }
+                }
+                return Err(missing_debugpy_error(
+                    explicit,
+                    "the action's environment",
+                    cwd,
+                    &toolchain.environment,
+                ));
+            }
+            Err(error) => {
+                return Err(DapError::Start(format!(
+                    "Could not run {}: {error}.",
+                    explicit.display()
+                )));
+            }
+        }
+    }
+
+    let python = toolchain.python().ok_or_else(|| DapError::ToolMissing {
+        tool: "python".into(),
+        hint: "Create a virtual environment in the project or put python3 on the PATH.".into(),
+    })?;
+    match can_import(&python, cwd, &toolchain.environment, DEBUGPY) {
+        Ok(status) if status.success() => {
+            Ok(adapter_start(python, cwd, toolchain.environment.clone()))
+        }
+        Ok(_) => Err(missing_debugpy_error(
+            &python,
+            "the project's environment",
+            cwd,
+            &toolchain.environment,
+        )),
+        Err(error) => Err(DapError::Start(format!(
+            "Could not run {}: {error}.",
+            python.display()
+        ))),
+    }
+}
+
 fn common_arguments(label: &str, options: &LaunchOptions) -> Map<String, Value> {
     let mut arguments = Map::new();
     arguments.insert("name".into(), json!(label));
@@ -390,18 +548,20 @@ struct PythonTarget {
 
 fn file_name(command: &str) -> &str {
     let name = command.rsplit(['/', '\\']).next().unwrap_or(command);
-    name.strip_suffix(".exe").unwrap_or(name)
+    if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".exe") {
+        &name[..name.len() - 4]
+    } else {
+        name
+    }
 }
 
-fn is_python(name: &str) -> bool {
-    let Some(version) = name.strip_prefix("python") else {
-        return false;
-    };
-    version.is_empty()
-        || version == "w"
-        || version
-            .split('.')
-            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+fn sibling_python(runner_path: &Path) -> Option<String> {
+    let folder = runner_path.parent()?;
+    ["python", "python3", "python.exe"]
+        .iter()
+        .map(|name| folder.join(name))
+        .find(|candidate| candidate.is_file())
+        .map(|path| path.to_string_lossy().into_owned())
 }
 
 /// Reads a command line the way the interpreter would, as far as needed to
@@ -409,17 +569,28 @@ fn is_python(name: &str) -> bool {
 fn python_target(spawn: &Spawn) -> Option<PythonTarget> {
     let name = file_name(&spawn.command);
     if matches!(name, "pytest" | "py.test") {
+        let interpreter = spawn
+            .command
+            .contains(['/', '\\'])
+            .then(|| {
+                let resolved = resolve_interpreter_path(&spawn.command, &spawn.cwd);
+                sibling_python(Path::new(&resolved))
+            })
+            .flatten();
         return Some(PythonTarget {
-            interpreter: None,
+            interpreter,
             interpreter_args: Vec::new(),
             what: What::Module("pytest".into()),
             args: spawn.args.clone(),
         });
     }
-    if !is_python(name) {
+    if !is_python_command(&spawn.command) {
         return None;
     }
-    let interpreter = (name != spawn.command).then(|| spawn.command.clone());
+    let interpreter = spawn
+        .command
+        .contains(['/', '\\'])
+        .then(|| resolve_interpreter_path(&spawn.command, &spawn.cwd));
     let mut interpreter_args = Vec::new();
     let mut rest = spawn.args.iter();
     let what = loop {
@@ -696,5 +867,350 @@ mod tests {
             Debugpy.locate(&none, root.path()),
             Err(DapError::ToolMissing { tool, .. }) if tool == "python"
         ));
+    }
+
+    #[cfg(unix)]
+    fn make_fake_python(path: &Path, has_debugpy: bool, has_pip: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let debugpy_code = if has_debugpy { 0 } else { 3 };
+        let pip_code = if has_pip { 0 } else { 3 };
+        let script = format!(
+            "#!/bin/sh\ncase \"$2\" in\n  *\"'debugpy'\"*) exit {debugpy_code};;\n  *\"'pip'\"*) exit {pip_code};;\nesac\nexit 0\n"
+        );
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn relative_and_explicit_python_targets_resolve_against_spawn_cwd() {
+        let cases: &[(&str, &[&str], &str, &str, &str, &[&str])] = &[
+            (
+                "./venv3.14/bin/python",
+                &["-m", "flask", "run", "--host=0.0.0.0", "--port=5000"],
+                "/p/backend",
+                "module",
+                "flask",
+                &["run", "--host=0.0.0.0", "--port=5000"],
+            ),
+            (
+                "./venv3.14/bin/python",
+                &["app.py", "--debug"],
+                "/p/my app",
+                "program",
+                "app.py",
+                &["--debug"],
+            ),
+            (
+                "./venv3.14/bin/python",
+                &["-m", "pytest", "-k", "test_one"],
+                "/p",
+                "module",
+                "pytest",
+                &["-k", "test_one"],
+            ),
+            (
+                "../venv3.14/bin/python",
+                &["-m", "my_module", "arg1"],
+                "/p/sub",
+                "module",
+                "my_module",
+                &["arg1"],
+            ),
+        ];
+        for (command, args, cwd, key, value, rest) in cases {
+            let spawn = Spawn {
+                label: "Run".into(),
+                command: (*command).into(),
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+                cwd: PathBuf::from(cwd),
+                env: vec![("FLASK_APP".into(), "app.py".into())],
+            };
+            let request = derive(&spawn, &LaunchOptions::default()).unwrap();
+            assert_eq!(request.arguments[*key], json!(value));
+            assert_eq!(request.arguments["args"], json!(rest));
+            let expected_python = resolve_interpreter_path(command, Path::new(cwd));
+            assert_eq!(request.arguments["python"], json!([expected_python]));
+            assert_eq!(request.arguments["env"], json!({ "FLASK_APP": "app.py" }));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_for_uses_the_actions_interpreter_without_requiring_system_debugpy() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("my project");
+        std::fs::create_dir_all(&project).unwrap();
+
+        // System python has NO debugpy.
+        let sys_bin = root.path().join("sys/bin");
+        make_fake_python(&sys_bin.join("python3"), false, true);
+
+        // Action's custom venv (with a non-standard name and spaces in parent) HAS debugpy.
+        let action_python = project.join("venv3.14/bin/python");
+        make_fake_python(&action_python, true, true);
+
+        let toolchain = Toolchain::with_search_path(
+            &crate::terminal_setup::TerminalSetup::default(),
+            &project,
+            &project,
+            &sys_bin.to_string_lossy(),
+        );
+        // Automatic discovery does not see venv3.14, so toolchain falls back to system python3.
+        assert_eq!(toolchain.venv, None);
+        assert_eq!(toolchain.python(), Some(sys_bin.join("python3")));
+
+        let spawn = Spawn {
+            label: "Flask".into(),
+            command: "./venv3.14/bin/python".into(),
+            args: vec!["-m".into(), "flask".into(), "run".into()],
+            cwd: project.clone(),
+            env: vec![("FLASK_APP".into(), "app.py".into())],
+        };
+        let request = derive(&spawn, &LaunchOptions::default()).unwrap();
+        assert_eq!(
+            request.arguments["python"],
+            json!([action_python.to_string_lossy()])
+        );
+
+        let start = Debugpy.locate_for(&toolchain, &request).unwrap();
+        assert_eq!(start.program, action_python);
+        assert_eq!(start.args, ["-m", "debugpy.adapter"]);
+        assert_eq!(start.cwd, project);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_for_uses_project_venv_as_adapter_when_action_venv_lacks_debugpy() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+
+        // Project .venv has debugpy.
+        std::fs::create_dir_all(project.join(".venv/bin")).unwrap();
+        std::fs::write(project.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        let project_python = project.join(".venv/bin/python");
+        make_fake_python(&project_python, true, true);
+
+        // Action's venv3.14 does NOT have debugpy.
+        let action_python = project.join("venv3.14/bin/python");
+        make_fake_python(&action_python, false, true);
+
+        let toolchain = Toolchain::with_search_path(
+            &crate::terminal_setup::TerminalSetup::default(),
+            &project,
+            &project,
+            "/usr/bin:/bin",
+        );
+        assert_eq!(toolchain.venv_python(), Some(project_python.clone()));
+
+        let spawn = Spawn {
+            label: "Flask".into(),
+            command: "./venv3.14/bin/python".into(),
+            args: vec!["-m".into(), "flask".into(), "run".into()],
+            cwd: project.clone(),
+            env: Vec::new(),
+        };
+        let request = derive(&spawn, &LaunchOptions::default()).unwrap();
+        // Adapter runs under project's .venv, debuggee still runs under action's venv3.14.
+        let start = Debugpy.locate_for(&toolchain, &request).unwrap();
+        assert_eq!(start.program, project_python);
+        assert_eq!(
+            request.arguments["python"],
+            json!([action_python.to_string_lossy()])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_for_reports_missing_debugpy_in_action_env_without_falling_back_to_system() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("my app");
+        std::fs::create_dir_all(&project).unwrap();
+
+        // System python HAS debugpy, but there is no project venv.
+        let sys_bin = root.path().join("sys/bin");
+        make_fake_python(&sys_bin.join("python3"), true, true);
+
+        // Action's venv3.14 has NO debugpy (with pip, then without pip).
+        let action_python = project.join("venv3.14/bin/python");
+        make_fake_python(&action_python, false, true);
+
+        let toolchain = Toolchain::with_search_path(
+            &crate::terminal_setup::TerminalSetup::default(),
+            &project,
+            &project,
+            &sys_bin.to_string_lossy(),
+        );
+        let spawn = Spawn {
+            label: "Flask".into(),
+            command: "./venv3.14/bin/python".into(),
+            args: vec!["-m".into(), "flask".into(), "run".into()],
+            cwd: project.clone(),
+            env: Vec::new(),
+        };
+        let request = derive(&spawn, &LaunchOptions::default()).unwrap();
+        match Debugpy.locate_for(&toolchain, &request) {
+            Err(DapError::ToolMissing { tool, hint }) => {
+                assert_eq!(tool, "debugpy");
+                assert!(hint.contains("action's environment"), "{hint}");
+                assert!(hint.contains("venv3.14/bin/python"), "{hint}");
+                assert!(hint.contains("-m pip install debugpy"), "{hint}");
+                // Space in path is quoted so copy/paste works.
+                assert!(hint.contains('\''), "{hint}");
+            }
+            other => panic!("expected missing debugpy for action env, got {other:?}"),
+        }
+
+        // Without pip (`uv venv`), hint suggests uv pip install targeting action's interpreter.
+        make_fake_python(&action_python, false, false);
+        match Debugpy.locate_for(&toolchain, &request) {
+            Err(DapError::ToolMissing { hint, .. }) => {
+                assert!(hint.contains("uv pip install --python "), "{hint}");
+                assert!(hint.contains("venv3.14/bin/python"), "{hint}");
+            }
+            other => panic!("expected uv hint, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_for_rejects_missing_or_invalid_interpreters_and_bad_cwd() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let sys_bin = root.path().join("sys/bin");
+        make_fake_python(&sys_bin.join("python3"), true, true);
+        let toolchain = Toolchain::with_search_path(
+            &crate::terminal_setup::TerminalSetup::default(),
+            &project,
+            &project,
+            &sys_bin.to_string_lossy(),
+        );
+
+        // Missing interpreter: never falls back to system python3.
+        let missing = derive(
+            &Spawn {
+                label: "Run".into(),
+                command: "./missing/bin/python".into(),
+                args: vec!["app.py".into()],
+                cwd: project.clone(),
+                env: Vec::new(),
+            },
+            &LaunchOptions::default(),
+        )
+        .unwrap();
+        let err = Debugpy.locate_for(&toolchain, &missing).unwrap_err();
+        assert!(
+            matches!(&err, DapError::Start(msg) if msg.contains("missing/bin/python") && msg.contains("was not found")),
+            "{err:?}"
+        );
+
+        // Directory instead of executable.
+        let dir_py = project.join("dir_venv/bin/python");
+        std::fs::create_dir_all(&dir_py).unwrap();
+        let dir_req = derive(
+            &Spawn {
+                label: "Run".into(),
+                command: "./dir_venv/bin/python".into(),
+                args: vec!["app.py".into()],
+                cwd: project.clone(),
+                env: Vec::new(),
+            },
+            &LaunchOptions::default(),
+        )
+        .unwrap();
+        let err = Debugpy.locate_for(&toolchain, &dir_req).unwrap_err();
+        assert!(
+            matches!(&err, DapError::Start(msg) if msg.contains("directory")),
+            "{err:?}"
+        );
+
+        // Non-executable file.
+        let nonexec = project.join("noexec/bin/python");
+        std::fs::create_dir_all(nonexec.parent().unwrap()).unwrap();
+        std::fs::write(&nonexec, "").unwrap();
+        std::fs::set_permissions(&nonexec, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let nonexec_req = derive(
+            &Spawn {
+                label: "Run".into(),
+                command: "./noexec/bin/python".into(),
+                args: vec!["app.py".into()],
+                cwd: project.clone(),
+                env: Vec::new(),
+            },
+            &LaunchOptions::default(),
+        )
+        .unwrap();
+        let err = Debugpy.locate_for(&toolchain, &nonexec_req).unwrap_err();
+        assert!(
+            matches!(&err, DapError::Start(msg) if msg.contains("not executable")),
+            "{err:?}"
+        );
+
+        // Broken symlink.
+        let broken = project.join("broken/bin/python");
+        std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(root.path().join("gone"), &broken).unwrap();
+        let broken_req = derive(
+            &Spawn {
+                label: "Run".into(),
+                command: "./broken/bin/python".into(),
+                args: vec!["app.py".into()],
+                cwd: project.clone(),
+                env: Vec::new(),
+            },
+            &LaunchOptions::default(),
+        )
+        .unwrap();
+        let err = Debugpy.locate_for(&toolchain, &broken_req).unwrap_err();
+        assert!(
+            matches!(&err, DapError::Start(msg) if msg.contains("broken link")),
+            "{err:?}"
+        );
+
+        // Invalid working directory.
+        let bad_cwd = derive(
+            &Spawn {
+                label: "Run".into(),
+                command: "python".into(),
+                args: vec!["app.py".into()],
+                cwd: project.join("no-such-folder"),
+                env: Vec::new(),
+            },
+            &LaunchOptions::default(),
+        )
+        .unwrap();
+        let err = Debugpy.locate_for(&toolchain, &bad_cwd).unwrap_err();
+        assert!(
+            matches!(&err, DapError::Start(msg) if msg.contains("working directory") && msg.contains("does not exist")),
+            "{err:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pytest_path_in_a_venv_uses_its_sibling_python() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("venv3.14/bin");
+        let python = bin.join("python");
+        let pytest = bin.join("pytest");
+        make_fake_python(&python, true, true);
+        std::fs::write(&pytest, "#!/bin/sh\n").unwrap();
+        let spawn = Spawn {
+            label: "Tests".into(),
+            command: "./venv3.14/bin/pytest".into(),
+            args: vec!["-q".into()],
+            cwd: root.path().to_path_buf(),
+            env: Vec::new(),
+        };
+        let request = derive(&spawn, &LaunchOptions::default()).unwrap();
+        assert_eq!(request.arguments["module"], json!("pytest"));
+        assert_eq!(request.arguments["args"], json!(["-q"]));
+        assert_eq!(
+            request.arguments["python"],
+            json!([python.to_string_lossy()])
+        );
     }
 }
