@@ -148,6 +148,31 @@ pub fn resolve_interpreter_path(command: &str, cwd: &Path) -> String {
     resolved.to_string_lossy().into_owned()
 }
 
+/// Turns a Python run configuration into the non-shell configuration a
+/// debugger can launch directly. A shell configuration qualifies only when
+/// it is a plain Python command line with no pipes, lists, redirections,
+/// command substitutions, or multiple lines.
+pub fn debuggable_python(config: &RunConfig) -> Option<RunConfig> {
+    let line = format!("{} {}", config.command.trim(), config.args.trim());
+    let words = shlex::split(&line)?;
+    let first = words.first()?;
+    let python = matches!(first.as_str(), "$PYTHON" | "${PYTHON}") || is_python_runner(first);
+    if !python {
+        return None;
+    }
+    if !config.shell {
+        return Some(config.clone());
+    }
+    let shell_only = ["|", "||", "&&", ";", "&", ">", ">>", "<", "2>", "2>&1"];
+    let plain = !words.iter().any(|word| shell_only.contains(&word.as_str()))
+        && !line.contains(['`', '\n', '\r'])
+        && !line.contains("$(");
+    plain.then(|| RunConfig {
+        shell: false,
+        ..config.clone()
+    })
+}
+
 /// The process `config` starts in `context`. The result's `env` holds only
 /// the configuration's own variables; whoever starts the process applies
 /// `toolchain.environment` first.
@@ -737,5 +762,36 @@ mod tests {
             "other actions must not be affected by venv3.14: {:?}",
             other_spawn.env
         );
+    }
+
+    #[test]
+    fn debuggable_python_accepts_explicit_venvs_and_rejects_shell_syntax() {
+        let shell = |command: &str| RunConfig {
+            command: command.into(),
+            shell: true,
+            ..RunConfig::default()
+        };
+        for valid in [
+            "./venv3.14/bin/python -m flask run --host=0.0.0.0 --port=5000",
+            "\"./my venv/bin/python\" app.py",
+            "'venv3.14\\Scripts\\python.exe' -m my_module",
+            "./venv3.14/bin/pytest -q",
+            "$PYTHON -m pytest",
+            "${PYTHON} app.py",
+            "python3.14 app.py",
+        ] {
+            let plain = debuggable_python(&shell(valid)).expect(valid);
+            assert!(!plain.shell, "{valid}");
+        }
+        for rejected in [
+            "python3-config --includes",
+            "./venv3.14/bin/python app.py | tee out.log",
+            "./venv3.14/bin/python app.py && echo done",
+            "./venv3.14/bin/python $(echo app.py)",
+            "./venv3.14/bin/python app.py\necho done",
+            "npm run dev",
+        ] {
+            assert!(debuggable_python(&shell(rejected)).is_none(), "{rejected}");
+        }
     }
 }

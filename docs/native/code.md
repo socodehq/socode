@@ -127,8 +127,13 @@ an `__init__.py`, the checkout being the limit.
 `Unresolved::Needs(Variable)` means the context lacks a value: the configuration is **not
 offered** (`offered(&ProjectRuns, &RunContext, &Toolchain)` filters the list); `Empty` and
 `Unbalanced` are mistakes to show in settings (`Display` gives the sentence). `Spawn::env`
-holds only the configuration's variables; the starter applies `Toolchain::environment`
-first. A program that is exactly `python` or `python3` becomes the checkout's interpreter.
+holds only the configuration's variables, plus `VIRTUAL_ENV` and `PATH` when the command
+explicitly names an interpreter inside a virtual environment (without overriding user-set
+variables); the starter applies `Toolchain::environment` first. A program that is exactly
+`python` or `python3` becomes the checkout's interpreter; an explicit Python or pytest path
+such as `./venv3.14/bin/python` is resolved lexically against the action's effective `cwd`
+without following symlinks. `debuggable_python(&RunConfig)` unwraps a plain shell Python
+action into a non-shell configuration for all debug entry points.
 
 **Built-in tasks.** `builtin_tasks(&RunContext, TestRunner) -> Vec<RunConfig>` for the
 focused file, most specific first; `ProjectRuns::test_runner` is `Pytest` (default) or
@@ -332,9 +337,14 @@ files hold its breakpoints (`languages()`; `dap::debugs(language)` asks all of t
 `DEBUGGABLE` finishes "there is a debugger for …") and whether it only launches
 (`launcher()`). LLDB would be one more `impl Adapter`.
 
-- **`Debugpy`** runs `<Toolchain::python()> -m debugpy.adapter` over stdio after asking
-  that interpreter whether `debugpy` is importable; if not, `DapError::ToolMissing { tool:
-  "debugpy", hint: "… -m pip install debugpy" }`.
+- **`Debugpy`** runs `<python> -m debugpy.adapter` over stdio through `Adapter::locate_for`.
+  When the launch request names an explicit interpreter path (`python`), it validates that
+  interpreter, checks `debugpy` there first (falling back to the project's own virtual
+  environment for the adapter alone if the action's environment lacks `debugpy`, never to
+  the system Python), and always launches the debuggee with the action's interpreter and
+  virtual environment variables (`Adapter::prepare_request`). When no interpreter is named,
+  it uses `Toolchain::python()`. If `debugpy` is missing, `DapError::ToolMissing { tool:
+  "debugpy", hint }` names the checked environment and its install command.
 - **`Delve`** (`delve.rs`) runs `dlv dap --listen=127.0.0.1:<port>` (`go_tool("dlv")`) in
   the run's folder and connects to it. `go run [build flags] <package|files> [args]`
   becomes `mode: debug`, `go test [flags] [package]` `mode: test` with the test flags as

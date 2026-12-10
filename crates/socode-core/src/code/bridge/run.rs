@@ -4,8 +4,8 @@
 use super::tools::{one_line, tail, untrusted, Call};
 use crate::code::environments::apply_interpreter_environment;
 use crate::code::run::{
-    builtin_tasks, is_python_runner, resolve, resolve_interpreter_path, RunConfig, RunContext,
-    RunId, RunInfo, RunState, StartedBy, Variable,
+    builtin_tasks, debuggable_python, is_python_runner, resolve, resolve_interpreter_path,
+    RunConfig, RunContext, RunId, RunInfo, RunState, StartedBy, Variable,
 };
 use crate::code::spawn::Spawn;
 use crate::code::toolchain::Toolchain;
@@ -34,9 +34,18 @@ fn run_context(call: &Call) -> Result<RunContext, String> {
     Ok(context)
 }
 
-/// What `run_start` and `debug_start` are asked to start, resolved for the
-/// session's checkout.
+/// What `run_start` is asked to start, resolved for the session's checkout.
 pub(super) fn target(call: &Call) -> Result<(Spawn, Toolchain), String> {
+    target_for(call, false)
+}
+
+/// What `debug_start` is asked to debug, unwrapping a plain shell Python
+/// action the same way the interface does.
+pub(super) fn debug_target(call: &Call) -> Result<(Spawn, Toolchain), String> {
+    target_for(call, true)
+}
+
+fn target_for(call: &Call, debug: bool) -> Result<(Spawn, Toolchain), String> {
     let context = run_context(call)?;
     let toolchain = call.context.toolchain();
     let config = match (call.text("command")?, call.text("name")?) {
@@ -71,7 +80,12 @@ pub(super) fn target(call: &Call) -> Result<(Spawn, Toolchain), String> {
             }
         }
     };
-    let spawn = resolve(&config, &context, &toolchain).map_err(|error| error.to_string())?;
+    let asked = if debug && config.shell {
+        debuggable_python(&config).unwrap_or(config)
+    } else {
+        config
+    };
+    let spawn = resolve(&asked, &context, &toolchain).map_err(|error| error.to_string())?;
     Ok((spawn, toolchain))
 }
 
@@ -138,6 +152,10 @@ fn explicit(call: &Call, command: &str, toolchain: &Toolchain) -> Result<Spawn, 
         }
         None => call.context.checkout.clone(),
     };
+    let from_python_var = matches!(
+        typed.first().map(String::as_str),
+        Some("$PYTHON" | "${PYTHON}")
+    );
     let mut words = words.into_iter();
     let mut program = words
         .next()
@@ -149,7 +167,7 @@ fn explicit(call: &Call, command: &str, toolchain: &Toolchain) -> Result<Spawn, 
         if let Ok(interpreter) = python() {
             program = interpreter;
         }
-    } else if program.contains(['/', '\\']) && is_python_runner(&program) {
+    } else if !from_python_var && program.contains(['/', '\\']) && is_python_runner(&program) {
         program = resolve_interpreter_path(&program, &cwd);
         explicit_interpreter = Some(std::path::PathBuf::from(&program));
     }

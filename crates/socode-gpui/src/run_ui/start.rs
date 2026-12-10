@@ -360,11 +360,12 @@ pub(super) fn begin_in(request: Request, tab: Option<GroupTab>, cx: &mut App) ->
         let (resolved, config) = match target {
             Target::Spawn(spawn) => (Ok(spawn), None),
             Target::Config { config, context } => {
-                let (asked, folder, project) = (
-                    config.clone(),
-                    checkout.folder.clone(),
-                    checkout.project.clone(),
-                );
+                let asked = if debug && config.shell {
+                    run::debuggable_python(&config).unwrap_or_else(|| config.clone())
+                } else {
+                    config.clone()
+                };
+                let (folder, project) = (checkout.folder.clone(), checkout.project.clone());
                 // Finding the interpreter reads the disk.
                 let resolved = cx
                     .background_executor()
