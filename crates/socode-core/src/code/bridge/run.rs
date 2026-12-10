@@ -3,7 +3,8 @@
 //! so the user sees an agent's runs and an agent sees the user's.
 use super::tools::{one_line, tail, untrusted, Call};
 use crate::code::run::{
-    builtin_tasks, resolve, RunConfig, RunContext, RunId, RunInfo, RunState, StartedBy, Variable,
+    builtin_tasks, is_python_runner, resolve, resolve_interpreter_path, RunConfig, RunContext,
+    RunId, RunInfo, RunState, StartedBy, Variable,
 };
 use crate::code::spawn::Spawn;
 use crate::code::toolchain::Toolchain;
@@ -126,17 +127,6 @@ fn explicit(call: &Call, command: &str, toolchain: &Toolchain) -> Result<Spawn, 
     for word in &typed {
         words.push(with_python(word, &python)?);
     }
-    let mut words = words.into_iter();
-    let mut program = words
-        .next()
-        .filter(|program| !program.is_empty())
-        .ok_or("The configuration has no command.")?;
-    if matches!(typed[0].as_str(), "python" | "python3") {
-        // The venv's interpreter is all `activate` amounts to for Python.
-        if let Ok(interpreter) = python() {
-            program = interpreter;
-        }
-    }
     let cwd = match call.text("cwd")? {
         Some(cwd) => {
             let folder = call.path(cwd)?;
@@ -147,6 +137,19 @@ fn explicit(call: &Call, command: &str, toolchain: &Toolchain) -> Result<Spawn, 
         }
         None => call.context.checkout.clone(),
     };
+    let mut words = words.into_iter();
+    let mut program = words
+        .next()
+        .filter(|program| !program.is_empty())
+        .ok_or("The configuration has no command.")?;
+    if matches!(typed[0].as_str(), "python" | "python3") {
+        // The venv's interpreter is all `activate` amounts to for Python.
+        if let Ok(interpreter) = python() {
+            program = interpreter;
+        }
+    } else if program.contains(['/', '\\']) && is_python_runner(&program) {
+        program = resolve_interpreter_path(&program, &cwd);
+    }
     let mut env = Vec::new();
     for (key, value) in call.object("env")?.into_iter().flatten() {
         let value = value
