@@ -3708,7 +3708,7 @@ mod tests {
                     // Opened in a project, the others are filtered out: only
                     // it is asked about, however many the workspace holds.
                     inbox.state.filters.hidden_projects =
-                        super::super::other_projects(&inbox.projects, &home);
+                        model::other_projects(&inbox.projects, &home);
                     assert_eq!(inbox.fetch_projects(), vec![home.clone()]);
                     let scoped = inbox.fetch_scope();
                     // Showing another project in the filter fetches it too,
@@ -3734,7 +3734,7 @@ mod tests {
                     let home = PathBuf::from("/work/home");
                     let other = PathBuf::from("/work/other");
                     assert_eq!(
-                        super::super::other_projects(&[home.clone(), other.clone()], &home),
+                        model::other_projects(&[home.clone(), other.clone()], &home),
                         vec!["/work/other".to_string()]
                     );
                     assert_eq!(inbox.project_label("/work/other"), "other");
@@ -3746,6 +3746,44 @@ mod tests {
                         },
                     );
                     assert_eq!(inbox.project_label("/work/other"), "Other app");
+                });
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn each_project_gets_back_the_filters_it_was_left_with(cx: &mut TestAppContext) {
+        let window = fixture(cx);
+        window
+            .update(cx, |fixture, _, cx| {
+                fixture.inbox.update(cx, |inbox, cx| {
+                    let (a, b) = (PathBuf::from("/work/a"), PathBuf::from("/work/b"));
+                    let projects = vec![a.clone(), b.clone()];
+                    // Keep the list fetch queued instead of reaching real providers.
+                    inbox.loading = true;
+                    inbox.set_context(projects.clone(), a.clone(), cx);
+                    inbox.state.filters.time = "7d".into();
+                    inbox.state.filters.assigned_to_me = true;
+                    inbox.filters_changed(false, cx);
+
+                    inbox.set_context(projects.clone(), b.clone(), cx);
+                    assert_eq!(inbox.state.filters.time, "all");
+                    assert!(!inbox.state.filters.assigned_to_me);
+                    assert_eq!(inbox.fetch_projects(), vec![b.clone()]);
+                    inbox.state.filters.status.closed = true;
+                    inbox.filters_changed(false, cx);
+
+                    inbox.set_context(projects.clone(), a.clone(), cx);
+                    assert_eq!(inbox.state.filters.time, "7d");
+                    assert!(inbox.state.filters.assigned_to_me);
+                    assert!(!inbox.state.filters.status.closed);
+                    assert_eq!(inbox.fetch_projects(), vec![a.clone()]);
+
+                    // What was saved holds both, for the next launch.
+                    let saved = inbox.store.lock().unwrap();
+                    let mut saved = ViewState::load(&saved);
+                    saved.open_project(&b, &projects);
+                    assert!(saved.filters.status.closed);
+                    assert_eq!(saved.filters.time, "all");
                 });
             })
             .unwrap();
