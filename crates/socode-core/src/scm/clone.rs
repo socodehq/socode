@@ -520,8 +520,7 @@ mod tests {
     fn a_missing_git_is_reported() {
         let empty = tempfile::tempdir().unwrap();
         let error = command(empty.path().to_string_lossy().into_owned())
-            .err()
-            .expect("no git on an empty PATH");
+            .expect_err("no git on an empty PATH");
         assert_eq!(error, "Git is not installed or not on your PATH.");
     }
 
