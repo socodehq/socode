@@ -46,8 +46,14 @@ fn is_bare_python(command: &str) -> bool {
 /// (case-insensitive). Works for both `/` and `\` separators.
 pub(crate) fn command_file_name(command: &str) -> &str {
     let name = command.rsplit(['/', '\\']).next().unwrap_or(command);
-    if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".exe") {
-        &name[..name.len() - 4]
+    let Some(stem_len) = name.len().checked_sub(4) else {
+        return name;
+    };
+    if name
+        .get(stem_len..)
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".exe"))
+    {
+        name.get(..stem_len).unwrap_or(name)
     } else {
         name
     }
@@ -58,11 +64,9 @@ pub(crate) fn command_file_name(command: &str) -> &str {
 pub fn is_python_command(command: &str) -> bool {
     let name = command_file_name(command);
     let Some(version) = name
-        .strip_prefix("python")
-        .or_else(|| name.strip_prefix("PYTHON"))
-        .or_else(|| {
-            (name.len() >= 6 && name[..6].eq_ignore_ascii_case("python")).then(|| &name[6..])
-        })
+        .get(..6)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("python"))
+        .and_then(|_| name.get(6..))
     else {
         return false;
     };
@@ -685,6 +689,60 @@ mod tests {
         }
         assert!(is_python_runner("./venv3.14/bin/pytest"));
         assert!(is_python_runner("py.test"));
+    }
+
+    #[test]
+    fn non_ascii_command_names_do_not_panic_or_match_python() {
+        // Multi-byte characters straddling `len - 4` and byte 6.
+        assert!(!"abşcde".is_char_boundary("abşcde".len() - 4));
+        assert!(!"a─bc".is_char_boundary("a─bc".len() - 4));
+        assert!(!"pythoş".is_char_boundary(6));
+        assert!(!"pyth─a".is_char_boundary(6));
+
+        for (command, expected_name) in [
+            ("./abşcde", "abşcde"),
+            ("./a─bc", "a─bc"),
+            ("ş.exe", "ş"),
+            ("./aş.EXE", "aş"),
+            ("./ş", "ş"),
+            ("./pythoş", "pythoş"),
+            ("./pythoş.exe", "pythoş"),
+            ("C:\\dir\\ş.ExE", "ş"),
+        ] {
+            assert_eq!(command_file_name(command), expected_name, "{command}");
+        }
+
+        for command in [
+            "./abşcde",
+            "abşcde",
+            "./a─bc",
+            "ş.exe",
+            "./aş.EXE",
+            "./ş",
+            "pythoş",
+            "./pythoş",
+            "./pythoş.exe",
+            "pythoş3",
+            "pyth─a",
+            "pythonş",
+            "python3.ş",
+        ] {
+            assert!(!is_python_command(command), "{command}");
+            assert!(!is_python_runner(command), "{command}");
+            let spawn = resolve(&config(command), &context(), &Toolchain::default()).unwrap();
+            assert_eq!(spawn.command, command, "{command}");
+            assert!(debuggable_python(&config(command)).is_none(), "{command}");
+            let shell_config = RunConfig {
+                shell: true,
+                ..config(command)
+            };
+            assert!(debuggable_python(&shell_config).is_none(), "{command}");
+        }
+
+        // Mixed-case `.exe` / interpreter names and non-ASCII parent folders still match.
+        for valid in ["./ş/bin/python", "Python3.14.EXE", "PYTHONW.exe"] {
+            assert!(is_python_command(valid), "{valid}");
+        }
     }
 
     #[test]

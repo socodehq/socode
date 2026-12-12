@@ -22,7 +22,7 @@ pub use group::{
 pub use output::RunOutput;
 pub use ports::{first_local_url, local_urls, machine_ips};
 pub use registry::{registry, Registry, RunEvent, RunId, RunInfo, RunState, StartedBy};
-pub(crate) use resolve::is_python_runner;
+pub(crate) use resolve::{command_file_name, is_python_runner};
 pub use resolve::{
     debuggable_python, is_python_command, resolve, resolve_interpreter_path, variables_used,
     Unresolved,

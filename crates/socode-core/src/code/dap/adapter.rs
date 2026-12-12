@@ -11,7 +11,7 @@ use super::types::DapError;
 use crate::code::environments::{
     apply_interpreter_environment, toolchain_environment_for_interpreter,
 };
-use crate::code::run::{is_python_command, resolve_interpreter_path};
+use crate::code::run::{command_file_name, is_python_command, resolve_interpreter_path};
 use crate::code::spawn::Spawn;
 use crate::code::toolchain::Toolchain;
 use serde_json::{json, Map, Value};
@@ -185,7 +185,7 @@ pub(super) fn free_port() -> Result<u16, DapError> {
 
 /// The last part of a command's path, without `.exe`.
 pub(super) fn command_name(command: &str) -> &str {
-    file_name(command)
+    command_file_name(command)
 }
 
 /// A spawn's environment as a launch request carries it.
@@ -586,15 +586,6 @@ struct PythonTarget {
     args: Vec<String>,
 }
 
-fn file_name(command: &str) -> &str {
-    let name = command.rsplit(['/', '\\']).next().unwrap_or(command);
-    if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".exe") {
-        &name[..name.len() - 4]
-    } else {
-        name
-    }
-}
-
 fn sibling_python(runner_path: &Path) -> Option<String> {
     let folder = runner_path.parent()?;
     ["python", "python3", "python.exe"]
@@ -607,7 +598,7 @@ fn sibling_python(runner_path: &Path) -> Option<String> {
 /// Reads a command line the way the interpreter would, as far as needed to
 /// find what it runs.
 fn python_target(spawn: &Spawn) -> Option<PythonTarget> {
-    let name = file_name(&spawn.command);
+    let name = command_name(&spawn.command);
     if matches!(name, "pytest" | "py.test") {
         let interpreter = spawn
             .command
@@ -808,6 +799,9 @@ mod tests {
             ("pythonista", &["app.py"]),
             ("uv", &["run", "python", "app.py"]),
             ("cargo", &["test"]),
+            ("./abşcde", &["app.py"]),
+            ("ş.exe", &["app.py"]),
+            ("./pythoş", &["app.py"]),
         ];
         for (command, args) in cases {
             assert!(
