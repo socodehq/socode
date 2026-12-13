@@ -1811,10 +1811,14 @@ impl Shell {
             row
         }
     }
-    /// A double click on a project row: a new chat tab in that project's
-    /// scope, placed by the router in its focused group (an open view or
-    /// Mono stays a tab beside it).
-    fn new_chat_from_rail(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// A new chat tab in `path`'s main checkout, placed by the router in its
+    /// focused group (an open view or Mono stays a tab beside it).
+    pub(super) fn new_chat_from_rail(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.workspace.project != path {
             self.select_project(path.to_owned(), window, cx);
         }
@@ -1830,6 +1834,9 @@ impl Shell {
         {
             return;
         }
+        // The project row always targets the main checkout, even when a focused
+        // worktree has nothing open and shows the empty workspace.
+        self.worktree_focus.remove(path);
         self.new_chat(cx);
     }
     pub(super) fn reveal_active_project_rail(&self) {

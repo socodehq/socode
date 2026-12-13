@@ -3376,6 +3376,22 @@ impl Shell {
         self.persist(cx);
         cx.notify();
     }
+    /// Open a new terminal in `path`'s dock starting at `path` (its main
+    /// checkout), selecting the project first if needed.
+    pub(super) fn new_terminal_in_project(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.project != path {
+            self.select_project(path.to_owned(), window, cx);
+        }
+        if self.workspace.project != path {
+            return;
+        }
+        self.new_terminal_in(path.to_owned(), window, cx);
+    }
     /// Terminal: Toggle (cmd-j).
     fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.workspace.project.clone();
@@ -6164,7 +6180,19 @@ impl Shell {
             // TabGroupMenu's appearance controls and project actions.
             MenuTarget::Project { path, rail } => {
                 let controls = self.project_appearance_controls(path, events, window, cx);
-                let mut items: Vec<MenuItem> = vec![
+                let mut items: Vec<MenuItem> = Vec::new();
+                if *rail {
+                    items.extend([
+                        MenuAction::new("new-session", "New session")
+                            .icon("plus")
+                            .into(),
+                        MenuAction::new("new-terminal", "New terminal")
+                            .icon("terminal")
+                            .into(),
+                        MenuItem::Separator,
+                    ]);
+                }
+                items.extend([
                     MenuItem::Custom(controls.clone().into(), controls.read(cx).focus(cx)),
                     MenuItem::Separator,
                     MenuAction::new("project-theme", "Theme colors")
@@ -6176,7 +6204,7 @@ impl Shell {
                     MenuAction::new("terminal-setup", "Terminal setup…")
                         .icon("terminal")
                         .into(),
-                ];
+                ]);
                 items.extend(self.code_settings_menu_items(path, cx));
                 if *rail {
                     let mut groups = vec![MenuAction::new("project-group:new", "New group…")];
@@ -6365,6 +6393,10 @@ impl Shell {
             }
             MenuTarget::Project { path, .. } => {
                 if self.run_project_sleep_menu(&path, action, window, cx) {
+                } else if action == "new-session" && !self.workspace.is_chats(&path) {
+                    self.new_chat_from_rail(&path, window, cx);
+                } else if action == "new-terminal" && !self.workspace.is_chats(&path) {
+                    self.new_terminal_in_project(&path, window, cx);
                 } else if action == "pin" {
                     self.toggle_project_rail_pin(&path, cx);
                 } else if action == "project-group:new" {

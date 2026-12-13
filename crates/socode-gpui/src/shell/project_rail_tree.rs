@@ -1821,4 +1821,154 @@ mod tests {
             assert!(top.top() >= previous.bottom() + px(CARD_GAP) - px(0.5));
         }
     }
+
+    #[gpui::test]
+    fn the_project_menu_starts_sessions_and_terminals_in_the_main_checkout(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            crate::shell::bind_keys(cx);
+            crate::terminal::bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (window, _, active) = window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let project = "/work/monocode";
+        let other = "/work/another-project";
+        let worktree = "/work/monocode-worktrees/feature";
+        let chats = "/work/chats";
+        window
+            .update(visual, |shell, w, cx| {
+                shell.workspace.chats = Some(chats.into());
+                shell.workspace.add_project(chats);
+                shell.open(active, w, cx);
+                shell.sessions[&active].update(cx, |session, _| {
+                    session.settings.worktree_cwd = Some(worktree.into());
+                });
+                shell
+                    .session_worktrees
+                    .insert(active, Some(worktree.into()));
+                shell.worktree_focus.insert(
+                    project.into(),
+                    crate::worktree_switcher::WorktreeFocus {
+                        path: worktree.into(),
+                        branch: Some("feature".into()),
+                    },
+                );
+                shell.terminals_in_dock = true;
+            })
+            .unwrap();
+        tree(window, visual, &[project]);
+
+        // Chats' menu does not offer main-checkout session or terminal items.
+        window
+            .update(visual, |shell, w, cx| {
+                shell.open_menu(
+                    MenuTarget::Project {
+                        path: chats.into(),
+                        rail: true,
+                    },
+                    Anchor::Point(gpui::point(px(300.), px(60.))),
+                    w,
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("menu-action-new-session").is_none());
+        assert!(visual.debug_bounds("menu-action-new-terminal").is_none());
+        window
+            .update(visual, |shell, _, cx| shell.close_menu(cx))
+            .unwrap();
+        visual.run_until_parked();
+
+        // Real project menu lists "New session" and "New terminal" first,
+        // followed by a separator.
+        let ix = project_ix(window, visual, project);
+        let options = at(visual, format!("rail-project-options-{ix}")).unwrap();
+        visual.simulate_click(options.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                let mut events = Vec::new();
+                let (_, items, _, _) = shell.menu_items(
+                    &MenuTarget::Project {
+                        path: project.into(),
+                        rail: true,
+                    },
+                    &mut events,
+                    w,
+                    cx,
+                );
+                assert!(matches!(
+                    &items[0],
+                    MenuItem::Action(a) if a.id.as_ref() == "new-session" && a.label.as_ref() == "New session"
+                ));
+                assert!(matches!(
+                    &items[1],
+                    MenuItem::Action(a) if a.id.as_ref() == "new-terminal" && a.label.as_ref() == "New terminal"
+                ));
+                assert!(matches!(&items[2], MenuItem::Separator));
+            })
+            .unwrap();
+
+        // "New terminal" opens a dock terminal in the project folder without
+        // disturbing worktree focus or the active session.
+        let new_terminal = visual.debug_bounds("menu-action-new-terminal").unwrap();
+        visual.simulate_click(new_terminal.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                let dock = &shell.workspace.docks[project];
+                assert!(dock.open);
+                assert_eq!(dock.terminals, vec![project.to_owned()]);
+                assert_eq!(shell.terminals[project][0].read(cx).cwd, project);
+                assert_eq!(shell.dock_focused(w, cx), Some(0));
+                assert_eq!(shell.workspace.active, Some(active));
+                assert_eq!(shell.worktree_focus[project].path, worktree);
+            })
+            .unwrap();
+
+        // "New session" opens one session in the project's main checkout and
+        // clears worktree focus.
+        let before = window
+            .update(visual, |shell, _, _| shell.session_summaries.len())
+            .unwrap();
+        let options = at(visual, format!("rail-project-options-{ix}")).unwrap();
+        visual.simulate_click(options.center(), Default::default());
+        visual.run_until_parked();
+        let new_session = visual.debug_bounds("menu-action-new-session").unwrap();
+        visual.simulate_click(new_session.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.session_summaries.len(), before + 1);
+                let id = shell.workspace.active.expect("new session is active");
+                assert_ne!(id, active);
+                assert_eq!(shell.session_working_copy(id, cx), project);
+                assert_eq!(shell.sessions[&id].read(cx).settings.worktree_cwd, None);
+                assert!(!shell.worktree_focus.contains_key(project));
+            })
+            .unwrap();
+
+        // "New terminal" on a non-current project selects it and opens a
+        // terminal in its folder.
+        let other_ix = project_ix(window, visual, other);
+        let other_options = at(visual, format!("rail-project-options-{other_ix}")).unwrap();
+        visual.simulate_click(other_options.center(), Default::default());
+        visual.run_until_parked();
+        let new_terminal = visual.debug_bounds("menu-action-new-terminal").unwrap();
+        visual.simulate_click(new_terminal.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                assert_eq!(shell.workspace.project, other);
+                let dock = &shell.workspace.docks[other];
+                assert!(dock.open);
+                assert_eq!(dock.terminals, vec![other.to_owned()]);
+                assert_eq!(shell.terminals[other][0].read(cx).cwd, other);
+                assert_eq!(shell.dock_focused(w, cx), Some(0));
+            })
+            .unwrap();
+    }
 }
