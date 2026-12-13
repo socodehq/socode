@@ -315,15 +315,39 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        (!icons.is_empty()).then(|| {
+        let new_session_target = project.clone();
+        icons.push(
+            div()
+                .id(SharedString::from(format!("rail-project-new-session-{ix}")))
+                .debug_selector(move || format!("rail-project-new-session-{ix}"))
+                .role(Role::Button)
+                .aria_label(format!("New session in {name}"))
+                .size(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|s| s.bg(content(0.08)))
+                .child(icon("plus", 13.).text_color(content(0.55)))
+                .tooltip(crate::theme::tip("New session"))
+                // Neither a drag of the project nor a click on its row.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.new_chat_from_rail(&new_session_target, window, cx);
+                }))
+                .into_any_element(),
+        );
+        Some(
             div()
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap_px()
                 .children(icons)
-                .into_any_element()
-        })
+                .into_any_element(),
+        )
     }
 
     /// One row's slice of its project's card: the plate behind a project and
@@ -1589,42 +1613,58 @@ mod tests {
             .unwrap();
         tree(window, visual, &[]);
         let ix = project_ix(window, visual, project);
-        let fits_at = |visual: &mut VisualTestContext, width: f32| {
-            window
-                .update(visual, |shell, _, cx| {
-                    shell.workspace.project_rail_width = width;
-                    shell.invalidate_chrome(cx);
-                    cx.notify();
-                })
-                .unwrap();
-            visual.run_until_parked();
-            let row = at(visual, format!("rail-project-button-{ix}")).unwrap();
-            visual.simulate_mouse_move(row.center(), None, Default::default());
-            visual.run_until_parked();
-            let new_session = at(visual, format!("rail-project-new-session-{ix}")).unwrap();
-            let options = at(visual, format!("rail-project-options-{ix}")).unwrap();
-            let icons = at(visual, format!("rail-app-icons-{ix}")).unwrap();
-            let last = at(visual, format!("rail-app-{}-{ix}", PROJECT_APPS[4].0)).unwrap();
-            (
-                last.right() <= new_session.left(),
-                new_session.right() <= options.left(),
-                options.right() <= row.right(),
-                icons.right() <= row.right(),
-                (row, last, new_session, options, icons),
-            )
-        };
         let min = workspace::PROJECT_RAIL_MIN_WIDTH;
-        let (clear_of_new, clear_of_opts, opts_in_row, icons_in_row, bounds) = fits_at(visual, min);
+        window
+            .update(visual, |shell, _, cx| {
+                shell.workspace.project_rail_width = min;
+                shell.invalidate_chrome(cx);
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let row = at(visual, format!("rail-project-button-{ix}")).unwrap();
+        visual.simulate_mouse_move(row.center(), None, Default::default());
+        visual.run_until_parked();
+        let new_session = at(visual, format!("rail-project-new-session-{ix}")).unwrap();
+        let options = at(visual, format!("rail-project-options-{ix}")).unwrap();
+        let icons = at(visual, format!("rail-app-icons-{ix}")).unwrap();
+        let last = at(visual, format!("rail-app-{}-{ix}", PROJECT_APPS[4].0)).unwrap();
         assert!(
-            clear_of_new && clear_of_opts && opts_in_row && icons_in_row,
-            "all 5 app icons must stay clear of both buttons at min width {min}: {bounds:?}"
+            last.right() <= new_session.left(),
+            "New session sits after the last app icon in the strip: {last:?} {new_session:?}"
         );
-        // One step of 4px narrower must no longer clear the New session button.
-        let (narrower_clear, _, _, _, narrower_bounds) = fits_at(visual, min - 4.);
         assert!(
-            !narrower_clear,
-            "min width {min} should be the smallest multiple of 4 that clears the New session button: {narrower_bounds:?}"
+            new_session.left() >= icons.left() && new_session.right() <= icons.right(),
+            "New session lives inside the app icon strip: {new_session:?} {icons:?}"
         );
+        assert!(
+            new_session.right() <= options.left(),
+            "New session ends before the options button at min width {min}: {new_session:?} {options:?}"
+        );
+        assert!(
+            options.right() <= row.right() && icons.right() <= row.right(),
+            "both the strip and the options button stay within the row: {icons:?} {options:?} {row:?}"
+        );
+
+        // Even when every app icon is moved off the project row, the strip
+        // stays visible with the New session button alone.
+        window
+            .update(visual, |shell, _, cx| {
+                for app in &mut shell.workspace.preferences.sidebar_apps {
+                    app.place = SidebarPlace::Menu;
+                }
+                shell.invalidate_chrome(cx);
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        for (app, _, _) in PROJECT_APPS {
+            assert!(at(visual, format!("rail-app-{app}-{ix}")).is_none());
+        }
+        let new_session = at(visual, format!("rail-project-new-session-{ix}"))
+            .expect("New session remains when no app icons are shown");
+        let options = at(visual, format!("rail-project-options-{ix}")).unwrap();
+        assert!(new_session.right() <= options.left());
     }
 
     #[gpui::test]

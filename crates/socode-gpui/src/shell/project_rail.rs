@@ -1515,13 +1515,10 @@ impl Shell {
         let asleep = self.project_asleep(&path);
         let menu_path = path.clone();
         let options_path = path.clone();
-        let new_session_path = path.clone();
         let pin_path = path.clone();
         let drag_path = path.clone();
         let pinned = self.workspace.project_rail_pinned.contains(&path);
         let tree = !compact && self.project_rail_tree_on();
-        let show_new_session = tree && !chats;
-        let trailing_inset = if show_new_session { 48. } else { 24. };
         let expanded = self.project_rail_expanded(&path);
         if tree && expanded {
             // Only a drawn, open project reads its worktrees, off the main thread.
@@ -1665,13 +1662,10 @@ impl Shell {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                // The trailing buttons always take the row's
-                                // end (48px with New session + options, 24px
-                                // with options alone): the label gives them up
-                                // unless the app icons or the moon come after it.
-                                .when(!reordering && !has_app_icons && !asleep, |d| {
-                                    d.pr(px(trailing_inset))
-                                })
+                                // The options button always takes the row's
+                                // last 24px: the label gives them up unless the
+                                // app icons or the moon come after it.
+                                .when(!reordering && !has_app_icons && !asleep, |d| d.pr(px(24.)))
                                 .child(label),
                         )
                         .when(asleep && !has_app_icons, |d| {
@@ -1680,7 +1674,7 @@ impl Shell {
                                     .id(("rail-project-asleep", ix))
                                     .debug_selector(move || format!("rail-project-asleep-{ix}"))
                                     .flex_shrink_0()
-                                    .when(!reordering, |d| d.mr(px(trailing_inset)))
+                                    .when(!reordering, |d| d.mr(px(24.)))
                                     .child(icon("moon", 12.).text_color(content(0.5))),
                             )
                         })
@@ -1691,8 +1685,8 @@ impl Shell {
                                 .id(("rail-app-icons", ix))
                                 .debug_selector(move || format!("rail-app-icons-{ix}"))
                                 .flex_shrink_0()
-                                // Room for the always-shown trailing buttons.
-                                .when(!reordering, |d| d.pr(px(trailing_inset)))
+                                // Room for the always-shown options button.
+                                .when(!reordering, |d| d.pr(px(24.)))
                                 .child(icons),
                         )
                     })
@@ -1723,37 +1717,6 @@ impl Shell {
                                             cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
                                                 this.toggle_project_rail_pin(&pin_path, cx);
-                                            }),
-                                        ),
-                                    ),
-                            )
-                        })
-                        .when(show_new_session, |d| {
-                            d.child(
-                                div()
-                                    .debug_selector(move || {
-                                        format!("rail-project-new-session-{ix}")
-                                    })
-                                    .absolute()
-                                    .right(px(4. + 24.))
-                                    .top(px(4.))
-                                    .child(
-                                        icon_button(
-                                            "rail-project-new-session",
-                                            "New session",
-                                            "plus",
-                                        )
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.new_chat_from_rail(
-                                                    &new_session_path,
-                                                    window,
-                                                    cx,
-                                                );
                                             }),
                                         ),
                                     ),
