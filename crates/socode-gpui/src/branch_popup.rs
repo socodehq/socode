@@ -774,7 +774,8 @@ impl BranchPopup {
                     && info.current.as_deref() == Some(branch.name.as_str());
                 let is_default = branch.remote.is_none()
                     && info.default_branch.as_deref() == Some(branch.name.as_str());
-                let upstream = branch.upstream.clone();
+                let upstream =
+                    shown_upstream(&branch.name, branch.upstream.as_deref()).map(str::to_owned);
                 let behind = branch.behind;
                 let ahead = branch.ahead;
                 wrap(
@@ -931,6 +932,16 @@ impl BranchPopup {
                     }),
             )
             .into_any_element()
+    }
+}
+
+/// The upstream label to show next to a branch, or `None` when it only repeats
+/// the local branch's name on a remote (such as `origin/feature/x` for `feature/x`).
+fn shown_upstream<'a>(branch: &str, upstream: Option<&'a str>) -> Option<&'a str> {
+    let upstream = upstream?;
+    match upstream.split_once('/') {
+        Some((remote, name)) if !remote.is_empty() && name == branch => None,
+        _ => Some(upstream),
     }
 }
 
@@ -1170,6 +1181,24 @@ mod tests {
             updated_message("master", 3),
             "‘master’ updated: 3 new commits"
         );
+    }
+
+    #[test]
+    fn redundant_upstream_is_hidden() {
+        assert_eq!(shown_upstream("feature/x", Some("origin/feature/x")), None);
+        assert_eq!(
+            shown_upstream("feature/x", Some("upstream/feature/x")),
+            None
+        );
+        assert_eq!(
+            shown_upstream("feature/x", Some("origin/main")),
+            Some("origin/main")
+        );
+        assert_eq!(
+            shown_upstream("main", Some("origin/feature/main")),
+            Some("origin/feature/main")
+        );
+        assert_eq!(shown_upstream("feature/x", None), None);
     }
 
     #[test]
