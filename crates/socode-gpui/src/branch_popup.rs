@@ -839,6 +839,7 @@ impl BranchPopup {
                                 .debug_selector(move || format!("branch-more-{ix}"))
                                 .role(Role::Button)
                                 .aria_label("Branch actions")
+                                .tooltip(tip("Branch actions"))
                                 .size(px(20.))
                                 .flex_shrink_0()
                                 .flex()
