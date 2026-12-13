@@ -4144,7 +4144,12 @@ impl Shell {
     /// The target's current size, the range it rests in, and pixels per unit.
     fn resize_extent(&self, target: &ResizeTarget) -> Option<(f32, f32, f32, f32)> {
         Some(match target {
-            ResizeTarget::Projects => (self.workspace.project_rail_width, 176., 360., 1.),
+            ResizeTarget::Projects => (
+                self.workspace.project_rail_width,
+                crate::workspace::PROJECT_RAIL_MIN_WIDTH,
+                crate::workspace::PROJECT_RAIL_MAX_WIDTH,
+                1.,
+            ),
             ResizeTarget::Sidebar => {
                 let max = (self.viewport_width * 0.5).clamp(200., 560.);
                 (self.workspace.sidebar_width, 200., max, 1.)

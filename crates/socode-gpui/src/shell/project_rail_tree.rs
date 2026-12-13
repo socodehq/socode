@@ -1569,6 +1569,309 @@ mod tests {
         assert!(icons.right() <= row.right());
     }
 
+    #[gpui::test]
+    fn the_minimum_project_rail_width_keeps_all_five_app_icons_clear_of_both_buttons(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let project = "/work/monocode";
+        window
+            .update(visual, |shell, _, _| {
+                for (app, _, _) in PROJECT_APPS {
+                    shell
+                        .workspace
+                        .preferences
+                        .set_sidebar_place(app, SidebarPlace::Projects);
+                }
+            })
+            .unwrap();
+        tree(window, visual, &[]);
+        let ix = project_ix(window, visual, project);
+        let fits_at = |visual: &mut VisualTestContext, width: f32| {
+            window
+                .update(visual, |shell, _, cx| {
+                    shell.workspace.project_rail_width = width;
+                    shell.invalidate_chrome(cx);
+                    cx.notify();
+                })
+                .unwrap();
+            visual.run_until_parked();
+            let row = at(visual, format!("rail-project-button-{ix}")).unwrap();
+            visual.simulate_mouse_move(row.center(), None, Default::default());
+            visual.run_until_parked();
+            let new_session = at(visual, format!("rail-project-new-session-{ix}")).unwrap();
+            let options = at(visual, format!("rail-project-options-{ix}")).unwrap();
+            let icons = at(visual, format!("rail-app-icons-{ix}")).unwrap();
+            let last = at(visual, format!("rail-app-{}-{ix}", PROJECT_APPS[4].0)).unwrap();
+            (
+                last.right() <= new_session.left(),
+                new_session.right() <= options.left(),
+                options.right() <= row.right(),
+                icons.right() <= row.right(),
+                (row, last, new_session, options, icons),
+            )
+        };
+        let min = workspace::PROJECT_RAIL_MIN_WIDTH;
+        let (clear_of_new, clear_of_opts, opts_in_row, icons_in_row, bounds) = fits_at(visual, min);
+        assert!(
+            clear_of_new && clear_of_opts && opts_in_row && icons_in_row,
+            "all 5 app icons must stay clear of both buttons at min width {min}: {bounds:?}"
+        );
+        // One step of 4px narrower must no longer clear the New session button.
+        let (narrower_clear, _, _, _, narrower_bounds) = fits_at(visual, min - 4.);
+        assert!(
+            !narrower_clear,
+            "min width {min} should be the smallest multiple of 4 that clears the New session button: {narrower_bounds:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_project_row_new_session_button_stays_clear_of_icons_and_starts_in_main_checkout(
+        cx: &mut TestAppContext,
+    ) {
+        use super::super::worktree_dialog::tests::repo;
+        use socode_core::worktree::{self, CreateRequest};
+        use std::path::Path;
+
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_temp, main, root) = repo();
+        let (window, in_worktree, direct) = window(cx);
+        let store = window
+            .update(cx, |shell, _, _| shell.store.clone())
+            .unwrap();
+        worktree::meta::save_prefs(
+            &locked(&store).unwrap(),
+            &worktree::Prefs {
+                root: Some(root),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let managed = worktree::create::create(
+            &CreateRequest::new(Path::new(&main), "managed-one"),
+            &store,
+            &|_| {},
+        )
+        .unwrap()
+        .path
+        .to_string_lossy()
+        .into_owned();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let other = "/work/another-project";
+        let chats = "/work/chats";
+        window
+            .update(visual, |shell, _, cx| {
+                shell.workspace.chats = Some(chats.into());
+                shell.workspace.add_project(chats);
+                shell.workspace.add_project(&main);
+                for (id, copy) in [(in_worktree, Some(managed.clone())), (direct, None)] {
+                    let summary = shell.session_summaries.get_mut(&id).unwrap();
+                    summary.cwd = main.clone();
+                    summary.has_messages = true;
+                    shell.session_worktrees.insert(id, copy.clone());
+                    if let Some(view) = shell.sessions.get(&id) {
+                        view.update(cx, |v, _| {
+                            v.summary.cwd = main.clone();
+                            v.summary.has_messages = true;
+                            v.settings.worktree_cwd = copy.clone();
+                        });
+                    }
+                }
+            })
+            .unwrap();
+        tree(window, visual, &[main.as_str()]);
+
+        // The project lists both a session and a worktree; on hover its New
+        // session button is shown beside the options button and leaves the app
+        // icons clear.
+        assert!(at(visual, format!("rail-session-{direct}")).is_some());
+        assert!(at(visual, format!("rail-worktree-{managed}")).is_some());
+        let ix = project_ix(window, visual, &main);
+        let row = at(visual, format!("rail-project-button-{ix}")).unwrap();
+        visual.simulate_mouse_move(row.center(), None, Default::default());
+        visual.run_until_parked();
+        let new_session = at(visual, format!("rail-project-new-session-{ix}"))
+            .expect("the project row shows a New session button");
+        let options = at(visual, format!("rail-project-options-{ix}")).unwrap();
+        let icons = at(visual, format!("rail-app-icons-{ix}")).unwrap();
+        let shown = window
+            .update(visual, |shell, _, _| {
+                (PROJECT_APPS.iter().rev())
+                    .find(|(app, _, _)| shell.workspace.preferences.project_app_shown(app))
+                    .map(|(app, _, _)| *app)
+            })
+            .unwrap()
+            .expect("an app icon is shown");
+        let last = at(visual, format!("rail-app-{shown}-{ix}")).unwrap();
+        assert!(
+            last.right() <= new_session.left(),
+            "the last app icon ends before the New session button: {last:?} {new_session:?}"
+        );
+        assert!(
+            new_session.right() <= options.left(),
+            "the New session button sits beside the options button: {new_session:?} {options:?}"
+        );
+        assert!(icons.right() <= row.right());
+
+        // The Chats row has an options button but no New session button.
+        let chats_ix = project_ix(window, visual, chats);
+        assert!(at(visual, format!("rail-project-options-{chats_ix}")).is_some());
+        assert!(at(visual, format!("rail-project-new-session-{chats_ix}")).is_none());
+
+        // With a worktree focused (active worktree session), clicking the
+        // button creates one session in the project folder and clears worktree
+        // focus without collapsing the row or starting a drag.
+        window
+            .update(visual, |shell, w, cx| {
+                shell.select_rail_worktree(main.clone(), managed.clone(), w, cx);
+                assert_eq!(shell.worktree_focus[&main].path, managed);
+                assert_eq!(shell.workspace.active, Some(in_worktree));
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let before = window
+            .update(visual, |shell, _, _| shell.session_summaries.len())
+            .unwrap();
+        let new_session = at(visual, format!("rail-project-new-session-{ix}")).unwrap();
+        visual.simulate_click(new_session.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.session_summaries.len(), before + 1);
+                let id = shell.workspace.active.expect("a new session is active");
+                assert_ne!(id, in_worktree);
+                assert_ne!(id, direct);
+                assert_eq!(shell.session_working_copy(id, cx), main);
+                assert_eq!(shell.sessions[&id].read(cx).settings.worktree_cwd, None);
+                assert!(!shell.worktree_focus.contains_key(&main));
+                assert!(shell.workspace.project_rail_expanded.contains(&main));
+                assert!(shell.project_rail_drag.is_none());
+            })
+            .unwrap();
+
+        // Even when a focused worktree has no open tab (empty workspace
+        // showing), clicking the project row's button still clears worktree
+        // focus and starts the session in the main checkout (where `new_chat`
+        // alone would stay in the empty worktree).
+        window
+            .update(visual, |shell, w, cx| {
+                shell.select_worktree(
+                    Some(crate::worktree_switcher::WorktreeFocus {
+                        path: format!("{managed}-empty"),
+                        branch: Some("empty".into()),
+                    }),
+                    w,
+                    cx,
+                );
+                assert!(shell.empty_workspace_showing(cx));
+                assert!(shell.worktree_focus.contains_key(&main));
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let before = window
+            .update(visual, |shell, _, _| shell.session_summaries.len())
+            .unwrap();
+        let new_session = at(visual, format!("rail-project-new-session-{ix}")).unwrap();
+        visual.simulate_click(new_session.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.session_summaries.len(), before + 1);
+                let id = shell.workspace.active.expect("a new session is active");
+                assert_eq!(shell.session_working_copy(id, cx), main);
+                assert_eq!(shell.sessions[&id].read(cx).settings.worktree_cwd, None);
+                assert!(!shell.worktree_focus.contains_key(&main));
+            })
+            .unwrap();
+
+        // Clicking the button on a project that is not the current one selects
+        // it and creates one session there without toggling its tree row.
+        let other_ix = project_ix(window, visual, other);
+        let before = window
+            .update(visual, |shell, _, _| shell.session_summaries.len())
+            .unwrap();
+        let other_btn = at(visual, format!("rail-project-new-session-{other_ix}")).unwrap();
+        visual.simulate_click(other_btn.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.workspace.project, other);
+                assert_eq!(shell.session_summaries.len(), before + 1);
+                let id = shell.workspace.active.expect("a new session is active");
+                assert_eq!(shell.session_working_copy(id, cx), other);
+                assert_eq!(shell.sessions[&id].read(cx).settings.worktree_cwd, None);
+                assert!(!shell.workspace.project_rail_expanded.contains(other));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn double_click_and_empty_project_new_session_row_still_work(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let empty = "/work/empty-project";
+        let monocode = "/work/monocode";
+        window
+            .update(visual, |shell, _, _| {
+                shell.workspace.add_project(empty);
+            })
+            .unwrap();
+        tree(window, visual, &[empty]);
+
+        // An empty project's "New session" row still creates a session there.
+        let empty_ix = project_ix(window, visual, empty);
+        let before = window
+            .update(visual, |shell, _, _| shell.session_summaries.len())
+            .unwrap();
+        let row = at(visual, format!("rail-new-session-{empty_ix}"))
+            .expect("empty project lists a New session row");
+        visual.simulate_click(row.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.workspace.project, empty);
+                assert_eq!(shell.session_summaries.len(), before + 1);
+                let id = shell.workspace.active.unwrap();
+                assert_eq!(shell.session_working_copy(id, cx), empty);
+            })
+            .unwrap();
+
+        // Double clicking a project row still creates a new session there.
+        let ix = project_ix(window, visual, monocode);
+        let button = at(visual, format!("rail-project-button-{ix}")).unwrap();
+        let target = gpui::point(button.left() + px(40.), button.center().y);
+        let before = window
+            .update(visual, |shell, _, _| shell.session_summaries.len())
+            .unwrap();
+        for click_count in [1, 2] {
+            visual.simulate_event(gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position: target,
+                modifiers: Default::default(),
+                click_count,
+                first_mouse: false,
+            });
+            visual.simulate_event(gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position: target,
+                modifiers: Default::default(),
+                click_count,
+            });
+        }
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.workspace.project, monocode);
+                assert_eq!(shell.session_summaries.len(), before + 1);
+                let id = shell.workspace.active.unwrap();
+                assert_eq!(shell.session_working_copy(id, cx), monocode);
+            })
+            .unwrap();
+    }
+
     struct HiddenOnRowHover {
         left: Pixels,
         painted: std::rc::Rc<std::cell::Cell<usize>>,
