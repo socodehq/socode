@@ -2076,8 +2076,12 @@ impl Shell {
             if view.summary.archived || !view.responding() {
                 return None;
             }
-            crate::changes::checkouts_overlap(project, &view.summary.cwd)
-                .then(|| view.display_title())
+            let cwd = view
+                .settings
+                .worktree_cwd
+                .as_deref()
+                .unwrap_or(&view.summary.cwd);
+            crate::changes::checkouts_overlap(project, cwd).then(|| view.display_title())
         })
     }
     /// Checks a pull request's branch out in its project, unless an agent is
@@ -8977,6 +8981,23 @@ mod tests {
                 let bounds = restored.window.bounds(cx);
                 assert!(matches!(bounds, gpui::WindowBounds::Fullscreen(_)));
                 assert_eq!(bounds.get_bounds().size, normal_size);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn an_agent_in_its_own_worktree_does_not_block_git_in_the_project_checkout(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _, b) = window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&b].update(cx, |session, _| session.busy = true);
+                assert!(shell.agent_working_in("/work/monocode", cx).is_some());
+                shell.sessions[&b].update(cx, |session, _| {
+                    session.settings.worktree_cwd = Some("/worktrees/feature".into());
+                });
+                assert_eq!(shell.agent_working_in("/work/monocode", cx), None);
+                assert!(shell.agent_working_in("/worktrees/feature", cx).is_some());
             })
             .unwrap();
     }
