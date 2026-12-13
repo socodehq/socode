@@ -479,6 +479,10 @@ pub(crate) enum MenuTarget {
         path: String,
         rail: bool,
     },
+    /// The rail project row's `+` menu.
+    ProjectNew {
+        path: String,
+    },
     /// A worktree row of the rail tree: `path` is a worktree of `project`.
     RailWorktree {
         project: String,
@@ -3392,6 +3396,21 @@ impl Shell {
         }
         self.new_terminal_in(path.to_owned(), window, cx);
     }
+    /// Open a new browser pane in `path`, selecting the project first if needed.
+    pub(super) fn new_browser_in_project(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.project != path {
+            self.select_project(path.to_owned(), window, cx);
+        }
+        if self.workspace.project != path {
+            return;
+        }
+        self.new_browser_pane(None, window, cx);
+    }
     /// Terminal: Toggle (cmd-j).
     fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.workspace.project.clone();
@@ -6182,6 +6201,28 @@ impl Shell {
                 260.,
                 MenuStyle::Group,
             ),
+            MenuTarget::ProjectNew { path } => {
+                let row = |id: &'static str,
+                           label: &'static str,
+                           icon: &'static str,
+                           action: &dyn gpui::Action| {
+                    let item = MenuAction::new(id, label).icon(icon);
+                    match empty_workspace::bound_shortcut(action, cx) {
+                        Some(keys) => item.shortcut(keys),
+                        None => item,
+                    }
+                };
+                (
+                    format!("New in {}", project_name(path)).into(),
+                    vec![
+                        row("new-session", "New Session", "plus", &NewCodex).into(),
+                        row("new-terminal", "New Terminal", "terminal", &NewTerminal).into(),
+                        row("new-browser", "New Browser", "globe", &NewBrowser).into(),
+                    ],
+                    220.,
+                    MenuStyle::Explorer,
+                )
+            }
             // TabGroupMenu's appearance controls and project actions.
             MenuTarget::Project { path, rail } => {
                 let controls = self.project_appearance_controls(path, events, window, cx);
@@ -6193,6 +6234,9 @@ impl Shell {
                             .into(),
                         MenuAction::new("new-terminal", "New terminal")
                             .icon("terminal")
+                            .into(),
+                        MenuAction::new("new-browser", "New browser")
+                            .icon("globe")
                             .into(),
                         MenuItem::Separator,
                     ]);
@@ -6396,12 +6440,25 @@ impl Shell {
                     self.open_menu(target, Anchor::Point(at), window, cx);
                 }
             }
+            MenuTarget::ProjectNew { path } => {
+                if self.workspace.is_chats(&path) {
+                    return;
+                }
+                match action {
+                    "new-session" => self.new_chat_from_rail(&path, window, cx),
+                    "new-terminal" => self.new_terminal_in_project(&path, window, cx),
+                    "new-browser" => self.new_browser_in_project(&path, window, cx),
+                    _ => {}
+                }
+            }
             MenuTarget::Project { path, .. } => {
                 if self.run_project_sleep_menu(&path, action, window, cx) {
                 } else if action == "new-session" && !self.workspace.is_chats(&path) {
                     self.new_chat_from_rail(&path, window, cx);
                 } else if action == "new-terminal" && !self.workspace.is_chats(&path) {
                     self.new_terminal_in_project(&path, window, cx);
+                } else if action == "new-browser" && !self.workspace.is_chats(&path) {
+                    self.new_browser_in_project(&path, window, cx);
                 } else if action == "pin" {
                     self.toggle_project_rail_pin(&path, cx);
                 } else if action == "project-group:new" {

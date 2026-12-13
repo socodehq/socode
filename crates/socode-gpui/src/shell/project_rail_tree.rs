@@ -323,7 +323,7 @@ impl Shell {
                 .id(SharedString::from(format!("rail-project-new-session-{ix}")))
                 .debug_selector(move || format!("rail-project-new-session-{ix}"))
                 .role(Role::Button)
-                .aria_label(format!("New session in {name}"))
+                .aria_label(format!("New in {name}"))
                 .size(px(20.))
                 .flex()
                 .items_center()
@@ -332,12 +332,19 @@ impl Shell {
                 .cursor_pointer()
                 .hover(|s| s.bg(content(0.08)))
                 .child(icon("plus", 13.).text_color(content(0.55)))
-                .tooltip(crate::theme::tip("New session"))
+                .tooltip(crate::theme::tip("New…"))
                 // Neither a drag of the project nor a click on its row.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    this.new_chat_from_rail(&new_session_target, window, cx);
+                    this.open_menu(
+                        MenuTarget::ProjectNew {
+                            path: new_session_target.clone(),
+                        },
+                        Anchor::Point(e.position()),
+                        window,
+                        cx,
+                    );
                 }))
                 .into_any_element(),
         );
@@ -1708,7 +1715,11 @@ mod tests {
         use socode_core::worktree::{self, CreateRequest};
         use std::path::Path;
 
-        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update(|cx| {
+            crate::shell::bind_keys(cx);
+            crate::terminal::bind(cx);
+            cx.set_reduce_motion(true);
+        });
         let (_temp, main, root) = repo();
         let (window, in_worktree, direct) = window(cx);
         let store = window
@@ -1793,11 +1804,12 @@ mod tests {
         assert!(at(visual, format!("rail-project-options-{chats_ix}")).is_some());
         assert!(at(visual, format!("rail-project-new-session-{chats_ix}")).is_none());
 
-        // With a worktree focused (active worktree session), clicking the
-        // button creates one session in the project folder and clears worktree
-        // focus without collapsing the row or starting a drag.
+        // With a worktree focused (active worktree session), clicking the `+`
+        // opens the ProjectNew menu with exactly New Session, New Terminal,
+        // New Browser in that order and creates no session by itself.
         window
             .update(visual, |shell, w, cx| {
+                shell.terminals_in_dock = true;
                 shell.select_rail_worktree(main.clone(), managed.clone(), w, cx);
                 assert_eq!(shell.worktree_focus[&main].path, managed);
                 assert_eq!(shell.workspace.active, Some(in_worktree));
@@ -1807,7 +1819,66 @@ mod tests {
         let before = window
             .update(visual, |shell, _, _| shell.session_summaries.len())
             .unwrap();
-        let new_session = at(visual, format!("rail-project-new-session-{ix}")).unwrap();
+        let plus = at(visual, format!("rail-project-new-session-{ix}")).unwrap();
+        visual.simulate_click(plus.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                assert!(shell.menu_open(&MenuTarget::ProjectNew { path: main.clone() }));
+                assert_eq!(
+                    shell.session_summaries.len(),
+                    before,
+                    "clicking + opens the menu and creates no session by itself"
+                );
+                let mut events = Vec::new();
+                let (_, items, _, _) = shell.menu_items(
+                    &MenuTarget::ProjectNew { path: main.clone() },
+                    &mut events,
+                    w,
+                    cx,
+                );
+                assert_eq!(items.len(), 3);
+                assert!(matches!(
+                    &items[0],
+                    MenuItem::Action(a) if a.id.as_ref() == "new-session" && a.label.as_ref() == "New Session"
+                ));
+                assert!(matches!(
+                    &items[1],
+                    MenuItem::Action(a) if a.id.as_ref() == "new-terminal" && a.label.as_ref() == "New Terminal"
+                ));
+                assert!(matches!(
+                    &items[2],
+                    MenuItem::Action(a) if a.id.as_ref() == "new-browser" && a.label.as_ref() == "New Browser"
+                ));
+            })
+            .unwrap();
+
+        // Choosing New Terminal opens a terminal in the project folder without
+        // disturbing worktree focus or the active session.
+        let new_terminal = visual.debug_bounds("menu-action-new-terminal").unwrap();
+        visual.simulate_click(new_terminal.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                let dock = &shell.workspace.docks[&main];
+                assert!(dock.open);
+                assert_eq!(dock.terminals, vec![main.clone()]);
+                assert_eq!(shell.terminals[&main][0].read(cx).cwd, main);
+                assert_eq!(shell.dock_focused(w, cx), Some(0));
+                assert_eq!(shell.workspace.active, Some(in_worktree));
+                assert_eq!(shell.worktree_focus[&main].path, managed);
+            })
+            .unwrap();
+
+        // Choosing New Session creates one session in the project folder and
+        // clears worktree focus without collapsing the row or starting a drag.
+        let before = window
+            .update(visual, |shell, _, _| shell.session_summaries.len())
+            .unwrap();
+        let plus = at(visual, format!("rail-project-new-session-{ix}")).unwrap();
+        visual.simulate_click(plus.center(), Default::default());
+        visual.run_until_parked();
+        let new_session = visual.debug_bounds("menu-action-new-session").unwrap();
         visual.simulate_click(new_session.center(), Default::default());
         visual.run_until_parked();
         window
@@ -1825,9 +1896,9 @@ mod tests {
             .unwrap();
 
         // Even when a focused worktree has no open tab (empty workspace
-        // showing), clicking the project row's button still clears worktree
-        // focus and starts the session in the main checkout (where `new_chat`
-        // alone would stay in the empty worktree).
+        // showing), choosing New Session from the project row's `+` still
+        // clears worktree focus and starts the session in the main checkout
+        // (where `new_chat` alone would stay in the empty worktree).
         window
             .update(visual, |shell, w, cx| {
                 shell.select_worktree(
@@ -1846,7 +1917,10 @@ mod tests {
         let before = window
             .update(visual, |shell, _, _| shell.session_summaries.len())
             .unwrap();
-        let new_session = at(visual, format!("rail-project-new-session-{ix}")).unwrap();
+        let plus = at(visual, format!("rail-project-new-session-{ix}")).unwrap();
+        visual.simulate_click(plus.center(), Default::default());
+        visual.run_until_parked();
+        let new_session = visual.debug_bounds("menu-action-new-session").unwrap();
         visual.simulate_click(new_session.center(), Default::default());
         visual.run_until_parked();
         window
@@ -1859,23 +1933,47 @@ mod tests {
             })
             .unwrap();
 
-        // Clicking the button on a project that is not the current one selects
-        // it and creates one session there without toggling its tree row.
+        // Choosing New Browser on a project that is not the current one selects
+        // it and opens a browser pane there without toggling its tree row.
         let other_ix = project_ix(window, visual, other);
-        let before = window
-            .update(visual, |shell, _, _| shell.session_summaries.len())
-            .unwrap();
         let other_btn = at(visual, format!("rail-project-new-session-{other_ix}")).unwrap();
         visual.simulate_click(other_btn.center(), Default::default());
         visual.run_until_parked();
+        let new_browser = visual.debug_bounds("menu-action-new-browser").unwrap();
+        visual.simulate_click(new_browser.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(shell.workspace.project, other);
+                let pane = shell.workspace.active.expect("browser pane is active");
+                let browser = shell
+                    .workspace
+                    .browser_panes
+                    .get(&pane)
+                    .expect("a browser pane opened");
+                assert_eq!(shell.session_summaries[&browser.owner].cwd, other);
+                assert!(!shell.workspace.project_rail_expanded.contains(other));
+            })
+            .unwrap();
+
+        // Choosing New Session on a non-current project selects it and creates
+        // one session in its main checkout.
+        let before = window
+            .update(visual, |shell, _, _| shell.session_summaries.len())
+            .unwrap();
+        let main_btn = at(visual, format!("rail-project-new-session-{ix}")).unwrap();
+        visual.simulate_click(main_btn.center(), Default::default());
+        visual.run_until_parked();
+        let new_session = visual.debug_bounds("menu-action-new-session").unwrap();
+        visual.simulate_click(new_session.center(), Default::default());
+        visual.run_until_parked();
         window
             .update(visual, |shell, _, cx| {
-                assert_eq!(shell.workspace.project, other);
+                assert_eq!(shell.workspace.project, main);
                 assert_eq!(shell.session_summaries.len(), before + 1);
                 let id = shell.workspace.active.expect("a new session is active");
-                assert_eq!(shell.session_working_copy(id, cx), other);
+                assert_eq!(shell.session_working_copy(id, cx), main);
                 assert_eq!(shell.sessions[&id].read(cx).settings.worktree_cwd, None);
-                assert!(!shell.workspace.project_rail_expanded.contains(other));
             })
             .unwrap();
     }
@@ -2253,13 +2351,14 @@ mod tests {
         visual.run_until_parked();
         assert!(visual.debug_bounds("menu-action-new-session").is_none());
         assert!(visual.debug_bounds("menu-action-new-terminal").is_none());
+        assert!(visual.debug_bounds("menu-action-new-browser").is_none());
         window
             .update(visual, |shell, _, cx| shell.close_menu(cx))
             .unwrap();
         visual.run_until_parked();
 
-        // Real project menu lists "New session" and "New terminal" first,
-        // followed by a separator.
+        // Real project menu lists "New session", "New terminal", and
+        // "New browser" first, followed by a separator.
         let ix = project_ix(window, visual, project);
         let options = at(visual, format!("rail-project-options-{ix}")).unwrap();
         visual.simulate_click(options.center(), Default::default());
@@ -2284,7 +2383,11 @@ mod tests {
                     &items[1],
                     MenuItem::Action(a) if a.id.as_ref() == "new-terminal" && a.label.as_ref() == "New terminal"
                 ));
-                assert!(matches!(&items[2], MenuItem::Separator));
+                assert!(matches!(
+                    &items[2],
+                    MenuItem::Action(a) if a.id.as_ref() == "new-browser" && a.label.as_ref() == "New browser"
+                ));
+                assert!(matches!(&items[3], MenuItem::Separator));
             })
             .unwrap();
 
@@ -2344,6 +2447,27 @@ mod tests {
                 assert_eq!(dock.terminals, vec![other.to_owned()]);
                 assert_eq!(shell.terminals[other][0].read(cx).cwd, other);
                 assert_eq!(shell.dock_focused(w, cx), Some(0));
+            })
+            .unwrap();
+
+        // "New browser" from the project menu selects the project and opens a
+        // browser pane there.
+        let options = at(visual, format!("rail-project-options-{ix}")).unwrap();
+        visual.simulate_click(options.center(), Default::default());
+        visual.run_until_parked();
+        let new_browser = visual.debug_bounds("menu-action-new-browser").unwrap();
+        visual.simulate_click(new_browser.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(shell.workspace.project, project);
+                let pane = shell.workspace.active.expect("browser pane is active");
+                let browser = shell
+                    .workspace
+                    .browser_panes
+                    .get(&pane)
+                    .expect("a browser pane opened");
+                assert_eq!(shell.session_summaries[&browser.owner].cwd, project);
             })
             .unwrap();
     }
