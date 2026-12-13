@@ -3339,13 +3339,22 @@ impl Shell {
     /// Terminal: New (cmd-`): another terminal in the project's dock, which
     /// opens if it was hidden.
     fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.refuse_terminal_in_removed_worktree(&self.terminal_cwd(cx), cx) {
+        let cwd = self.terminal_cwd(cx);
+        self.new_terminal_in(cwd, window, cx);
+    }
+    /// Another terminal in the current project's dock starting in `cwd`, which
+    /// opens the dock if it was hidden.
+    pub(super) fn new_terminal_in(
+        &mut self,
+        cwd: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuse_terminal_in_removed_worktree(&cwd, cx) {
             return;
         }
         let project = self.workspace.project.clone();
         self.wake_project(&project, cx);
-        let project = self.workspace.project.clone();
-        let cwd = self.terminal_cwd(cx);
         let was_open = self
             .workspace
             .docks
