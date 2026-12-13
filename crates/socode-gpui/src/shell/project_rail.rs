@@ -1525,12 +1525,15 @@ impl Shell {
             self.ensure_rail_worktrees(&path, cx);
         }
         let chevron_path = path.clone();
-        let app_icons = if compact {
+        let (app_icons, has_real_apps) = match if compact {
             None
         } else {
             self.project_rail_app_icons(&path, cx)
+        } {
+            Some((icons, has_apps)) => (Some(icons), has_apps),
+            None => (None, false),
         };
-        let has_app_icons = app_icons.is_some();
+        let has_trailing_strip = app_icons.is_some();
         let offset = self.project_rail_project_offset(&path);
         let card_top = if tree && card_gap {
             project_rail_tree::CARD_GAP
@@ -1664,17 +1667,19 @@ impl Shell {
                                 .truncate()
                                 // The options button always takes the row's
                                 // last 24px: the label gives them up unless the
-                                // app icons or the moon come after it.
-                                .when(!reordering && !has_app_icons && !asleep, |d| d.pr(px(24.)))
+                                // trailing icon strip or the moon come after it.
+                                .when(!reordering && !has_trailing_strip && !asleep, |d| {
+                                    d.pr(px(24.))
+                                })
                                 .child(label),
                         )
-                        .when(asleep && !has_app_icons, |d| {
+                        .when(asleep && !has_real_apps, |d| {
                             d.child(
                                 div()
                                     .id(("rail-project-asleep", ix))
                                     .debug_selector(move || format!("rail-project-asleep-{ix}"))
                                     .flex_shrink_0()
-                                    .when(!reordering, |d| d.mr(px(24.)))
+                                    .when(!reordering && !has_trailing_strip, |d| d.mr(px(24.)))
                                     .child(icon("moon", 12.).text_color(content(0.5))),
                             )
                         })

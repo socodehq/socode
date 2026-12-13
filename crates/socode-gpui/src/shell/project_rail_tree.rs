@@ -248,12 +248,13 @@ impl Shell {
         self.open_app(view, window, cx);
     }
 
-    /// The project's apps as small icons beside its name, in tree mode.
+    /// The project's apps and New session button as small icons beside its
+    /// name, in tree mode, paired with whether any app icon is shown.
     pub(super) fn project_rail_app_icons(
         &mut self,
         project: &str,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, bool)> {
         if !self.project_rail_tree_on() || self.workspace.is_chats(project) {
             return None;
         }
@@ -315,6 +316,7 @@ impl Shell {
                     .into_any_element(),
             );
         }
+        let has_apps = !icons.is_empty();
         let new_session_target = project.clone();
         icons.push(
             div()
@@ -339,7 +341,7 @@ impl Shell {
                 }))
                 .into_any_element(),
         );
-        Some(
+        Some((
             div()
                 .flex_shrink_0()
                 .flex()
@@ -347,7 +349,8 @@ impl Shell {
                 .gap_px()
                 .children(icons)
                 .into_any_element(),
-        )
+            has_apps,
+        ))
     }
 
     /// One row's slice of its project's card: the plate behind a project and
@@ -1664,6 +1667,36 @@ mod tests {
         let new_session = at(visual, format!("rail-project-new-session-{ix}"))
             .expect("New session remains when no app icons are shown");
         let options = at(visual, format!("rail-project-options-{ix}")).unwrap();
+        assert!(new_session.right() <= options.left());
+    }
+
+    #[gpui::test]
+    fn a_sleeping_project_without_app_icons_keeps_its_asleep_mark_left_of_new_session(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let other = "/work/another-project";
+        window
+            .update(visual, |shell, _, _| {
+                for app in &mut shell.workspace.preferences.sidebar_apps {
+                    app.place = SidebarPlace::Menu;
+                }
+                shell.workspace.slept_projects.insert(other.into(), 1);
+            })
+            .unwrap();
+        tree(window, visual, &[]);
+        let ix = project_ix(window, visual, other);
+        let moon = at(visual, format!("rail-project-asleep-{ix}"))
+            .expect("a sleeping project without app icons keeps its asleep mark");
+        let new_session = at(visual, format!("rail-project-new-session-{ix}"))
+            .expect("the New session button stays visible beside the asleep mark");
+        let options = at(visual, format!("rail-project-options-{ix}")).unwrap();
+        assert!(
+            moon.right() <= new_session.left(),
+            "the asleep mark sits left of the New session button: {moon:?} {new_session:?}"
+        );
         assert!(new_session.right() <= options.left());
     }
 
