@@ -851,7 +851,6 @@ mod tests {
                 ("PATH".into(), search_path),
                 ("KEEP_ME".into(), "yes".into()),
             ],
-            ..Toolchain::default()
         };
 
         let mut env = vec![("FLASK_APP".into(), "app.py".into())];

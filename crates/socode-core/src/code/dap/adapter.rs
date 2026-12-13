@@ -918,7 +918,16 @@ mod tests {
 
     #[test]
     fn relative_and_explicit_python_targets_resolve_against_spawn_cwd() {
-        let cases: &[(&str, &[&str], &str, &str, &str, &[&str])] = &[
+        // command, arguments, folder, debug target key, debug target, remaining arguments
+        type Case<'a> = (
+            &'a str,
+            &'a [&'a str],
+            &'a str,
+            &'a str,
+            &'a str,
+            &'a [&'a str],
+        );
+        let cases: &[Case] = &[
             (
                 "./venv3.14/bin/python",
                 &["-m", "flask", "run", "--host=0.0.0.0", "--port=5000"],
@@ -1279,7 +1288,6 @@ mod tests {
                 ),
                 ("PATH".into(), search_path),
             ],
-            ..Toolchain::default()
         };
 
         let spawn = Spawn {
