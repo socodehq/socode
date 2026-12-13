@@ -653,13 +653,24 @@ impl BranchPopup {
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix).cloned() else {
-            return div().h(px(ROW)).into_any_element();
+            return div().w_full().h(px(ROW)).into_any_element();
         };
         let active = ix == self.active;
+        let wrap = |inner: AnyElement| {
+            div()
+                .w_full()
+                .h(px(ROW))
+                .px(px(6.))
+                .flex()
+                .child(inner)
+                .into_any_element()
+        };
         let base = div()
             .id(("branch-row", ix))
+            .debug_selector(move || format!("branch-row-{ix}"))
+            .flex_1()
+            .min_w_0()
             .h(px(ROW))
-            .mx(px(6.))
             .px(px(8.))
             .rounded(px(6.))
             .flex()
@@ -682,57 +693,64 @@ impl BranchPopup {
                 icon: name,
                 keys,
                 ..
-            } => base
-                .child(icon(name, 14.).text_color(content(0.6)))
-                .child(div().flex_1().child(label))
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(content(0.35))
-                        .child(keys),
-                )
-                .into_any_element(),
+            } => wrap(
+                base.child(icon(name, 14.).text_color(content(0.6)))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .text_color(content(0.35))
+                            .child(keys),
+                    )
+                    .into_any_element(),
+            ),
             Row::Rule => div()
+                .w_full()
                 .h(px(9.))
+                .px(px(14.))
                 .flex()
                 .items_center()
-                .child(div().mx(px(14.)).h(px(1.)).w_full().bg(content(0.08)))
+                .child(div().h(px(1.)).w_full().bg(content(0.08)))
                 .into_any_element(),
-            Row::Section { title, open, .. } => base
-                .text_color(content(0.75))
-                .font_weight(FontWeight::MEDIUM)
-                .child(
-                    icon(
-                        if open {
-                            "chevron-down"
-                        } else {
-                            "chevron-right"
-                        },
-                        12.,
+            Row::Section { title, open, .. } => wrap(
+                base.text_color(content(0.75))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(
+                        icon(
+                            if open {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            12.,
+                        )
+                        .text_color(content(0.5)),
                     )
-                    .text_color(content(0.5)),
-                )
-                .child(title)
-                .into_any_element(),
+                    .child(title)
+                    .into_any_element(),
+            ),
             Row::Folder {
                 name, depth, open, ..
-            } => base
-                .pl(px(8. + 14. + depth as f32 * 16.))
-                .child(
-                    icon(
-                        if open {
-                            "chevron-down"
-                        } else {
-                            "chevron-right"
-                        },
-                        12.,
+            } => wrap(
+                base.pl(px(8. + 14. + depth as f32 * 16.))
+                    .child(
+                        icon(
+                            if open {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            12.,
+                        )
+                        .text_color(content(0.5)),
                     )
-                    .text_color(content(0.5)),
-                )
-                .child(crate::file_icons::file_type_icon(&name, true, open, 14.))
-                .child(div().min_w_0().truncate().child(name))
-                .into_any_element(),
+                    .child(crate::file_icons::file_type_icon(&name, true, open, 14.))
+                    .child(div().min_w_0().truncate().child(name))
+                    .into_any_element(),
+            ),
             Row::Note(text) => div()
+                .w_full()
                 .px(px(14.))
                 .h(px(ROW))
                 .flex()
@@ -747,10 +765,10 @@ impl BranchPopup {
                 label,
             } => {
                 let Some(info) = &self.info else {
-                    return base.into_any_element();
+                    return wrap(base.into_any_element());
                 };
                 let Some(branch) = info.branches.get(bix) else {
-                    return base.into_any_element();
+                    return wrap(base.into_any_element());
                 };
                 let is_current = branch.remote.is_none()
                     && info.current.as_deref() == Some(branch.name.as_str());
@@ -759,74 +777,88 @@ impl BranchPopup {
                 let upstream = branch.upstream.clone();
                 let behind = branch.behind;
                 let ahead = branch.ahead;
-                base.pl(px(8. + 14. + depth as f32 * 16.))
-                    .child(if is_default {
-                        icon("star-filled", 14.).text_color(rgb(0xfbbf24))
-                    } else {
-                        icon("git-branch", 14.).text_color(content(0.55))
-                    })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .when(is_current, |d| d.font_weight(FontWeight::SEMIBOLD))
-                            .child(label),
-                    )
-                    .when(behind > 0, |d| {
-                        d.child(
+                wrap(
+                    base.pl(px(8. + 14. + depth as f32 * 16.))
+                        .child(if is_default {
+                            icon("star-filled", 14.).text_color(rgb(0xfbbf24))
+                        } else {
+                            icon("git-branch", 14.).text_color(content(0.55))
+                        })
+                        .child(
                             div()
-                                .flex_shrink_0()
-                                .text_size(px(11.))
-                                .text_color(rgb(BLUE))
-                                .child(format!("↙{behind}")),
-                        )
-                    })
-                    .when(ahead > 0, |d| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(11.))
-                                .text_color(rgb(0x4ade80))
-                                .child(format!("↗{ahead}")),
-                        )
-                    })
-                    .child(div().flex_1())
-                    .when_some(upstream, |d, upstream| {
-                        d.child(
-                            div()
+                                .debug_selector(move || format!("branch-label-{ix}"))
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(11.))
-                                .text_color(content(0.4))
-                                .child(upstream),
+                                .when(is_current, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                .child(label),
                         )
-                    })
-                    .when(is_current, |d| d.child(icon("check-2", 14.)))
-                    .child(
-                        div()
-                            .id(("branch-more", ix))
-                            .role(Role::Button)
-                            .aria_label("Branch actions")
-                            .size(px(20.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .hover(|s| s.bg(content(0.12)))
-                            .child(icon("chevron-right", 12.).text_color(content(0.5)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
+                        .when(behind > 0, |d| {
+                            d.child(
+                                div()
+                                    .debug_selector(move || format!("branch-behind-{ix}"))
+                                    .flex_shrink_0()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(BLUE))
+                                    .child(format!("↙{behind}")),
+                            )
+                        })
+                        .when(ahead > 0, |d| {
+                            d.child(
+                                div()
+                                    .debug_selector(move || format!("branch-ahead-{ix}"))
+                                    .flex_shrink_0()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(0x4ade80))
+                                    .child(format!("↗{ahead}")),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .flex()
+                                .justify_end()
+                                .when_some(upstream, |d, upstream| {
+                                    d.child(
+                                        div()
+                                            .debug_selector(move || format!("branch-upstream-{ix}"))
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(11.))
+                                            .text_color(content(0.4))
+                                            .child(upstream),
+                                    )
+                                }),
+                        )
+                        .when(is_current, |d| d.child(icon("check-2", 14.)))
+                        .child(
+                            div()
+                                .id(("branch-more", ix))
+                                .debug_selector(move || format!("branch-more-{ix}"))
+                                .role(Role::Button)
+                                .aria_label("Branch actions")
+                                .size(px(20.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.))
+                                .hover(|s| s.bg(content(0.12)))
+                                .child(icon("chevron-right", 12.).text_color(content(0.5)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_branch(bix, cx);
+                                })),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, _, _, cx| {
                                 this.open_branch(bix, cx);
-                            })),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, _, _, cx| {
-                            this.open_branch(bix, cx);
-                        }),
-                    )
-                    .into_any_element()
+                            }),
+                        )
+                        .into_any_element(),
+                )
             }
         }
     }
@@ -1208,5 +1240,167 @@ mod tests {
             ids,
             ["checkout", "branch", "update-branch", "rename", "delete"]
         );
+    }
+
+    #[gpui::test]
+    fn branch_rows_fill_popup_and_keep_chevron_visible_at_right_edge(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Bounds, VisualTestContext, WindowBounds, WindowOptions, point, size};
+
+        let popup_width = px(420.);
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(popup_width, px(560.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut popup = BranchPopup::new(PathBuf::from("/nonexistent"), cx);
+                        popup.info = Some(BranchInfo {
+                            current: Some("short".into()),
+                            default_branch: Some("main".into()),
+                            recent: vec![],
+                            branches: vec![
+                                BranchRow {
+                                    name: "short".into(),
+                                    remote: None,
+                                    upstream: Some("origin/other".into()),
+                                    ahead: 1,
+                                    behind: 2,
+                                },
+                                BranchRow {
+                                    name: "medium-branch-name-that-fits-alone".into(),
+                                    remote: None,
+                                    upstream: None,
+                                    ahead: 0,
+                                    behind: 71,
+                                },
+                                BranchRow {
+                                    name: "medium-branch-name-that-fits-alone".into(),
+                                    remote: None,
+                                    upstream: Some(
+                                        "origin/very-long-upstream-name-that-must-shrink-first-before-branch"
+                                            .into(),
+                                    ),
+                                    ahead: 0,
+                                    behind: 71,
+                                },
+                                BranchRow {
+                                    name: "very-long-branch-name-that-overflows-the-entire-popup-width-even-alone-1234567890"
+                                        .into(),
+                                    remote: None,
+                                    upstream: Some("origin/different-upstream-name".into()),
+                                    ahead: 3,
+                                    behind: 71,
+                                },
+                            ],
+                            detached: false,
+                        });
+                        popup.rebuild(cx);
+                        popup
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+
+        let branch_rows: Vec<(usize, usize, String)> = window
+            .read_with(cx, |popup, _| {
+                popup
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ix, r)| match r {
+                        Row::Branch { ix: bix, label, .. } => Some((ix, *bix, label.clone())),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap();
+        assert_eq!(branch_rows.len(), 4);
+
+        let bounds = |visual: &mut VisualTestContext, selector: String| {
+            visual
+                .update(|window, _| window.debug_bounds(&selector))
+                .unwrap_or_else(|| panic!("missing bounds for {selector}"))
+        };
+
+        // Action row (index 0) shares `base` and spans the popup width with 6px margins too.
+        let action_row = bounds(visual, "branch-row-0".into());
+        assert!((action_row.origin.x - px(6.)).abs() <= px(1.));
+        assert!((action_row.right() - (popup_width - px(6.))).abs() <= px(1.));
+
+        for (ix, _, label) in &branch_rows {
+            let row = bounds(visual, format!("branch-row-{ix}"));
+            let more = bounds(visual, format!("branch-more-{ix}"));
+            // Row keeps 6px side margins inside the popup width.
+            assert!(
+                (row.origin.x - px(6.)).abs() <= px(1.),
+                "{label}: row left {:?}",
+                row.origin.x
+            );
+            assert!(
+                (row.right() - (popup_width - px(6.))).abs() <= px(1.),
+                "{label}: row right {:?} vs expected {:?}",
+                row.right(),
+                popup_width - px(6.)
+            );
+            // Chevron is 20px wide and sits at the right edge of the row (inside 8px padding).
+            assert!(
+                (more.size.width - px(20.)).abs() <= px(1.),
+                "{label}: chevron width {:?}",
+                more.size.width
+            );
+            assert!(
+                (more.right() - (popup_width - px(14.))).abs() <= px(1.),
+                "{label}: chevron right {:?} vs expected {:?}",
+                more.right(),
+                popup_width - px(14.)
+            );
+        }
+
+        // Upstream shrinks first while the branch label keeps its full natural width.
+        let medium_plain = branch_rows.iter().find(|(_, bix, _)| *bix == 1).unwrap().0;
+        let medium_with_upstream = branch_rows.iter().find(|(_, bix, _)| *bix == 2).unwrap().0;
+        let plain_label = bounds(visual, format!("branch-label-{medium_plain}"));
+        let with_up_label = bounds(visual, format!("branch-label-{medium_with_upstream}"));
+        let with_up_upstream = bounds(visual, format!("branch-upstream-{medium_with_upstream}"));
+        assert!(
+            (with_up_label.size.width - plain_label.size.width).abs() <= px(1.),
+            "branch label shrank before upstream ran out: {:?} vs {:?}",
+            with_up_label.size.width,
+            plain_label.size.width
+        );
+        assert!(
+            with_up_upstream.size.width > px(10.),
+            "expected upstream to occupy remaining space, got {:?}",
+            with_up_upstream.size.width
+        );
+
+        // Once the branch label alone exceeds the row, upstream shrinks to zero and
+        // the branch label shrinks while behind/ahead counts and chevron stay intact.
+        let very_long = branch_rows.iter().find(|(_, bix, _)| *bix == 3).unwrap().0;
+        let long_upstream = bounds(visual, format!("branch-upstream-{very_long}"));
+        let long_behind = bounds(visual, format!("branch-behind-{very_long}"));
+        let long_ahead = bounds(visual, format!("branch-ahead-{very_long}"));
+        let long_more = bounds(visual, format!("branch-more-{very_long}"));
+        assert!(
+            long_upstream.size.width <= px(1.),
+            "upstream should shrink to zero before branch shrinks, got {:?}",
+            long_upstream.size.width
+        );
+        assert!(long_behind.size.width > px(10.));
+        assert!(long_ahead.size.width > px(10.));
+        assert!(long_ahead.right() < long_more.origin.x);
     }
 }
