@@ -1282,18 +1282,23 @@ mod tests {
         let mut merge = Merge::new(base, ours, theirs);
         let ranges = |merge: &Merge| {
             let result = merge.result();
-            span_tints(merge, [ours, &result, theirs])
-                .map(|spans| spans.into_iter().map(|s| s.range).collect::<Vec<_>>())
+            span_tints(merge, [ours, &result, theirs]).map(|spans| {
+                spans
+                    .into_iter()
+                    .map(|s| (s.range.start, s.range.end))
+                    .collect()
+            })
         };
+        let found: [Vec<(usize, usize)>; 3] = ranges(&merge);
         // The conflict's word in all three, and theirs alone further down.
-        assert_eq!(
-            ranges(&merge),
-            [vec![8..11], vec![8..11, 26..29], vec![8..12, 27..31]]
-        );
+        assert_eq!(found[0], [(8, 11)]);
+        assert_eq!(found[1], [(8, 11), (26, 29)]);
+        assert_eq!(found[2], [(8, 12), (27, 31)]);
         // A side that was taken has nothing left to point at.
         merge.accept(1, Side::Theirs);
         merge.ignore(0, Side::Ours);
-        assert_eq!(ranges(&merge), [vec![], vec![8..11], vec![8..12]]);
+        let found: [Vec<(usize, usize)>; 3] = ranges(&merge);
+        assert_eq!(found, [vec![], vec![(8, 11)], vec![(8, 12)]]);
     }
 
     #[gpui::test]
@@ -1346,7 +1351,10 @@ mod tests {
         visual.run_until_parked();
         view.read_with(visual, |view, cx| {
             assert_eq!(view.finds[2].field.read(cx).content.as_ref(), "one");
-            assert_eq!(view.finds[2].matches, vec![0..3]);
+            assert_eq!(
+                view.finds[2].matches.as_slice(),
+                std::slice::from_ref(&(0..3))
+            );
         });
         // The result's matches follow what is taken into it.
         view.update_in(visual, |view, window, cx| view.open_find(1, window, cx));

@@ -3085,7 +3085,9 @@ mod tests {
         assert!(changed_columns("import bleach", "return jsonify(response)").is_none());
         // As bytes a tab is one, and a letter may be two.
         let [removed, added] = changed_bytes("\tş = call(ten)", "\tş = call(eleven)").unwrap();
-        assert_eq!((removed, added), (vec![11..14], vec![11..17]));
+        assert_eq!(removed.first(), Some(&(11..14)));
+        assert_eq!(added.first(), Some(&(11..17)));
+        assert_eq!((removed.len(), added.len()), (1, 1));
 
         let line = |kind, text: &str| Line {
             kind,
