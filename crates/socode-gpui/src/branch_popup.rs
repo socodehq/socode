@@ -1,7 +1,8 @@
 //! The Git branches popup, after IntelliJ's: a search field, the Git actions,
-//! then Recent, Local and Remote branches as folding trees. A branch's `›`
+//! then Starred, Recent, Local and Remote branches as folding trees. A
+//! branch's icon stars it, which keeps it in Starred at the top, and its `›`
 //! (or a right click) opens its own actions: checkout, branch from it, merge,
-//! rebase, rename, delete. The list is virtualized, and rows are rebuilt only
+//! rebase, star, rename, delete. The list is virtualized, and rows are rebuilt only
 //! when the data, the search or a fold changes, so hundreds of branches stay
 //! light.
 use crate::{input, popover, theme::*};
@@ -18,6 +19,7 @@ use std::{collections::HashSet, path::PathBuf};
 const ROW: f32 = 28.;
 const RESULT_CAP: usize = 300;
 const BLUE: u32 = 0x60a5fa;
+const STAR: u32 = 0xfbbf24;
 
 pub(crate) enum PopupEvent {
     Close,
@@ -36,6 +38,7 @@ struct Target {
     name: String,
     remote: Option<String>,
     has_upstream: bool,
+    starred: bool,
 }
 impl Target {
     fn of(row: &BranchRow) -> Self {
@@ -43,6 +46,7 @@ impl Target {
             name: row.name.clone(),
             remote: row.remote.clone(),
             has_upstream: row.upstream.is_some(),
+            starred: row.starred,
         }
     }
     /// `origin/feature` for a remote branch, `feature` for a local one.
@@ -220,7 +224,7 @@ impl BranchPopup {
             cwd,
             info: None,
             search,
-            expanded: ["sec:recent", "sec:local"]
+            expanded: ["sec:starred", "sec:recent", "sec:local"]
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
@@ -288,6 +292,22 @@ impl BranchPopup {
             rows.push(Row::Rule);
         }
         if query.is_empty() {
+            let starred = starred_order(&info.branches);
+            if !starred.is_empty() {
+                let open = self.expanded.contains("sec:starred");
+                rows.push(Row::Section {
+                    key: "sec:starred",
+                    title: "Starred",
+                    open,
+                });
+                if open {
+                    rows.extend(starred.into_iter().map(|ix| Row::Branch {
+                        ix,
+                        depth: 0,
+                        label: Target::of(&info.branches[ix]).full(),
+                    }));
+                }
+            }
             let open = self.expanded.contains("sec:recent");
             let recent: Vec<usize> = info
                 .recent
@@ -297,6 +317,7 @@ impl BranchPopup {
                         .iter()
                         .position(|b| b.remote.is_none() && &b.name == name)
                 })
+                .filter(|&ix| !info.branches[ix].starred)
                 .collect();
             if !recent.is_empty() {
                 rows.push(Row::Section {
@@ -362,23 +383,13 @@ impl BranchPopup {
                 }
             }
         } else {
-            let mut shown = 0;
-            for local in [true, false] {
-                for (ix, branch) in info.branches.iter().enumerate() {
-                    if branch.remote.is_none() != local || shown == RESULT_CAP {
-                        continue;
-                    }
-                    let full = Target::of(branch).full().to_lowercase();
-                    if full.contains(&query) {
-                        rows.push(Row::Branch {
-                            ix,
-                            depth: 0,
-                            label: Target::of(branch).full(),
-                        });
-                        shown += 1;
-                    }
-                }
-            }
+            let found = search_order(&info.branches, &query);
+            let shown = found.len();
+            rows.extend(found.into_iter().map(|ix| Row::Branch {
+                ix,
+                depth: 0,
+                label: Target::of(&info.branches[ix]).full(),
+            }));
             if shown == 0 && rows.is_empty() {
                 rows.push(Row::Note("No matches".into()));
             }
@@ -595,6 +606,17 @@ impl BranchPopup {
                 );
             }
             "push" => cx.emit(PopupEvent::Push),
+            "star" => {
+                let at = self.info.as_ref().and_then(|info| {
+                    info.branches
+                        .iter()
+                        .position(|b| b.name == target.name && b.remote == target.remote)
+                });
+                self.back_to_list(cx);
+                if let Some(at) = at {
+                    self.toggle_star(at, cx);
+                }
+            }
             "rename" => {
                 let old = target.name.clone();
                 self.begin_name(Mode::Rename { old: old.clone() }, &old, cx)
@@ -636,6 +658,52 @@ impl BranchPopup {
                     Err(error) => this.error = Some(error),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_star(&mut self, bix: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.info.as_mut().and_then(|i| i.branches.get_mut(bix)) else {
+            return;
+        };
+        row.starred = !row.starred;
+        let starred = row.starred;
+        let branch = Branch {
+            name: row.name.clone(),
+            remote: row.remote.clone(),
+        };
+        self.error = None;
+        let was = self.active;
+        self.rebuild(cx);
+        // Starred grew or shrank above the pointer: follow the branch's row.
+        let same = |row: Option<&Row>| matches!(row, Some(Row::Branch { ix, .. }) if *ix == bix);
+        if !same(self.rows.get(was)) {
+            let near = (was.saturating_sub(2)..=was + 2).filter(|&at| same(self.rows.get(at)));
+            if let Some(at) = near.min_by_key(|at| at.abs_diff(was)) {
+                self.active = at;
+            }
+        }
+        let cwd = self.cwd.clone();
+        let target = branch.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { git::star_branch(&cwd, &target, starred) });
+        cx.spawn(async move |this, cx| {
+            let Err(error) = task.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let row = this.info.as_mut().and_then(|info| {
+                    info.branches
+                        .iter_mut()
+                        .find(|b| b.name == branch.name && b.remote == branch.remote)
+                });
+                if let Some(row) = row {
+                    row.starred = !starred;
+                }
+                this.error = Some(error);
+                this.rebuild(cx);
             });
         })
         .detach();
@@ -772,19 +840,39 @@ impl BranchPopup {
                 };
                 let is_current = branch.remote.is_none()
                     && info.current.as_deref() == Some(branch.name.as_str());
-                let is_default = branch.remote.is_none()
-                    && info.default_branch.as_deref() == Some(branch.name.as_str());
+                let starred = branch.starred;
+                let star_label = if starred {
+                    "Unstar branch"
+                } else {
+                    "Star branch"
+                };
                 let upstream =
                     shown_upstream(&branch.name, branch.upstream.as_deref()).map(str::to_owned);
                 let behind = branch.behind;
                 let ahead = branch.ahead;
                 wrap(
                     base.pl(px(8. + 14. + depth as f32 * 16.))
-                        .child(if is_default {
-                            icon("star-filled", 14.).text_color(rgb(0xfbbf24))
-                        } else {
-                            icon("git-branch", 14.).text_color(content(0.55))
-                        })
+                        .child(
+                            div()
+                                .id(("branch-star", ix))
+                                .debug_selector(move || format!("branch-star-{ix}"))
+                                .role(Role::Button)
+                                .aria_label(star_label)
+                                .tooltip(tip(star_label))
+                                .flex_shrink_0()
+                                .child(if starred {
+                                    icon("star-filled", 14.).text_color(rgb(STAR))
+                                } else if active {
+                                    icon("star", 14.).text_color(content(0.55))
+                                } else {
+                                    icon("git-branch", 14.).text_color(content(0.55))
+                                })
+                                .hover(|s| s.text_color(rgb(STAR)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_star(bix, cx);
+                                })),
+                        )
                         .child(
                             div()
                                 .debug_selector(move || format!("branch-label-{ix}"))
@@ -955,6 +1043,36 @@ fn updated_message(branch: &str, gained: usize) -> String {
     }
 }
 
+/// Starred branches: local before remote, each by name.
+fn starred_order(branches: &[BranchRow]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..branches.len())
+        .filter(|&ix| branches[ix].starred)
+        .collect();
+    order.sort_by_key(|&ix| {
+        let branch = &branches[ix];
+        (
+            branch.remote.is_some(),
+            Target::of(branch).full().to_lowercase(),
+        )
+    });
+    order
+}
+
+/// Matches for a lowercase `query`: starred first, then local before remote.
+fn search_order(branches: &[BranchRow], query: &str) -> Vec<usize> {
+    let mut found: Vec<usize> = (0..branches.len())
+        .filter(|&ix| {
+            Target::of(&branches[ix])
+                .full()
+                .to_lowercase()
+                .contains(query)
+        })
+        .collect();
+    found.sort_by_key(|&ix| (!branches[ix].starred, branches[ix].remote.is_some()));
+    found.truncate(RESULT_CAP);
+    found
+}
+
 /// (id, label, enabled) for one branch's actions, after IntelliJ's menu.
 fn branch_actions_for(target: &Target, current: Option<&str>) -> Vec<(&'static str, String, bool)> {
     let full = target.full();
@@ -973,6 +1091,8 @@ fn branch_actions_for(target: &Target, current: Option<&str>) -> Vec<(&'static s
     } else if target.remote.is_none() && target.has_upstream {
         out.push(("update-branch", "Update".to_owned(), true));
     }
+    let star = if target.starred { "Unstar" } else { "Star" };
+    out.push(("star", star.to_owned(), true));
     if target.remote.is_none() {
         out.push(("rename", "Rename…".to_owned(), true));
         out.push(("delete", "Delete".to_owned(), !is_current));
@@ -1224,6 +1344,7 @@ mod tests {
                 "rebase",
                 "merge",
                 "update-branch",
+                "star",
                 "rename",
                 "delete"
             ]
@@ -1240,7 +1361,9 @@ mod tests {
         let ids: Vec<&str> = current_tracked.iter().map(|(id, _, _)| *id).collect();
         assert_eq!(
             ids,
-            ["checkout", "branch", "update", "push", "rename", "delete"]
+            [
+                "checkout", "branch", "update", "push", "star", "rename", "delete"
+            ]
         );
         assert_eq!(
             current_tracked[2],
@@ -1268,8 +1391,150 @@ mod tests {
         let ids: Vec<&str> = detached.iter().map(|(id, _, _)| *id).collect();
         assert_eq!(
             ids,
-            ["checkout", "branch", "update-branch", "rename", "delete"]
+            [
+                "checkout",
+                "branch",
+                "update-branch",
+                "star",
+                "rename",
+                "delete"
+            ]
         );
+    }
+
+    #[test]
+    fn starred_branches_lead_their_section_and_a_search() {
+        let star = |name: &str, remote: Option<&str>| BranchRow {
+            starred: true,
+            ..row(name, remote)
+        };
+        let branches = vec![
+            row("feature/a", None),
+            star("zeta", Some("origin")),
+            star("main", None),
+            row("feature/b", Some("origin")),
+            star("Feature/c", None),
+        ];
+        let names = |order: Vec<usize>| -> Vec<String> {
+            order
+                .into_iter()
+                .map(|ix| Target::of(&branches[ix]).full())
+                .collect()
+        };
+        assert_eq!(
+            names(starred_order(&branches)),
+            ["Feature/c", "main", "origin/zeta"]
+        );
+        assert_eq!(
+            names(search_order(&branches, "feature")),
+            ["Feature/c", "feature/a", "origin/feature/b"]
+        );
+        assert!(search_order(&branches, "nothing").is_empty());
+    }
+
+    #[test]
+    fn a_branch_offers_the_star_it_does_not_have() {
+        let label = |branch: &BranchRow| {
+            branch_actions_for(&Target::of(branch), Some("main"))
+                .into_iter()
+                .find(|(id, _, _)| *id == "star")
+                .map(|(_, label, on)| (label, on))
+        };
+        assert_eq!(
+            label(&row("topic", Some("origin"))),
+            Some(("Star".into(), true))
+        );
+        let starred = BranchRow {
+            starred: true,
+            ..row("main", None)
+        };
+        assert_eq!(label(&starred), Some(("Unstar".into(), true)));
+    }
+
+    #[gpui::test]
+    fn starring_a_row_lists_it_under_starred_and_out_of_recent(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().to_path_buf();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init"]);
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut popup = BranchPopup::new(repo.clone(), cx);
+                    popup.info = Some(BranchInfo {
+                        current: Some("main".into()),
+                        default_branch: Some("main".into()),
+                        recent: vec!["topic".into()],
+                        branches: vec![
+                            BranchRow {
+                                starred: true,
+                                ..row("main", None)
+                            },
+                            row("topic", None),
+                        ],
+                        detached: false,
+                    });
+                    popup.rebuild(cx);
+                    popup
+                })
+            })
+            .unwrap()
+        });
+        let shape = |cx: &mut gpui::TestAppContext| -> Vec<String> {
+            window
+                .read_with(cx, |popup, _| {
+                    popup
+                        .rows
+                        .iter()
+                        .filter_map(|r| match r {
+                            Row::Section { title, .. } => Some(format!("[{title}]")),
+                            Row::Branch { label, .. } => Some(label.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            shape(cx),
+            [
+                "[Starred]",
+                "main",
+                "[Recent]",
+                "topic",
+                "[Local]",
+                "main",
+                "topic",
+                "[Remote]"
+            ]
+        );
+        window
+            .update(cx, |popup, _, cx| popup.toggle_star(1, cx))
+            .unwrap();
+        assert_eq!(
+            shape(cx),
+            [
+                "[Starred]",
+                "main",
+                "topic",
+                "[Local]",
+                "main",
+                "topic",
+                "[Remote]"
+            ]
+        );
+        cx.run_until_parked();
+        window
+            .read_with(cx, |popup, _| assert_eq!(popup.error, None))
+            .unwrap();
+        assert_eq!(git(&["config", "branch.topic.socode-starred"]), "true");
     }
 
     #[gpui::test]
@@ -1302,6 +1567,7 @@ mod tests {
                                     upstream: Some("origin/other".into()),
                                     ahead: 1,
                                     behind: 2,
+                                    starred: false,
                                 },
                                 BranchRow {
                                     name: "medium-branch-name-that-fits-alone".into(),
@@ -1309,6 +1575,7 @@ mod tests {
                                     upstream: None,
                                     ahead: 0,
                                     behind: 71,
+                                    starred: false,
                                 },
                                 BranchRow {
                                     name: "medium-branch-name-that-fits-alone".into(),
@@ -1319,6 +1586,7 @@ mod tests {
                                     ),
                                     ahead: 0,
                                     behind: 71,
+                                    starred: false,
                                 },
                                 BranchRow {
                                     name: "very-long-branch-name-that-overflows-the-entire-popup-width-even-alone-1234567890"
@@ -1327,6 +1595,7 @@ mod tests {
                                     upstream: Some("origin/different-upstream-name".into()),
                                     ahead: 3,
                                     behind: 71,
+                                    starred: false,
                                 },
                             ],
                             detached: false,
