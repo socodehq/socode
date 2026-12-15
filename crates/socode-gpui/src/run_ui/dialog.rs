@@ -604,6 +604,7 @@ impl ActionDialog {
                         StartOrder::Parallel => Wait::None,
                     },
                     timeout: row.timeout.unwrap_or(GroupMember::default().timeout),
+                    ..GroupMember::default()
                 })
             })
             .collect();

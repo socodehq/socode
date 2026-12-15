@@ -17,7 +17,8 @@ mod variables;
 
 pub use config::{ProjectRuns, RunConfig, TestRunner, BUILTIN_PREFIX};
 pub use group::{
-    GroupMember, OnFailedStart, OnMemberExit, RunGroup, StartOrder, Wait, DEFAULT_WAIT_TIMEOUT,
+    GroupMember, MemberMode, OnFailedStart, OnMemberExit, RunGroup, StartOrder, Wait,
+    DEFAULT_WAIT_TIMEOUT,
 };
 pub use output::RunOutput;
 pub use ports::{first_local_url, local_urls, machine_ips};
