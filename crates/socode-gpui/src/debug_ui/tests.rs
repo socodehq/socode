@@ -817,8 +817,11 @@ fn a_program_that_is_not_python_gets_a_plain_notice(cx: &mut TestAppContext) {
         ..Spawn::default()
     };
     // The run feature's Debug action reaches the launcher installed here.
-    assert!(visual.update(|window, cx| launch::debug(spawn, checkout, window, cx)));
+    let outcome = visual
+        .update(|window, cx| launch::debug(spawn, checkout, window, cx))
+        .expect("a debugger is installed");
     visual.run_until_parked();
+    assert!(outcome.try_recv().is_ok_and(|result| result.is_err()));
     assert!(visual.debug_bounds("debug-start-notice").is_some());
     assert!(visual.debug_bounds("debug-copy-command").is_none());
     let tab = visual.update(|_, cx| dock::find_tab(PROJECT, "debug-notice", cx));

@@ -36,7 +36,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
     sync::{Mutex, OnceLock},
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
 /// How many of the scan's suggestions a project without actions lists.
@@ -167,7 +167,7 @@ fn dot(running: bool, failed: bool) -> gpui::Hsla {
 /// running and the debug sessions that have not ended.
 fn running(project: &str, cx: &App) -> Vec<MenuItem> {
     let mut rows: Vec<MenuItem> = Vec::new();
-    let mut grouped: HashSet<RunId> = HashSet::new();
+    let mut grouped: HashSet<start::Handle> = HashSet::new();
     let infos: HashMap<RunId, RunInfo> = (services().runs().list().into_iter())
         .map(|info| (info.id, info))
         .collect();
@@ -178,17 +178,17 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
             .strip_prefix(&format!("{} \u{00b7} ", group.name)))
         .unwrap_or(&group.text)
         .to_owned();
-        let first = group.members.first().map(|(_, id)| id.0);
+        let first = group.members.first().map(|(_, handle)| *handle);
         let mut row = MenuAction::new(format!("group-show:{}", group.id), group.name.clone())
             .icon("dot")
             .icon_color(dot(true, false))
             .value(value);
         if let Some(first) = first {
-            row = row.button(RowButton::icon(
-                format!("run:show:{first}"),
-                "terminal",
-                "Show output",
-            ));
+            let (id, glyph, tip) = match first {
+                start::Handle::Run(id) => (format!("run:show:{}", id.0), "terminal", "Show output"),
+                start::Handle::Debug(id) => (format!("debug-show:{id}"), "bug", "Show debugger"),
+            };
+            row = row.button(RowButton::icon(id, glyph, tip));
         }
         rows.push(
             row.button(RowButton::icon(
@@ -203,7 +203,10 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
             ))
             .into(),
         );
-        for (label, id) in &group.members {
+        for (label, handle) in &group.members {
+            let start::Handle::Run(id) = handle else {
+                continue;
+            };
             let Some(info) = infos.get(id) else {
                 continue;
             };
@@ -218,7 +221,7 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
         }
     }
     for info in running_runs(project, cx) {
-        if grouped.contains(&info.id) {
+        if grouped.contains(&start::Handle::Run(info.id)) {
             continue;
         }
         let item = chip::item(&info, cx);
@@ -448,26 +451,6 @@ pub(crate) fn menu_items(project: &str, cx: &App) -> Vec<MenuItem> {
     items
 }
 
-/// Ends a debug session: asks the debuggee to end, and cuts the session
-/// off when it has not within a few seconds (a program that ignores the
-/// request, an adapter that hangs).
-fn stop_debugging(id: u64) {
-    let Some(session) = (services().dap().sessions().into_iter()).find(|s| s.id() == id) else {
-        return;
-    };
-    if session.state() == SessionState::Starting {
-        session.disconnect();
-        return;
-    }
-    session.terminate();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(3));
-        if !matches!(session.state(), SessionState::Terminated { .. }) {
-            session.disconnect();
-        }
-    });
-}
-
 /// Handles a pick of the menu: a row or one of its buttons. Called inside
 /// the shell's update, so the work waits until it is over.
 pub(crate) fn pick(id: &str, project: &str, window: &mut Window, cx: &mut App) {
@@ -493,9 +476,14 @@ pub(crate) fn pick(id: &str, project: &str, window: &mut Window, cx: &mut App) {
             "open-url" => {
                 crate::shell::browser_links::open_link(rest, window.modifiers().shift, window, cx)
             }
+            "debug-show" => {
+                if let Ok(session) = rest.parse() {
+                    launch::reveal(session, cx);
+                }
+            }
             "stop-debug" => {
                 if let Ok(session) = rest.parse() {
-                    stop_debugging(session);
+                    launch::stop_debug(session);
                 }
             }
             "group-go" => {
@@ -513,9 +501,14 @@ pub(crate) fn pick(id: &str, project: &str, window: &mut Window, cx: &mut App) {
             "group-show" => {
                 let shown = (groups::running_groups(&project, cx).into_iter())
                     .find(|group| group.id == rest)
-                    .and_then(|group| group.members.first().map(|(_, id)| id.0));
-                if let Some(run) = shown {
-                    chip::pick(&format!("show:{run}"), window, cx);
+                    .and_then(|group| group.members.first().map(|(_, handle)| *handle));
+                if let Some(handle) = shown {
+                    match handle {
+                        start::Handle::Run(run) => {
+                            chip::pick(&format!("show:{}", run.0), window, cx)
+                        }
+                        start::Handle::Debug(session) => launch::reveal(session, cx),
+                    }
                 }
             }
             "go" => go(rest, &project, false, window, cx),

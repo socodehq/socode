@@ -213,7 +213,7 @@ fn the_menu_lists_every_action_and_the_ways_to_add_one(cx: &mut TestAppContext) 
     );
     // A Python command can be debugged once there is a debugger.
     fx.visual.update(|_, cx| {
-        launch::set_debugger(Rc::new(|_, _, _, _| {}), cx);
+        launch::set_debugger(Rc::new(|_, _, _, _| launch::resolved(Ok(0))), cx);
     });
     assert_eq!(shape(&fx.menu())[3], "Py > Edit action, Debug, Run");
     // The shell's menu is this one.
@@ -240,7 +240,7 @@ fn with_a_python_file_the_menu_adds_its_tasks_under_its_name(cx: &mut TestAppCon
         ]
     );
     fx.visual.update(|_, cx| {
-        launch::set_debugger(Rc::new(|_, _, _, _| {}), cx);
+        launch::set_debugger(Rc::new(|_, _, _, _| launch::resolved(Ok(0))), cx);
     });
     assert_eq!(shape(&fx.menu())[3], "Run tool.py > Debug, Run");
 }
@@ -346,7 +346,10 @@ fn a_built_in_task_is_debugged_from_its_rows_button(cx: &mut TestAppContext) {
     fx.visual.update(|_, cx| {
         let sink = debugged.clone();
         launch::set_debugger(
-            Rc::new(move |spawn, _, _, _| sink.borrow_mut().push(spawn)),
+            Rc::new(move |spawn, _, _, _| {
+                sink.borrow_mut().push(spawn);
+                launch::resolved(Ok(0))
+            }),
             cx,
         );
     });
@@ -466,7 +469,10 @@ fn debugging_a_custom_venv_shell_action_matches_across_footer_and_header(cx: &mu
     let capture = debugged.clone();
     fx.feature(move |_, cx| {
         launch::set_debugger(
-            Rc::new(move |spawn, _, _, _| capture.borrow_mut().push(spawn)),
+            Rc::new(move |spawn, _, _, _| {
+                capture.borrow_mut().push(spawn);
+                launch::resolved(Ok(0))
+            }),
             cx,
         );
     });
