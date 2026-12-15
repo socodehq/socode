@@ -743,6 +743,48 @@ fn a_group_with_debug_and_run_members_starts_both_and_stops_both(cx: &mut TestAp
     assert_eq!(session.label(), "Dev: API");
     assert_eq!(fx.labels(), ["Dev: Worker"], "API went to the debugger");
 
+    // The footer lists the running group with the debugged member under it,
+    // marked as debugging (paused at its breakpoint), and does not duplicate
+    // it as a standalone debug session row.
+    let revealed: Rc<RefCell<Vec<SessionId>>> = Rc::default();
+    let seen = revealed.clone();
+    fx.visual.update(|_, cx| {
+        launch::set_debug_revealer(Rc::new(move |id, _| seen.borrow_mut().push(id)), cx);
+    });
+    let menu = fx.menu();
+    assert_eq!(
+        shape(&menu)[..4],
+        [
+            "[Running]",
+            "Dev > Show debugger, Restart, Stop",
+            "API > Show debugger, Stop",
+            "Worker > Show output, Stop",
+        ]
+    );
+    assert!(
+        !shape(&menu).iter().any(|row| row.starts_with("Debugging ")),
+        "grouped debug member must not appear twice: {:?}",
+        shape(&menu)
+    );
+    assert_eq!(value_of(&menu, "Dev").as_deref(), Some("2 of 2 running"));
+    assert_eq!(
+        value_of(&menu, "API").as_deref(),
+        Some("debugging \u{00b7} paused")
+    );
+    let api_icon = menu.iter().find_map(|item| match item {
+        MenuItem::Action(action) if action.label.as_ref() == "API" => action.icon,
+        _ => None,
+    });
+    assert_eq!(api_icon, Some("bug"));
+    let project = fx.project.clone();
+    assert_eq!(
+        fx.visual
+            .update(|_, cx| crate::run_ui::footer::running_count(&project, cx)),
+        2
+    );
+    fx.pick(&format!("debug-show:{}", session.id()));
+    assert_eq!(*revealed.borrow(), [session.id()]);
+
     // Pressing the group again while API is paused at a breakpoint and Worker
     // runs does not start a second copy of either member.
     fx.press_group(&group);
@@ -759,6 +801,13 @@ fn a_group_with_debug_and_run_members_starts_both_and_stops_both(cx: &mut TestAp
         session.state().is_terminated() && fx.running_labels().is_empty()
     });
     assert_eq!(fx.state_of("Dev: Worker"), RunState::Stopped);
+    assert!(!shape(&fx.menu()).contains(&"[Running]".to_owned()));
+    assert_eq!(
+        fx.visual
+            .update(|_, cx| crate::run_ui::footer::running_count(&project, cx)),
+        0
+    );
+    drop(session);
     debugger.finish(&mut fx);
 }
 

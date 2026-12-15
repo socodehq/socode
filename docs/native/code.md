@@ -91,9 +91,10 @@ on restore, an empty entry dropped.
 **Groups.** `ProjectRuns::groups` holds `RunGroup { id, name, order, on_failed_start,
 on_member_exit, members }` (camelCase, every field defaulted, absent from the saved JSON
 while empty, so older state loads and older builds ignore it). A group is not a process: its
-`GroupMember { config, label, wait, timeout }` entries name ordinary configurations of the
-project, and `label` remembers the configuration's name so that a member whose configuration
-is gone can still be named. Deleting a configuration removes it from the groups
+`GroupMember { config, label, mode, wait, timeout }` entries name ordinary configurations of
+the project, `label` remembers the configuration's name so that a member whose configuration
+is gone can still be named, and `mode` is `MemberMode::Run` (default, omitted from saved JSON)
+or `MemberMode::Debug`. Deleting a configuration removes it from the groups
 (`ProjectRuns::remove`); `normalized` drops unnamed groups and duplicate members and refreshes
 the labels. Settings, all decided by the group (defaults first): `StartOrder` `Sequential` /
 `Parallel`; `OnFailedStart` `DoNotStartRest` / `StopGroup` / `Continue` (a member fails to
@@ -667,22 +668,30 @@ each row shows its tab, stops it, runs it again (as the user, in a tab) or opens
 address it announced in the system browser, which never happens by itself. A run with no tab
 (an agent's `run_start`) opens a read-only dock tab that follows the registry's output.
 
-**Groups** (`groups.rs`, `settings_page/groups.rs`). Pressing a group (footer, quick open)
+**Groups** (`groups.rs`, `dialog.rs`). Pressing a group (footer, quick open)
 builds a core `Sequence` for the project's group and carries it out: each start goes through
 `start::begin_in`, the way a single configuration starts, with a tab title of
-`<group>: <name>` (also the registry label); only the first member's tab is revealed (the
-dock opens), none takes the keyboard, a member that fails is revealed, and a member's start is
-not the project's last run. A member of the same configuration already running in this
-checkout counts as started and is not restarted. A delay is a timer and a port check a short
-connect retried every 250 ms on the background executor, counted in tries against the
-timeout. The registry's `Changed` events tell the sequence when a member ends: `Exited`
-(failure or "later exit" by the group's settings) or `Stopped` (by hand). One `Active` is kept
-per checkout and group while it starts or any member runs; a press during the start is
-refused with a notice. The footer lists the project's groups, and a group that is starting or
-has members running as one row in "Running" ("2 of 3 running", "waiting for Backend") with
-Show output, Restart and Stop, its running members under it; the button's count still counts
-each member as a run. Notices (a failed start, a stopped group) use `start::notice`. Groups
-are made and edited on the Group side of the action dialog. Like the rest of the footer, the
+`<group>: <name>` (also the registry or debug session label); only the first member's tab is
+revealed (the dock opens), none takes the keyboard, a member that fails is revealed, and a
+member's start is not the project's last run. A `MemberMode::Debug` member starts under the
+debugger through `code_shell::launch::debug` with the unwrapped `actions::debuggable`
+configuration and is tracked by its `SessionId` alongside run members' `RunId`s; a member
+saved as Debug whose action is no longer debuggable, or with no debugger installed, fails its
+start with a sentence rather than running normally. A member of the same configuration already
+running or being debugged in this checkout counts as started and is not restarted. A delay is
+a timer and a port check a short connect retried every 250 ms on the background executor,
+counted in tries against the timeout. The registry's `Changed` events and each debug session's
+`Session::subscribe()` tell the sequence when a member ends: `Exited` (failure or "later exit"
+by the group's settings) or `Stopped` (by hand; a debug session paused at a breakpoint counts
+as running). One `Active` is kept per checkout and group while it starts or any member runs; a
+press during the start is refused with a notice. The footer lists the project's groups, and a
+group that is starting or has members running as one row in "Running" ("2 of 3 running",
+"waiting for Backend") with Show output/debugger, Restart and Stop, its running and debugged
+members under it (a debugged member wears the bug icon and a "debugging" / "debugging · paused"
+label and is not listed a second time outside the group); the button's count still counts each
+member. Notices (a failed start, a stopped group) use `start::notice`. Groups are made and
+edited on the Group side of the action dialog, where each ticked member has a Run/Debug mode
+control enabled for actions `actions::debuggable` accepts. Like the rest of the footer, the
 group rows only read globals; a pick is deferred out of the shell's update.
 
 **Quick open** (`commands.rs`). `Run: <name>` for every offered configuration and task,

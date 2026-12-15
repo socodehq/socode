@@ -335,6 +335,14 @@ pub(super) fn config_of(id: RunId, cx: &App) -> Option<String> {
         .and_then(|live| live.config.clone())
 }
 
+/// The configuration a debug session was started from, by id.
+pub(super) fn config_of_debug(id: SessionId, cx: &App) -> Option<String> {
+    let state = cx.try_global::<State>()?;
+    (state.debug_live.iter().rev())
+        .find(|live| live.id == id)
+        .and_then(|live| live.config.clone())
+}
+
 /// Shows a run's tab, if it has one, without taking the keyboard.
 pub(super) fn reveal(id: RunId, window: &mut Window, cx: &mut App) {
     let Some(tab) = tab_of(id, cx) else {

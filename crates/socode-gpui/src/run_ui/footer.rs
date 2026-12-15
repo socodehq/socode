@@ -204,20 +204,66 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
             .into(),
         );
         for (label, handle) in &group.members {
-            let start::Handle::Run(id) = handle else {
-                continue;
-            };
-            let Some(info) = infos.get(id) else {
-                continue;
-            };
-            let mut row = MenuAction::new(format!("run:show:{}", id.0), label.clone())
-                .icon(member_icon(info, cx))
-                .indent(22.)
-                .value(running_value(info, cx));
-            for button in running_buttons(info, false, cx) {
-                row = row.button(button);
+            match handle {
+                start::Handle::Run(id) => {
+                    let Some(info) = infos.get(id) else {
+                        continue;
+                    };
+                    let mut row = MenuAction::new(format!("run:show:{}", id.0), label.clone())
+                        .icon(member_icon(info, cx))
+                        .indent(22.)
+                        .value(running_value(info, cx));
+                    for button in running_buttons(info, false, cx) {
+                        row = row.button(button);
+                    }
+                    rows.push(row.into());
+                }
+                start::Handle::Debug(id) => {
+                    let Some(session) = services().dap().get(*id) else {
+                        continue;
+                    };
+                    if session.state().is_terminated() {
+                        continue;
+                    }
+                    let port = start::config_of_debug(*id, cx).and_then(|config_id| {
+                        settings::runs(project, cx)
+                            .get(&config_id)
+                            .and_then(actions::port_of)
+                    });
+                    let state = match session.state() {
+                        SessionState::Stopped(_) => "debugging \u{00b7} paused",
+                        _ => "debugging",
+                    };
+                    let value = match port {
+                        Some(port) => format!("{state} \u{00b7} :{port}"),
+                        None => state.to_owned(),
+                    };
+                    let mut row = MenuAction::new(format!("debug-show:{id}"), label.clone())
+                        .icon("bug")
+                        .indent(22.)
+                        .value(value);
+                    if let Some(port) = port {
+                        row = row.button(RowButton::icon(
+                            format!("open-url:http://localhost:{port}"),
+                            "external-link",
+                            format!("Open localhost:{port}"),
+                        ));
+                    }
+                    rows.push(
+                        row.button(RowButton::icon(
+                            format!("debug-show:{id}"),
+                            "bug",
+                            "Show debugger",
+                        ))
+                        .button(RowButton::icon(
+                            format!("stop-debug:{id}"),
+                            "square",
+                            "Stop",
+                        ))
+                        .into(),
+                    );
+                }
             }
-            rows.push(row.into());
         }
     }
     for info in running_runs(project, cx) {
@@ -235,6 +281,9 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
         rows.push(row.into());
     }
     for session in live_sessions() {
+        if grouped.contains(&start::Handle::Debug(session.id())) {
+            continue;
+        }
         rows.push(
             MenuAction::new(
                 format!("stop-debug:{}", session.id()),
