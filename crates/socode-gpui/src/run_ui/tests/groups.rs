@@ -137,7 +137,7 @@ impl Fixture {
 }
 
 /// How the scripted debug adapter behaves for a group test.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct DebugScript {
     /// Pause at a breakpoint right after configuration.
     pause_at_start: bool,
@@ -145,16 +145,6 @@ struct DebugScript {
     exit_code: i32,
     /// If set, refuse `initialize` with this sentence so the start fails.
     fail_initialize: Option<&'static str>,
-}
-
-impl Default for DebugScript {
-    fn default() -> Self {
-        Self {
-            pause_at_start: false,
-            exit_code: 0,
-            fail_initialize: None,
-        }
-    }
 }
 
 fn run_script(peer: &mut Peer, script: DebugScript) {
@@ -220,14 +210,17 @@ fn run_script(peer: &mut Peer, script: DebugScript) {
     }
 }
 
+/// What was started under the debugger, with how each start ended.
+type Launches = Rc<RefCell<Vec<(Spawn, Result<SessionId, String>)>>>;
+
 struct ScriptedDebugger {
-    launches: Rc<RefCell<Vec<(Spawn, Result<SessionId, String>)>>>,
+    launches: Launches,
     threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl ScriptedDebugger {
     fn install(fx: &mut Fixture, script: DebugScript) -> Self {
-        let launches: Rc<RefCell<Vec<(Spawn, Result<SessionId, String>)>>> = Rc::default();
+        let launches: Launches = Rc::default();
         let threads: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::default();
         let recorded = launches.clone();
         let handles = threads.clone();
