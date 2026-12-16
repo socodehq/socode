@@ -6772,6 +6772,7 @@ dependencies = [
  "pulldown-cmark",
  "qrcode",
  "raw-window-handle",
+ "regex",
  "rquickjs",
  "rusqlite",
  "serde",
