@@ -213,6 +213,19 @@ impl Protocol {
         )
     }
 
+    fn acp_waiting(&self) -> bool {
+        !self.approvals.is_empty()
+            || self.visible_question.is_some()
+            || !self.questions.is_empty()
+            || self.tools.values().any(|call| {
+                !call.is_milestone()
+                    && !matches!(
+                        call.state,
+                        ToolState::Completed | ToolState::Failed | ToolState::Cancelled
+                    )
+            })
+    }
+
     pub(super) fn acp_restart_prompt_deadline(&mut self) {
         if self.acp.stage == Stage::Prompt && !self.acp.cancelling && self.acp.deadline.is_some() {
             self.acp.deadline = Some(Instant::now() + PROMPT_IDLE_TIMEOUT);
@@ -220,9 +233,11 @@ impl Protocol {
     }
 
     /// Setup requests use fixed deadlines; a live prompt times out only after
-    /// 30 minutes without activity.
+    /// 30 minutes without activity while no approval, question, or tool call is open.
     pub(super) fn acp_tick(&mut self, stdin: &mut impl Write) -> Result<Vec<Event>, String> {
-        if self
+        if self.acp.stage == Stage::Prompt && self.acp_waiting() {
+            self.acp_restart_prompt_deadline();
+        } else if self
             .acp
             .deadline
             .is_some_and(|deadline| Instant::now() >= deadline)
@@ -2397,5 +2412,142 @@ mod tests {
             )
             .unwrap();
         assert!(hermes.acp.deadline.is_none());
+    }
+
+    #[test]
+    fn pending_approval_and_question_pause_prompt_timeout() {
+        let mut p = protocol(Kind::Antigravity);
+        p.request.settings.access = AccessMode::Supervised;
+        let _ = agy_turn(&mut p);
+        let mut out = Vec::new();
+        let events = p
+            .frame(
+                json!({"id":42,"method":"session/request_permission","params":{"toolCall":{"kind":"execute","title":"Run cargo test"},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),
+                &mut out,
+            )
+            .unwrap();
+        let Event::Approval(approval) = &events[0] else {
+            panic!("expected pending approval");
+        };
+        assert!(!p.approvals.is_empty());
+
+        let past = Instant::now() - Duration::from_secs(1);
+        p.acp.deadline = Some(past);
+        p.acp_tick(&mut out)
+            .expect("pending approval must prevent prompt timeout");
+        assert!(!p.done);
+
+        // Answering the last approval restarts the 30-minute deadline from now.
+        p.acp.deadline = Some(past);
+        p.respond(
+            Control {
+                id: approval.id.clone(),
+                decision: Decision::Allow,
+            },
+            &mut out,
+        )
+        .unwrap();
+        assert!(p.approvals.is_empty());
+        assert!(
+            p.acp.deadline.unwrap() > Instant::now(),
+            "answering the approval should restart the prompt deadline into the future"
+        );
+        p.acp_tick(&mut out).unwrap();
+
+        // Cancelling while an approval is pending must leave the deadline cleared.
+        let _ = p
+            .frame(
+                json!({"id":43,"method":"session/request_permission","params":{"toolCall":{"kind":"execute","title":"Run cargo test"},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}),
+                &mut out,
+            )
+            .unwrap();
+        p.acp_cancel(&mut out).unwrap();
+        assert!(p.acp.deadline.is_none());
+
+        // A visible question pauses the prompt timeout until answered.
+        let (mut grok, _) = drive_to_prompt(Kind::Grok);
+        let mut grok_out = Vec::new();
+        let events = grok
+            .frame(
+                json!({"id":99,"method":"_x.ai/ask_user_question","params":{"questions":[{"id":"q","question":"Continue?","options":[{"label":"Yes"},{"label":"No"}]}]}}),
+                &mut grok_out,
+            )
+            .unwrap();
+        let Event::Question(question) = &events[0] else {
+            panic!("expected visible question");
+        };
+        assert!(grok.visible_question.is_some());
+        grok.acp.deadline = Some(past);
+        grok.acp_tick(&mut grok_out)
+            .expect("visible question must prevent prompt timeout");
+        grok.acp.deadline = Some(past);
+        grok.respond(
+            Control {
+                id: question.id.clone(),
+                decision: Decision::Answer(vec![vec!["Yes".into()]]),
+            },
+            &mut grok_out,
+        )
+        .unwrap();
+        assert!(grok.visible_question.is_none());
+        assert!(
+            grok.acp.deadline.unwrap() > Instant::now(),
+            "answering the question should restart the prompt deadline into the future"
+        );
+        grok.acp_tick(&mut grok_out).unwrap();
+    }
+
+    #[test]
+    fn open_tool_call_pauses_prompt_timeout_until_it_ends() {
+        for terminal in ["completed", "failed", "cancelled"] {
+            let mut p = protocol(Kind::Antigravity);
+            let _ = agy_turn(&mut p);
+            let mut out = Vec::new();
+            p.frame(
+                json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Run tests","kind":"execute","status":"in_progress"}}}),
+                &mut out,
+            )
+            .unwrap();
+            p.frame(
+                json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t2","title":"Build","kind":"execute","status":"in_progress"}}}),
+                &mut out,
+            )
+            .unwrap();
+
+            let past = Instant::now() - Duration::from_secs(1);
+            p.acp.deadline = Some(past);
+            p.acp_tick(&mut out)
+                .expect("open tool calls must prevent prompt timeout");
+
+            // Finishing one tool call while another is still open keeps the timeout paused.
+            p.frame(
+                json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":terminal}}}),
+                &mut out,
+            )
+            .unwrap();
+            p.acp.deadline = Some(past);
+            p.acp_tick(&mut out)
+                .expect("second open tool call must still prevent prompt timeout");
+
+            // Finishing the last open tool call restarts the 30-minute deadline.
+            p.acp.deadline = Some(past);
+            p.frame(
+                json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t2","status":terminal}}}),
+                &mut out,
+            )
+            .unwrap();
+            assert!(
+                p.acp.deadline.unwrap() > Instant::now(),
+                "ending the last tool call ({terminal}) should restart the deadline"
+            );
+            p.acp_tick(&mut out).unwrap();
+
+            // Once nothing is open, a past deadline ends the turn.
+            p.acp.deadline = Some(past);
+            assert_eq!(
+                p.acp_tick(&mut out).unwrap_err(),
+                "Antigravity: session/prompt timed out after 30 minutes without activity"
+            );
+        }
     }
 }
