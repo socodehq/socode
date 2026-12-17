@@ -796,8 +796,11 @@ fn the_debuggee_is_started_in_a_terminal_tab_and_ends_with_the_debug_tab(cx: &mu
     // What the program writes to its terminal is in the tab's console too.
     wait(visual, "the program's output in the console", |cx| {
         model.read_with(cx, |model, _| {
-            (model.console.iter())
-                .any(|line| line.tone == Tone::Stdout && line.text.as_ref() == "from the terminal")
+            // The rows the tab draws, not only the lines behind them.
+            model.console_rows.iter().any(|row| {
+                matches!(row, ConsoleRow::Line(line)
+                    if line.tone == Tone::Stdout && line.text.as_ref() == "from the terminal")
+            })
         })
     });
 

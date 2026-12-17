@@ -1031,6 +1031,9 @@ impl Model {
                     this.terminal_output = Some(cx.subscribe(&run, |this, _, event, cx| {
                         if let RunEvent::Output(text) = event {
                             this.print(OutputCategory::Stdout, text);
+                            // The console alone: output changes nothing else,
+                            // and a full refresh could evaluate the watches.
+                            this.console_rows = Rc::new(this.build_console_rows());
                             cx.notify();
                         }
                     }));
