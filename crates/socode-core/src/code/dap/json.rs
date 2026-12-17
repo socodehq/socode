@@ -1779,7 +1779,7 @@ mod tests {
 
         // Lossless floats (including exponent / trailing zero forms) remain available.
         let lossless = leaf_eval(
-            r#"{"pi": 3.14, "e": 1e2, "half": 1.50, "text": "12345678901234567.89"}"#,
+            r#"{"ratio": 3.25, "e": 1e2, "half": 1.50, "text": "12345678901234567.89"}"#,
             Some("str"),
         );
         match evaluation_to_json(None, &lossless) {
@@ -1788,7 +1788,7 @@ mod tests {
             } => {
                 assert!(!incomplete);
                 let parsed: Value = serde_json::from_str(&text).unwrap();
-                assert_eq!(parsed["pi"], json!(3.14));
+                assert_eq!(parsed["ratio"], json!(3.25));
                 assert_eq!(parsed["e"], json!(100.0));
                 assert_eq!(parsed["half"], json!(1.5));
                 assert_eq!(parsed["text"], json!("12345678901234567.89"));

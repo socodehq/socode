@@ -43,6 +43,11 @@ use std::{
     time::Duration,
 };
 
+/// An `evaluate` request the scripted adapter got: expression and context.
+type EvaluateCall = (String, Option<String>);
+/// The same with the frame it named: expression, frame and context.
+type FramedEvaluateCall = (String, Option<i64>, Option<String>);
+
 const PROJECT: &str = "/work/monocode";
 const SOURCE: &str = "import os\n\n\ndef work(n, items):\n    total = 0\n    for item in items:\n        total += item\n    count = n\n    limit = n + 1\n    return total + n\n\nwork(1, [])\n";
 
@@ -2523,7 +2528,7 @@ fn evaluate_dialog_supports_multiline_expressions_and_surfaces_adapter_refusals(
     let visual = &mut visual;
     let (_dir, path) = app_file();
     let app_path = path.to_string_lossy().into_owned();
-    let received: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
+    let received: Arc<Mutex<Vec<EvaluateCall>>> = Arc::default();
     let received_script = received.clone();
     let request = DebugRequest {
         adapter: DEBUGPY,
@@ -2864,7 +2869,7 @@ fn watches_wait_for_pause_avoid_repeats_expand_and_refresh_on_step_and_frame(
 
     let (_dir, path) = app_file();
     let app_path = path.to_string_lossy().into_owned();
-    let watch_calls: Arc<Mutex<Vec<(String, Option<i64>, Option<String>)>>> = Arc::default();
+    let watch_calls: Arc<Mutex<Vec<FramedEvaluateCall>>> = Arc::default();
     let watch_calls_script = watch_calls.clone();
     let (session, script) = scripted_session(&path, "app.py", move |peer| {
         let mut launch = None;
@@ -4014,7 +4019,7 @@ fn hover_evaluation_unchanged_for_structured_results(cx: &mut TestAppContext) {
     let visual = &mut visual;
     let (_dir, path) = app_file();
     let app_path = path.to_string_lossy().into_owned();
-    let hover_calls: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
+    let hover_calls: Arc<Mutex<Vec<EvaluateCall>>> = Arc::default();
     let hover_calls_script = hover_calls.clone();
     let expanded_hover_ref = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let expanded_hover_ref_script = expanded_hover_ref.clone();
