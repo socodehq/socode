@@ -101,6 +101,9 @@ impl Shell {
     }
 
     pub(super) fn filter_session(&self, id: i64, start: u64, cx: &App) -> bool {
+        if self.in_archived_worktree(id, cx) {
+            return false;
+        }
         let session = self.session_metadata(id, cx);
         self.workspace.session_filters.matches(
             session.summary,

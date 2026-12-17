@@ -165,6 +165,13 @@ pub(crate) struct ProjectRailGroup {
     pub mascot: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ArchivedWorktree {
+    pub project: String,
+    pub path: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Workspace {
@@ -189,6 +196,10 @@ pub(crate) struct Workspace {
     /// Projects archived from the rail, newest first. Their chats stay in
     /// history; adding the project again takes it out of this list.
     pub archived_projects: Vec<String>,
+    /// Worktrees archived from the rail, newest first: hidden there with
+    /// their chats until one of them is opened or the worktree selected.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub archived_worktrees: Vec<ArchivedWorktree>,
     pub project: String,
     /// Last focused open session in each project, independent of tab order.
     pub project_focus: HashMap<String, i64>,
@@ -635,6 +646,7 @@ impl Default for Workspace {
             active: None,
             projects: Vec::new(),
             archived_projects: Vec::new(),
+            archived_worktrees: Vec::new(),
             project: String::new(),
             project_focus: HashMap::new(),
             recent_files: HashMap::new(),

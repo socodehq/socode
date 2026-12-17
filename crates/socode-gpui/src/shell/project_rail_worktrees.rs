@@ -260,6 +260,9 @@ impl Shell {
         }
         let mut rows = Vec::new();
         for (tree, sessions) in trees.iter().zip(under) {
+            if self.worktree_archived(&tree.path) {
+                continue;
+            }
             rows.push(ProjectRailRow::Worktree {
                 project: project.to_owned(),
                 path: tree.path.clone(),
@@ -298,6 +301,77 @@ impl Shell {
             }
         }));
         rows
+    }
+
+    fn worktree_archived(&self, path: &str) -> bool {
+        let key = path_key(path);
+        (self.workspace.archived_worktrees.iter()).any(|w| path_key(&w.path) == key)
+    }
+
+    /// The session works in an archived worktree, so no list shows it.
+    pub(super) fn in_archived_worktree(&self, id: i64, cx: &App) -> bool {
+        let archived = &self.workspace.archived_worktrees;
+        !archived.is_empty() && {
+            let copy = self.session_working_copy(id, cx);
+            archived.iter().any(|w| is_equal_or_inside(copy, &w.path))
+        }
+    }
+
+    /// Closes the worktree's tabs and drops it, with its chats, from the rail.
+    /// The folder stays; opening a chat there or selecting it brings it back.
+    pub(super) fn archive_worktree(
+        &mut self,
+        project: String,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.rail_worktree_is_main(&project, &path) || self.worktree_archived(&path) {
+            return;
+        }
+        let name = self
+            .rail_worktree(&project, &path)
+            .map_or_else(|| project_name(&path).to_string(), |t| t.name.clone());
+        let focused = (self.worktree_focus.get(&project))
+            .is_some_and(|focus| path_key(&focus.path) == path_key(&path));
+        if focused && self.workspace.project == project {
+            self.select_worktree(None, window, cx);
+        } else if focused {
+            self.worktree_focus.remove(&project);
+        }
+        let panes: Vec<i64> = (self.workspace.open_sessions().into_iter())
+            .filter(|pane| {
+                self.session_summaries
+                    .contains_key(&self.workspace.session_for_pane(*pane))
+                    && is_equal_or_inside(self.session_working_copy(*pane, cx), &path)
+            })
+            .collect();
+        for pane in panes {
+            self.close_pane(pane, window, cx);
+        }
+        self.workspace.archived_worktrees.insert(
+            0,
+            crate::workspace::ArchivedWorktree {
+                project,
+                path,
+                name,
+            },
+        );
+        self.persist(cx);
+        self.invalidate_chrome(cx);
+        self.projects_frame.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Brings back the archived worktree `path` is, or is inside.
+    pub(super) fn unarchive_worktree(&mut self, path: &str, cx: &mut Context<Self>) {
+        let archived = &mut self.workspace.archived_worktrees;
+        let before = archived.len();
+        archived.retain(|w| !is_equal_or_inside(path, &w.path));
+        if archived.len() != before {
+            self.persist(cx);
+            self.invalidate_chrome(cx);
+            self.projects_frame.update(cx, |_, cx| cx.notify());
+        }
     }
 
     /// The worktree's row is open (the default) in the rail's tree.
@@ -397,6 +471,9 @@ impl Shell {
         if !self.rail_worktree_is_main(project, path) {
             items.extend([
                 MenuItem::Separator,
+                MenuAction::new("worktree-archive", "Archive")
+                    .icon("archive")
+                    .into(),
                 MenuAction::new("worktree-delete", "Delete…")
                     .icon("trash")
                     .danger()
@@ -424,6 +501,7 @@ impl Shell {
             "worktree-new-session" => self.new_session_in_rail_worktree(project, path, window, cx),
             "worktree-copy-path" => cx.write_to_clipboard(ClipboardItem::new_string(path)),
             "reveal" => cx.reveal_path(Path::new(&path)),
+            "worktree-archive" => self.archive_worktree(project, path, window, cx),
             "worktree-delete" if !self.rail_worktree_is_main(&project, &path) => {
                 self.open_delete_worktree_dialog(project, path, window, cx)
             }
@@ -458,9 +536,39 @@ impl Shell {
             Some(branch) => format!("Worktree, {} on {branch}", tree.name),
             None => format!("Worktree, {}", tree.name),
         };
+        let archive_selector = format!("rail-worktree-archive-{path}");
+        let (archive_project, archive_path) = (project.clone(), path.clone());
+        let archive = div()
+            .id(("rail-worktree-archive", n))
+            .debug_selector(move || archive_selector.clone())
+            .role(Role::Button)
+            .aria_label(format!("Archive {}", tree.name))
+            .tooltip(crate::theme::tip("Archive worktree"))
+            .group("rail-worktree-archive")
+            .absolute()
+            .right_0()
+            .top(px(-3.))
+            .size(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .invisible()
+            .group_hover("rail-worktree-hover", |s| s.visible())
+            .hover(|s| s.bg(content(0.12)))
+            .child(
+                icon("archive", 13.)
+                    .group_hover("rail-worktree-archive", |s| s.text_color(content(1.))),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.archive_worktree(archive_project.clone(), archive_path.clone(), window, cx);
+            }));
         self.project_rail_child_frame(("rail-worktree-row", n).into(), &project, last, cx)
             .child(
                 self.project_rail_child_button(&project, ("rail-worktree", n), label, focused)
+                    .group("rail-worktree-hover")
                     .debug_selector(move || selector.clone())
                     .aria_expanded(expanded)
                     .gap(px(6.))
@@ -531,15 +639,26 @@ impl Shell {
                                 )
                             }),
                     )
-                    .when(sessions > 0, |d| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(11.))
-                                .text_color(content(0.4))
-                                .child(sessions.to_string()),
-                        )
-                    })
+                    .child(
+                        div()
+                            .relative()
+                            .flex_shrink_0()
+                            .h(px(14.))
+                            .min_w(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .when(sessions > 0, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(content(0.4))
+                                        .group_hover("rail-worktree-hover", |s| s.invisible())
+                                        .child(sessions.to_string()),
+                                )
+                            })
+                            .child(archive),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let path = click_path.clone();
                         if !this.rail_worktree_open(&path) {
@@ -1205,6 +1324,70 @@ mod tests {
                 assert!(shell.session_summaries.len() > before);
                 assert_ne!(id, f.in_worktree);
                 assert_eq!(shell.session_working_copy(id, cx), f.managed);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn an_archived_worktree_leaves_the_rail_until_it_is_brought_back(cx: &mut TestAppContext) {
+        let (f, mut visual) = fixture(cx);
+        let visual = &mut visual;
+        expand(&f, visual, &[&f.managed]);
+        f.window
+            .update(visual, |shell, w, cx| {
+                shell.select_rail_worktree(f.main.clone(), f.managed.clone(), w, cx);
+                shell.run_rail_worktree_menu(
+                    f.main.clone(),
+                    f.managed.clone(),
+                    "worktree-archive",
+                    w,
+                    cx,
+                );
+                // The main checkout is never archived.
+                shell.archive_worktree(f.main.clone(), f.main.clone(), w, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(at(visual, format!("rail-worktree-{}", f.managed)).is_none());
+        assert!(at(visual, format!("rail-worktree-{}", f.legacy)).is_some());
+        f.window
+            .update(visual, |shell, w, cx| {
+                assert!(!shell.worktree_focus.contains_key(&f.main));
+                assert!(shell.workspace.tab_of(f.in_worktree).is_none());
+                let rows = shell.project_rail_tree_children(&f.main, cx);
+                assert!(!shell.project_rail_children(&f.main, cx).iter().any(
+                    |row| matches!(row, ProjectRailRow::Session { id, .. } if *id == f.in_worktree)
+                ));
+                assert!(!rows.iter().any(|row| matches!(row,
+                    ProjectRailRow::Session { id, .. } | ProjectRailRow::WorktreeSession { id, .. }
+                        if *id == f.in_worktree)));
+                assert!(Path::new(&f.managed).is_dir(), "the folder stays");
+                shell.open_archive(None, Some(crate::archive_view::Scope::Worktrees), w, cx);
+                let view = shell.archive_view().unwrap();
+                view.update(cx, |view, cx| {
+                    assert_eq!(view.titles(), ["managed-one"]);
+                    view.toggle_archive(0, cx);
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(at(visual, format!("rail-worktree-{}", f.managed)).is_some());
+
+        // The row's hover button archives it; opening one of its chats
+        // brings it back as well.
+        f.window
+            .update(visual, |shell, w, cx| shell.close_archive(w, cx))
+            .unwrap();
+        visual.run_until_parked();
+        let button = at(visual, format!("rail-worktree-archive-{}", f.managed)).unwrap();
+        visual.simulate_mouse_move(button.center(), None, Default::default());
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+        f.window
+            .update(visual, |shell, w, cx| {
+                assert_eq!(shell.workspace.archived_worktrees.len(), 1);
+                shell.activate_session(f.in_worktree, w, cx);
+                assert!(shell.workspace.archived_worktrees.is_empty());
             })
             .unwrap();
     }

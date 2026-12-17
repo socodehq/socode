@@ -4684,6 +4684,10 @@ impl Shell {
         if !self.project_asleep(&self.workspace.project) {
             view.update(cx, |v, cx| v.load(cx));
         }
+        if self.in_archived_worktree(id, cx) {
+            let copy = self.session_working_copy(id, cx).to_owned();
+            self.unarchive_worktree(&copy, cx);
+        }
         self.record_worktree_session(id, cx);
         self.merge_scope_tabs(cx);
         self.remember_title_tab(TitleTab::Session(self.workspace.tab_of(id).unwrap()));
