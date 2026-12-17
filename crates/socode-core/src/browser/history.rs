@@ -564,10 +564,37 @@ impl Stores {
         all
     }
 
+    /// The store named `only` (when it has been made: reading a profile
+    /// nobody browsed with makes no file), or every store with `None`.
+    fn scoped(&mut self, only: Option<&str>, now: i64) -> Vec<(String, &Store)> {
+        let Some(name) = only else {
+            return self.all(now);
+        };
+        let made = self.open.contains_key(name)
+            || (self.dir.as_ref())
+                .is_some_and(|dir| dir.join(format!("{}.db", file_name(name))).is_file());
+        if !made {
+            return Vec::new();
+        }
+        match self.store(name, now) {
+            Ok(store) => vec![(name.to_owned(), store)],
+            Err(error) => {
+                eprintln!("browser history: {name}: {error}");
+                Vec::new()
+            }
+        }
+    }
+
     /// Visits of every store matching `query`, newest first.
     pub fn visits(&mut self, query: &Query, now: i64) -> Vec<Visit> {
+        self.visits_in(None, query, now)
+    }
+
+    /// Visits matching `query` of the store `only` (a browser user's
+    /// profile), or of every store with `None`, newest first.
+    pub fn visits_in(&mut self, only: Option<&str>, query: &Query, now: i64) -> Vec<Visit> {
         let mut visits: Vec<Visit> = Vec::new();
-        for (name, store) in self.all(now) {
+        for (name, store) in self.scoped(only, now) {
             match store.visits(&name, query) {
                 Ok(found) => visits.extend(found),
                 Err(error) => eprintln!("browser history: {name}: {error}"),
@@ -588,8 +615,21 @@ impl Stores {
         limit_to: usize,
         now: i64,
     ) -> Vec<Entry> {
+        self.entries_in(None, project, text, order, limit_to, now)
+    }
+
+    /// [`Stores::entries`] of the store `only`, or of every store.
+    pub fn entries_in(
+        &mut self,
+        only: Option<&str>,
+        project: Option<&str>,
+        text: &str,
+        order: Order,
+        limit_to: usize,
+        now: i64,
+    ) -> Vec<Entry> {
         let mut entries: Vec<Entry> = Vec::new();
-        for (name, store) in self.all(now) {
+        for (name, store) in self.scoped(only, now) {
             match store.entries(project, text, order, limit_to) {
                 Ok(found) => entries.extend(found),
                 Err(error) => eprintln!("browser history: {name}: {error}"),
@@ -608,10 +648,23 @@ impl Stores {
     /// The address bar's history suggestions for `typed`: `project`'s
     /// pages first, then other projects', each by frecency; one per URL.
     pub fn suggest(&mut self, project: &str, typed: &str, limit_to: usize, now: i64) -> Vec<Entry> {
+        self.suggest_in(None, project, typed, limit_to, now)
+    }
+
+    /// [`Stores::suggest`] from the store `only` (a browser user's own
+    /// history), or from every store with `None`.
+    pub fn suggest_in(
+        &mut self,
+        only: Option<&str>,
+        project: &str,
+        typed: &str,
+        limit_to: usize,
+        now: i64,
+    ) -> Vec<Entry> {
         if typed.trim().is_empty() {
             return Vec::new();
         }
-        let candidates = self.entries(None, typed, Order::Recent, 300, now);
+        let candidates = self.entries_in(only, None, typed, Order::Recent, 300, now);
         let mut scored: Vec<(bool, f64, Entry)> = candidates
             .into_iter()
             .map(|e| {
@@ -662,14 +715,36 @@ impl Stores {
         to: i64,
         now: i64,
     ) -> Result<(), String> {
-        for (_, store) in self.all(now) {
+        self.delete_range_in(None, project, from, to, now)
+    }
+
+    /// [`Stores::delete_range`] in the store `only`, or everywhere.
+    pub fn delete_range_in(
+        &mut self,
+        only: Option<&str>,
+        project: Option<&str>,
+        from: i64,
+        to: i64,
+        now: i64,
+    ) -> Result<(), String> {
+        for (_, store) in self.scoped(only, now) {
             store.delete_range(project, from, to)?;
         }
         Ok(())
     }
 
     pub fn clear(&mut self, project: Option<&str>, now: i64) -> Result<(), String> {
-        for (_, store) in self.all(now) {
+        self.clear_in(None, project, now)
+    }
+
+    /// Clears `project` (or all) in the store `only`, or everywhere.
+    pub fn clear_in(
+        &mut self,
+        only: Option<&str>,
+        project: Option<&str>,
+        now: i64,
+    ) -> Result<(), String> {
+        for (_, store) in self.scoped(only, now) {
             store.clear(project)?;
         }
         Ok(())

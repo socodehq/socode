@@ -827,7 +827,7 @@ impl Shell {
             window.request_animation_frame();
         }
         let (cover, outline) = drop.painted(reduce);
-        let tint = self.workspace.browse.tint.swatch();
+        let tint = self.workspace.browse.active_tint().swatch();
         let armed = drop.placement.is_some();
         let at = |d: Div, b: Bounds<Pixels>| {
             d.absolute()
@@ -836,7 +836,7 @@ impl Shell {
                 .w(b.size.width)
                 .h(b.size.height)
         };
-        let favicon = (drop.favicon.as_deref()).and_then(|url| crate::favicons::icon(url, cx));
+        let favicon = (drop.favicon.as_deref()).and_then(|url| crate::favicons::icon(url, 24., cx));
         let card_at = drop.pointer - gpui::point(px(64.), px(28.));
         Some(
             div()

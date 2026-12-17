@@ -50,6 +50,7 @@ impl Shell {
             })
         });
         let links = self.browser_page_links(pane, cx);
+        let email = self.browser_pane_email(pane);
         let page = cx.new(|cx| {
             let mut page = BrowserPage::new(state.url, state.title, zoom, profiles, cx);
             // A restored tab's address was the page's before.
@@ -57,6 +58,7 @@ impl Shell {
             page.set_profile(profile, cx);
             page.set_history(history, !state.fresh, state.opened_by.is_some());
             page.links = Some(links);
+            page.set_user_email(email, cx);
             page.devtools_scope = devtools_scope;
             page.restore_dev_tools(
                 state.docked_devtools,
@@ -268,6 +270,25 @@ impl Shell {
         .detach();
     }
 
+    /// The email of the browser user whose page `pane` is; `None` for a
+    /// project's page (docs/native/modes.md §"Signing in as the user").
+    fn browser_pane_email(&self, pane: i64) -> Option<String> {
+        let browse = &self.workspace.browse;
+        browse.user(browse.user_of(pane)?)?.email
+    }
+
+    /// The browser users changed (an email given, changed or forgotten):
+    /// their pages learn their user's email again.
+    pub(super) fn refresh_browser_page_emails(&mut self, cx: &mut Context<Self>) {
+        let pages: Vec<(i64, Entity<BrowserPage>)> = (self.browser_pages.iter())
+            .map(|(pane, (page, _))| (*pane, page.clone()))
+            .collect();
+        for (pane, page) in pages {
+            let email = self.browser_pane_email(pane);
+            page.update(cx, |page, cx| page.set_user_email(email, cx));
+        }
+    }
+
     /// A browser pane's page, under its group's strip.
     pub(super) fn browser_pane_surface(&mut self, pane: i64, cx: &mut Context<Self>) -> AnyElement {
         let page = self.browser_page(pane, cx);
@@ -311,12 +332,15 @@ impl Shell {
     }
 
     /// The profile pane `pane`'s page browses with: a throwaway one of its
-    /// own when an agent asked for that, else its project's.
+    /// own when an agent asked for that; for Browser mode's own pages, their
+    /// browser user's (`BrowseState::pane_profile`: the first user's is the
+    /// shared default one); else its project's.
     pub(super) fn browser_pane_profile(&self, pane: i64) -> crate::browser::Profile {
         match self.workspace.browser_panes.get(&pane) {
             Some(state) => match &state.ephemeral {
                 Some(name) => crate::browser::Profile::Ephemeral(name.clone()),
-                None => self.browser_profile(state.owner),
+                None => (self.workspace.browse.pane_profile(pane))
+                    .unwrap_or_else(|| self.browser_profile(state.owner)),
             },
             None => crate::browser::Profile::Default,
         }

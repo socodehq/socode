@@ -10,6 +10,15 @@
 //!   toolbar offers to fill them ("Fill as …"): over the page a dropdown
 //!   would make the page a still picture while it shows. The key in
 //!   the address bar lists the site's logins to fill too.
+//! - On a site without saved logins, a browser user's user name field
+//!   offers the user's email instead ("Fill as <email>", `browser/sign_in.rs`):
+//!   the user name only, never a password, only on a click, and only in
+//!   a sign-in form (a password field in its form, `autocomplete=
+//!   "username"`, or a sign-in page), never a newsletter's email box.
+//! - Either offer shows under the focused field itself, in the page
+//!   (`watch::offer`): a row per saved login, or "Fill as <email>",
+//!   painted where the page cannot read them; only a real click picks a
+//!   row. The toolbar's button stands in where the page cannot show it.
 //! - Agents fill saved logins through `browser_fill_login` and never see
 //!   them: [`BrowserPage::agent_secrets`] is what their answers mask.
 //!
@@ -19,7 +28,7 @@ use socode_core::browser::passwords::{
     Offer,
     capture::{Tracker, Verdict},
     origin_of,
-    watch::{FillTarget, Report, Signal},
+    watch::{FieldKind, FillTarget, Report, Signal},
 };
 
 use crate::browser::passwords::{self as vaults, VaultState};
@@ -53,6 +62,22 @@ struct SaveOffer {
 struct Focused {
     context: i64,
     field: String,
+    kind: FieldKind,
+    /// What says whether it is a sign-in form's
+    /// ([`super::sign_in::sign_in_form`]): its form has a password field,
+    /// its `autocomplete`, its document's address.
+    form_password: bool,
+    autocomplete: String,
+    url: String,
+}
+
+/// What a row of the offer under the focused field fills.
+#[derive(Clone, Debug, PartialEq)]
+enum FillChoice {
+    /// A saved login of the site.
+    Saved(i64),
+    /// The browser user's email, in the user name field.
+    Email,
 }
 
 #[derive(Default)]
@@ -67,6 +92,10 @@ pub(super) struct PagePasswords {
     /// A fill on its way, or why the last one failed.
     filling: bool,
     fill_error: Option<String>,
+    /// The rows of the offer shown under the focused field, and whether
+    /// the page showed it (then the toolbar does not).
+    choices: Vec<FillChoice>,
+    offered_in_page: bool,
 }
 
 impl Host<socode_cef::BrowserView> {
@@ -119,11 +148,40 @@ impl BrowserPage {
         let Report { context, signal } = report;
         let now = socode_core::time::now_ms();
         let verdict = match signal {
-            Signal::Focus { field, .. } => {
-                if vaults::password_manager_enabled(cx) && self.password_store().is_some() {
-                    self.passwords.focus = Some(Focused { context, field });
+            Signal::Focus {
+                field,
+                kind,
+                form_password,
+                autocomplete,
+                url,
+                ..
+            } => {
+                // A browser user's email is offered even with the password
+                // manager off.
+                if (vaults::password_manager_enabled(cx) || self.user_email().is_some())
+                    && self.password_store().is_some()
+                {
+                    self.passwords.focus = Some(Focused {
+                        context,
+                        field,
+                        kind,
+                        form_password,
+                        autocomplete,
+                        url,
+                    });
                     self.passwords.fill_error = None;
+                    self.offer_in_page(cx);
                     cx.notify();
+                }
+                None
+            }
+            Signal::Pick { field, index } => {
+                let ours = (self.passwords.focus.as_ref())
+                    .is_some_and(|focus| focus.context == context && focus.field == field);
+                match self.passwords.choices.get(index).cloned() {
+                    Some(FillChoice::Saved(id)) if ours => self.fill_saved(id, cx),
+                    Some(FillChoice::Email) if ours => self.fill_email(cx),
+                    _ => {}
                 }
                 None
             }
@@ -387,6 +445,56 @@ impl BrowserPage {
 
     // ---- Filling ----
 
+    /// What the focused field may be filled with: the site's saved logins
+    /// (by user name), else the browser user's email; with each its row's
+    /// label.
+    fn fill_choices(&self, cx: &mut App) -> Vec<(String, FillChoice)> {
+        let logins = self.site_logins(cx);
+        if logins.len() == 1 {
+            let login = &logins[0];
+            return vec![(
+                format!("Fill as {}", login.username),
+                FillChoice::Saved(login.id),
+            )];
+        }
+        if !logins.is_empty() {
+            return (logins.into_iter())
+                .map(|login| (login.username, FillChoice::Saved(login.id)))
+                .collect();
+        }
+        (self.email_to_fill(cx).into_iter())
+            .map(|email| (format!("Fill as {email}"), FillChoice::Email))
+            .collect()
+    }
+
+    /// Shows the offer to fill under the focused field, in the page; the
+    /// toolbar's button stays while the page has not shown it.
+    fn offer_in_page(&mut self, cx: &mut Context<Self>) {
+        self.passwords.offered_in_page = false;
+        let choices = self.fill_choices(cx);
+        let (Some(focus), Some(cdp)) = (self.passwords.focus.clone(), self.cdp()) else {
+            return;
+        };
+        let labels: Vec<String> = choices.iter().map(|(label, _)| label.clone()).collect();
+        self.passwords.choices = choices.into_iter().map(|(_, choice)| choice).collect();
+        if labels.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            use socode_core::browser::passwords::watch::offer;
+            let shown = offer(&cdp, focus.context, &focus.field, &labels).await;
+            let _ = this.update(cx, |page, cx| {
+                let still = (page.passwords.focus.as_ref())
+                    .is_some_and(|now| now.context == focus.context && now.field == focus.field);
+                if still && shown == Ok(true) {
+                    page.passwords.offered_in_page = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The saved logins of the page's site (no passwords), if the vault is
     /// open and the password manager on.
     fn site_logins(&self, cx: &mut App) -> Vec<socode_core::browser::passwords::Login> {
@@ -442,6 +550,66 @@ impl BrowserPage {
                     }
                     Err(why) => page.passwords.fill_error = Some(why),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Whether the site's saved logins are known: the vault is open, none
+    /// were ever saved, the Keychain refused (none can fill), or the
+    /// password manager is off.
+    fn site_logins_known(cx: &mut App) -> bool {
+        !vaults::password_manager_enabled(cx)
+            || !vaults::saved_any(cx)
+            || matches!(
+                vaults::state(cx),
+                VaultState::Open | VaultState::Unavailable(_)
+            )
+    }
+
+    /// The browser user's email the focused user name field may be filled
+    /// with ([`super::sign_in::offers_email_fill`]): only a sign-in form's
+    /// (its frame's address, else the page's).
+    fn email_to_fill(&self, cx: &mut App) -> Option<String> {
+        let focus = self.passwords.focus.as_ref()?;
+        let email = self.user_email()?;
+        let url = if focus.url.is_empty() {
+            &self.url
+        } else {
+            &focus.url
+        };
+        super::sign_in::offers_email_fill(
+            focus.kind == FieldKind::Username,
+            super::sign_in::sign_in_form(url, focus.form_password, &focus.autocomplete),
+            Some(email),
+            self.site_logins(cx).len(),
+            Self::site_logins_known(cx),
+        )
+        .then(|| email.to_owned())
+    }
+
+    /// "Fill as <email>": the focused user name field gets the browser
+    /// user's email; no password is filled.
+    fn fill_email(&mut self, cx: &mut Context<Self>) {
+        let Some(email) = self.email_to_fill(cx) else {
+            return;
+        };
+        let (Some(focus), Some(cdp)) = (self.passwords.focus.clone(), self.cdp()) else {
+            return;
+        };
+        let target = FillTarget::Field {
+            context: focus.context,
+            field: focus.field,
+        };
+        self.passwords.filling = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            use socode_core::browser::passwords::watch::fill;
+            let result = fill(&cdp, &target, &email, "").await;
+            let _ = this.update(cx, |page, cx| {
+                page.passwords.filling = false;
+                page.passwords.fill_error = result.err();
                 cx.notify();
             });
         })
@@ -639,11 +807,18 @@ impl BrowserPage {
     }
 
     /// "Fill as …" in the toolbar while a sign-in field of a site with
-    /// saved logins has the focus.
+    /// saved logins has the focus; on a site without, "Fill as <email>"
+    /// while a browser user's user name field has it.
     pub(super) fn password_fill_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.passwords.focus.as_ref()?;
+        // Shown under the field itself, in the page.
+        if self.passwords.offered_in_page {
+            return None;
+        }
         let logins = self.site_logins(cx);
-        let first = logins.first()?;
+        let Some(first) = logins.first() else {
+            return self.email_fill_button(cx);
+        };
         let label = if self.passwords.filling {
             "Filling…".to_owned()
         } else if logins.len() == 1 {
@@ -683,6 +858,39 @@ impl BrowserPage {
                 .when(self.nav_in_sidebar, |d| {
                     d.relative().child(self.passwords.key_anchor.probe())
                 })
+                .into_any_element(),
+        )
+    }
+
+    /// "Fill as <email>", in the place of the saved logins' button.
+    fn email_fill_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let email = self.email_to_fill(cx)?;
+        let label = if self.passwords.filling {
+            "Filling…".to_owned()
+        } else {
+            format!("Fill as {}", short(&email))
+        };
+        Some(
+            div()
+                .id("browser-email-fill")
+                .role(gpui::Role::Button)
+                .aria_label(label.clone())
+                .aria_description(format!("Fills {email} into the focused user name field"))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .h(px(24.))
+                .max_w(px(220.))
+                .rounded_md()
+                .cursor_pointer()
+                .text_size(px(11.5))
+                .bg(crate::theme::accent_color().opacity(0.15))
+                .hover(|s| s.bg(crate::theme::accent_color().opacity(0.25)))
+                .child(icon("account-user", 13.).text_color(content(0.8)))
+                .child(div().truncate().child(label))
+                .on_click(cx.listener(|this, _, _, cx| this.fill_email(cx)))
                 .into_any_element(),
         )
     }
@@ -995,6 +1203,64 @@ mod tests {
             page.password_report_for_test(report(1, submit("carol", "pw-9999")), cx);
             page.password_report_for_test(report(1, Signal::Gone), cx);
             assert_eq!(page.password_offer_for_test(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn a_users_email_is_offered_for_its_user_name_field_without_saved_logins(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(vaults::open_for_test);
+        let page = page("https://b.test/login", cx);
+        let field = |kind, form_password, autocomplete: &str, url: &str| {
+            report(
+                1,
+                Signal::Focus {
+                    kind,
+                    field: "f1".into(),
+                    rect: Default::default(),
+                    top: true,
+                    form_password,
+                    autocomplete: autocomplete.into(),
+                    url: url.into(),
+                },
+            )
+        };
+        let focus = |kind| field(kind, true, "", "https://b.test/login");
+        page.update(cx, |page, cx| {
+            page.password_report_for_test(focus(FieldKind::Username), cx);
+            assert_eq!(page.email_to_fill(cx), None, "a project's page has none");
+            page.set_user_email(Some("me@gmail.com".into()), cx);
+            assert_eq!(page.email_to_fill(cx).as_deref(), Some("me@gmail.com"));
+            // Only a sign-in form's field: not a newsletter's email box.
+            let news = "https://b.test/blog";
+            page.password_report_for_test(field(FieldKind::Username, false, "email", news), cx);
+            assert_eq!(page.email_to_fill(cx), None);
+            // Its form has a password field, it holds a user name, or its
+            // frame is a sign-in page.
+            for (form_password, autocomplete, url) in [
+                (true, "email", news),
+                (false, "username", news),
+                (false, "", "https://login.live.com/login.srf"),
+                (false, "", "https://b.test/users/sign_in"),
+            ] {
+                let signal = field(FieldKind::Username, form_password, autocomplete, url);
+                page.password_report_for_test(signal, cx);
+                assert!(page.email_to_fill(cx).is_some(), "{url} {autocomplete}");
+            }
+            // A frame without its address is read by the page's.
+            page.password_report_for_test(field(FieldKind::Username, false, "", ""), cx);
+            assert!(page.email_to_fill(cx).is_some(), "the page is b.test/login");
+            // Never into a password field.
+            page.password_report_for_test(focus(FieldKind::Password), cx);
+            assert_eq!(page.email_to_fill(cx), None);
+            // The site's saved login is offered instead.
+            let saved = vaults::with_vault("default", cx, |vault| {
+                vault.save("https://b.test/login", "alice", "pw-1", 1)
+            });
+            assert!(matches!(saved, Some(Ok(_))));
+            page.password_report_for_test(focus(FieldKind::Username), cx);
+            assert_eq!(page.email_to_fill(cx), None);
         });
     }
 

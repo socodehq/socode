@@ -1,12 +1,14 @@
 //! Browser → "Import from another browser": pick Chrome, Arc or Brave and one of its profiles,
 //! choose cookies and passwords, and import once. Importing again merges.
 use crate::browser::import::{CookieWrite, importer};
+use crate::modes::{BrowseUser, user_engine_profile};
 use crate::settings::{
     SettingsView, model,
     widgets::{primary_button, secondary_button},
 };
 use crate::theme::content;
 use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
+use socode_browser::profiles::UserProfileId;
 use socode_core::browser::import::{ImportRequest, ImportSummary, InstalledBrowser, SourceBrowser};
 
 #[cfg(test)]
@@ -34,8 +36,11 @@ pub(crate) struct ImportPanel {
     pub(in crate::settings) profile: Option<String>,
     pub(in crate::settings) cookies: bool,
     pub(in crate::settings) passwords: bool,
-    /// Into the project's isolated profile rather than the shared one.
+    /// Into the project's isolated profile rather than a browser user's.
     pub(in crate::settings) into_project: bool,
+    /// The browser user whose profile the import goes into; `None`: the
+    /// user on screen.
+    pub(in crate::settings) into_user: Option<UserProfileId>,
     pub(in crate::settings) status: ImportStatus,
     task: Option<Task<()>>,
 }
@@ -50,6 +55,7 @@ impl Default for ImportPanel {
             cookies: true,
             passwords: true,
             into_project: false,
+            into_user: None,
             status: ImportStatus::Idle,
             task: None,
         }
@@ -121,13 +127,120 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// The profile the cookies go to.
-    fn import_target(&self) -> crate::browser::Profile {
+    /// The browser user the import goes into, unless it goes into the
+    /// project's profile: the one chosen while it is still there, else the
+    /// user on screen. `None` without users (the default profile's).
+    fn import_user(&self) -> Option<&BrowseUser> {
+        let users = &self.ctx.browser_users;
+        (self.browser_import.into_user)
+            .and_then(|chosen| users.iter().find(|user| user.profile == chosen))
+            .or_else(|| users.get(self.ctx.browser_active_user))
+    }
+
+    /// The profile the cookies and passwords go to: the project's own, or
+    /// the browser user's (Chromium's default for the first user).
+    pub(in crate::settings) fn import_target(&self) -> crate::browser::Profile {
         if self.browser_import.into_project && self.ctx.browser_project_isolated {
             crate::browser::Profile::for_project(&socode_core::files::path_key(&self.ctx.cwd))
         } else {
-            crate::browser::Profile::Default
+            match self.import_user() {
+                Some(user) => user_engine_profile(user.profile),
+                None => crate::browser::Profile::Default,
+            }
         }
+    }
+
+    /// Where the import goes, as the "Import into" select's value.
+    fn import_into_value(&self) -> String {
+        if self.browser_import.into_project && self.ctx.browser_project_isolated {
+            return "project".into();
+        }
+        match self.import_user() {
+            Some(user) => format!("user:{}", user.index),
+            None => "shared".into(),
+        }
+    }
+
+    /// The "Import into" row: a select of the browser users (and the
+    /// project's profile when it has one) with more than one user; the
+    /// shared or project profile with one user and a project of its own.
+    fn import_into_row(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let isolated = self.ctx.browser_project_isolated;
+        let project =
+            isolated.then(|| format!("{} has its own browser profile.", self.ctx.project_label));
+        if self.ctx.browser_users.len() > 1 {
+            let mut options: Vec<(String, SharedString, Option<AnyElement>)> =
+                (self.ctx.browser_users.iter())
+                    .map(|user| {
+                        (
+                            format!("user:{}", user.index),
+                            SharedString::from(user.name.clone()),
+                            Some(
+                                div()
+                                    .size(px(10.))
+                                    .rounded_full()
+                                    .bg(user.tint.swatch())
+                                    .into_any_element(),
+                            ),
+                        )
+                    })
+                    .collect();
+            if isolated {
+                options.push(("project".into(), "This project's profile".into(), None));
+            }
+            let value = self.import_into_value();
+            let note = match project {
+                Some(project) => {
+                    format!("Each browser user keeps its own cookies and passwords. {project}")
+                }
+                None => "Each browser user keeps its own cookies and passwords.".into(),
+            };
+            let select = self.select(
+                "browser-import-into-user",
+                "Import into",
+                &value,
+                options,
+                Some(208.),
+                cx,
+                |this, value, cx| {
+                    let panel = &mut this.browser_import;
+                    panel.into_project = value == "project";
+                    if let Some(index) = value.strip_prefix("user:") {
+                        panel.into_user = (index.parse::<usize>().ok())
+                            .and_then(|index| this.ctx.browser_users.get(index))
+                            .map(|user| user.profile);
+                    }
+                    cx.notify();
+                },
+            );
+            return Some(self.row(None, false, "Import into", Some(note.into()), vec![select]));
+        }
+        let project = project?;
+        let into = if self.browser_import.into_project {
+            "project"
+        } else {
+            "shared"
+        };
+        Some(self.row(
+            None,
+            false,
+            "Import into",
+            Some(project.into()),
+            vec![self.segmented(
+                "browser-import-into",
+                "Import into",
+                into,
+                &[
+                    ("shared", "Shared profile"),
+                    ("project", "This project's profile"),
+                ],
+                cx,
+                |this, v, cx| {
+                    this.browser_import.into_project = v == "project";
+                    cx.notify();
+                },
+            )],
+        ))
     }
 
     pub(in crate::settings) fn run_browser_import(&mut self, cx: &mut Context<Self>) {
@@ -321,33 +434,7 @@ impl SettingsView {
                         .into_any_element(),
                 ],
         ));
-        if self.ctx.browser_project_isolated {
-            let into = if self.browser_import.into_project {
-                "project"
-            } else {
-                "shared"
-            };
-            rows.push(self.row(
-                None,
-                false,
-                "Import into",
-                Some(format!("{} has its own browser profile.", self.ctx.project_label).into()),
-                vec![self.segmented(
-                    "browser-import-into",
-                    "Import into",
-                    into,
-                    &[
-                        ("shared", "Shared profile"),
-                        ("project", "This project's profile"),
-                    ],
-                    cx,
-                    |this, v, cx| {
-                        this.browser_import.into_project = v == "project";
-                        cx.notify();
-                    },
-                )],
-            ));
-        }
+        rows.extend(self.import_into_row(cx));
         let status = self.browser_import.status.clone();
         let disabled = running || !(cookies || passwords) || chosen.is_none();
         let (label, text): (&str, Option<SharedString>) = match &status {

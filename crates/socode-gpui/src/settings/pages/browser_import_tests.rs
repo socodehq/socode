@@ -20,6 +20,9 @@ struct FakeImporter {
     saved: Mutex<usize>,
     /// What the password vault says instead of taking the logins.
     vault_refused: Option<String>,
+    /// The profiles the cookies and the passwords went into.
+    cookies_into: Mutex<Vec<crate::browser::Profile>>,
+    logins_into: Mutex<Vec<crate::browser::Profile>>,
 }
 
 fn profile(browser: SourceBrowser, folder: &str, name: &str) -> SourceProfile {
@@ -95,7 +98,7 @@ impl Importer for FakeImporter {
         cookies: Vec<ImportedCookie>,
         _: &mut App,
     ) -> Task<Result<CookieWrite, String>> {
-        assert_eq!(*target, crate::browser::Profile::Default);
+        self.cookies_into.lock().unwrap().push(target.clone());
         *self.written.lock().unwrap() += cookies.len();
         Task::ready(Ok(CookieWrite {
             written: cookies.len(),
@@ -105,11 +108,12 @@ impl Importer for FakeImporter {
 
     fn save_logins(
         &self,
-        _: &crate::browser::Profile,
+        target: &crate::browser::Profile,
         logins: Vec<ImportedLogin>,
         _: Vec<String>,
         _: &mut App,
     ) -> Task<Result<VaultMerge, String>> {
+        self.logins_into.lock().unwrap().push(target.clone());
         if let Some(why) = &self.vault_refused {
             return Task::ready(Err(why.clone()));
         }
@@ -122,6 +126,14 @@ impl Importer for FakeImporter {
 }
 
 fn window(importer: Arc<FakeImporter>, cx: &mut TestAppContext) -> WindowHandle<SettingsView> {
+    window_with(importer, SettingsContext::default(), cx)
+}
+
+fn window_with(
+    importer: Arc<FakeImporter>,
+    context: SettingsContext,
+    cx: &mut TestAppContext,
+) -> WindowHandle<SettingsView> {
     cx.update(|cx| cx.set_global(ImporterService(importer)));
     let window = cx.update(|cx| {
         cx.open_window(
@@ -135,12 +147,8 @@ fn window(importer: Arc<FakeImporter>, cx: &mut TestAppContext) -> WindowHandle<
             },
             |_, cx| {
                 cx.new(|cx| {
-                    let mut view = SettingsView::new(
-                        Section::Browser,
-                        Preferences::default(),
-                        SettingsContext::default(),
-                        cx,
-                    );
+                    let mut view =
+                        SettingsView::new(Section::Browser, Preferences::default(), context, cx);
                     view.discovery_task = None;
                     view.discovery_loading = false;
                     view
@@ -200,6 +208,10 @@ fn importing_picks_a_browser_and_reports_what_came_over(cx: &mut TestAppContext)
     assert!(requests[0].cookies && requests[0].passwords);
     assert_eq!(*importer.written.lock().unwrap(), 2);
     assert_eq!(*importer.saved.lock().unwrap(), 1);
+    // Without users nor a project profile: the shared default profile.
+    let default = vec![crate::browser::Profile::Default];
+    assert_eq!(*importer.cookies_into.lock().unwrap(), default);
+    assert_eq!(*importer.logins_into.lock().unwrap(), default);
     window
         .update(visual, |view, _, _| {
             let ImportStatus::Done { lines, notes } = &view.browser_import.status else {
@@ -285,4 +297,50 @@ fn passwords_the_vault_refuses_are_said_to_be_read_but_not_saved(cx: &mut TestAp
     // The cookies went in all the same.
     assert_eq!(*importer.written.lock().unwrap(), 2);
     assert_eq!(*importer.saved.lock().unwrap(), 0);
+}
+
+#[gpui::test]
+fn an_import_goes_into_the_browser_user_chosen_the_one_on_screen_at_first(cx: &mut TestAppContext) {
+    let mut browse = crate::modes::BrowseState::default();
+    let work = browse
+        .add_user("Work", crate::modes::BrowseTint::Blue)
+        .unwrap();
+    browse.switch_user(work).unwrap();
+    let work_profile = crate::browser::Profile::Isolated("user-profile-2".into());
+    let importer = Arc::new(FakeImporter::default());
+    let context = SettingsContext {
+        browser_users: browse.users(),
+        browser_active_user: work,
+        ..Default::default()
+    };
+    let window = window_with(importer.clone(), context, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(visual, |view, _, cx| view.open_browser_import(cx))
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.import_target(), work_profile)
+        })
+        .unwrap();
+    click(visual, "settings-browser-import-run");
+    assert_eq!(
+        importer.cookies_into.lock().unwrap().as_slice(),
+        std::slice::from_ref(&work_profile)
+    );
+    assert_eq!(*importer.logins_into.lock().unwrap(), [work_profile]);
+    // The first user, from the select: Chromium's default profile.
+    click(visual, "settings-select-browser-import-into-user");
+    click(visual, "settings-option-browser-import-into-user-0");
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.import_target(), crate::browser::Profile::Default)
+        })
+        .unwrap();
+    click(visual, "settings-browser-import-run");
+    assert_eq!(
+        importer.logins_into.lock().unwrap().last(),
+        Some(&crate::browser::Profile::Default)
+    );
 }

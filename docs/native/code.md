@@ -800,11 +800,14 @@ agents' tools use, so either side sees what the other does.
 
 | File | Holds |
 | --- | --- |
-| `breakpoints.rs` | the gutter column of Python files, the breakpoint menu and form, persistence |
+| `breakpoints.rs` | the gutter column of debugged files, the breakpoint menu and form, persistence |
+| `watches.rs` | per-project watch expression store (`debug-watches` code setting) |
 | `sessions.rs` | `Debugger`: every top-level session of the manager, one model and dock tab each |
-| `model.rs` | `Model`: one session and its subprocesses as the tab shows them, and what a stop does outside the tab |
-| `tab.rs`, `columns.rs` | the dock tab: header controls, the three columns |
+| `model.rs` | `Model`: one session and its subprocesses as the tab shows them, watch refresh, and what a stop does outside the tab |
+| `tree.rs` | shared `VarTree` expansion, paging, depth bounds and row rendering |
+| `tab.rs`, `columns.rs` | the dock tab: header controls, the three columns (including the Watch section) |
 | `toolbar.rs` | the floating toolbar: the same controls over the window, drawn through `code_shell::overlays` |
+| `evaluate_dialog.rs` | dedicated Evaluate Expression modal with multiline input and Tree / JSON / Raw views |
 | `launch.rs` | the launcher behind `code_shell::launch::debug`, the notice when a start fails |
 | `hover.rs`, `values.rs` | the hover wrapper, inline values, the expression under the mouse |
 | `keys.rs` | key commands and quick open commands |
@@ -826,24 +829,51 @@ its tab without the dock being raised. The same request started again (a restart
 run of the same program) takes the tab its ended run left. Closing the tab removes the
 session from the manager and stops the debuggee's terminal.
 
-**The tab.** Header: continue or pause, step over, into, out, restart, stop, enabled by
+**The tab.** Header: continue or pause, step over, into, out, restart, stop, and
+Evaluate Expression (`Option+F8` on macOS, `Alt+F8` on Windows and Linux), enabled by
 the selected session's state; while an agent is the driver they are off except Stop, and
 "driven by <session title>" with **Take over** (`Session::take_over(Actor::User)`) is
 shown. Body, three resizable columns, stacked when `DockPlacement::narrow()`: the stack
 (processes when there are subprocesses, threads when there are several, frames; library
 frames and files outside the checkout dimmed) over the project's breakpoints and the two
-exception filters; the variables of the selected frame as a tree that stays open across
-steps (kept by name path), cheap scopes open, a sequence with more than 100 indexed
-children listed 100 at a time behind "Show more", copy and (with `supportsSetVariable`)
-edit on hover; the console with the adapter's output, evaluation in the selected frame
-(`Repl`) and its history on the arrow keys. Each console line says what it is at its start: a bar
-beside the program's output (red for stderr), `›` before an expression, `‹` before its
-value, which is coloured as the editor's theme colours such a literal (number, string,
-`None`/`True`/`False`, an object shown by its type), a cross before an error; the
-debugger's own messages are dim. Every stop adds a rule with where the program stopped
-(a pause icon and `main.py:9`), so what it printed between two steps reads apart; a stop with nothing in
-the console since the last one moves that rule instead of adding another. The lists are `uniform_list`s over rows the
-model rebuilds from the session's caches on each event; nothing waits on the UI thread.
+exception filters; the variables of the selected frame as a shared `VarTree` that stays
+open across steps (kept by name path), cheap scopes open, a sequence with more than 100
+indexed children listed 100 at a time behind "Show more", debugpy's helper buckets
+(`special variables`, `function variables`, `class variables`, `protected variables`)
+grouped under a collapsed **Protected Attributes** row after the real entries and its
+`len()` row folded into the parent's type column (`dict: 2`, `list: 12`), copy, context
+menus and (with `supportsSetVariable`) edit on hover, over the project's **Watch** section; and the
+console with the adapter's output, evaluation in the selected frame (`Repl`) with
+expandable structured results sharing `VarTree`, and its history on the arrow keys. Each
+console line says what it is at its start: a bar beside the program's output (red for
+stderr), `›` before an expression, `‹` before a flat value, which is coloured as the
+editor's theme colours such a literal (number, string, `None`/`True`/`False`, an object
+shown by its type), a cross before an error; the debugger's own messages are dim. Every
+stop adds a rule with where the program stopped (a pause icon and `main.py:9`), so what
+it printed between two steps reads apart; a stop with nothing in the console since the
+last one moves that rule instead of adding another. The lists are `uniform_list`s over
+rows the model rebuilds from the session's caches on each event; nothing waits on the UI
+thread.
+
+**Evaluate Expression dialog & Watch Expressions.** While paused, `Option+F8` / `Alt+F8`,
+the toolbar button, or **Evaluate Expression…** in the code editor's right-click menu
+(shown only while a debug session of the project is paused) opens the Evaluate Expression
+modal, prefilling from the focused editor's selection, or from the expression under the
+caret via `expression_at` when there is no selection, without evaluating on open, sharing
+the session's expression history, and accepting multiline expressions (`Enter` inserts a
+newline; `Cmd+Enter` / `Ctrl+Enter` evaluates verbatim). With no selection, every way of
+opening the dialog (shortcut, toolbar button, editor menu) prefills the expression under
+the caret. Structured results render in **Tree** (lazy DAP variable tree; the `dict: 2`
+length on a collapsed debugpy row appears once its children have been loaded and is not
+fetched just to show it), **JSON** (built on demand when opened, syntax-highlighted with
+`editor_syntax`, offered only when the result is valid JSON or strictly plain DAP
+containers via `dap::evaluation_to_json_at_epoch` without running extra expressions),
+and **Raw** (unchanged adapter text) views with full-representation copying. Watch
+expressions evaluate with `EvaluateContext::Watch` on breakpoint stops, steps, frame
+switches, newly paused sessions, and when the user clicks **Refresh watches** (never
+while running, and never automatically after a `Repl` evaluation or `set_variable`),
+render structured results via `VarTree`, show errors inline on their row, and persist
+expression strings only per project under `debug-watches`.
 
 **The toolbar.** The same controls float over the window (`debug_ui/toolbar.rs`, through
 `code_shell::overlays`) for the session the keys act on, while it lives and its project
@@ -876,13 +906,14 @@ owners (`self.items`), is evaluated (`EvaluateContext::Hover`) and shown above t
 provider's text; anywhere else the wrapped provider answers alone.
 
 **Keys.** F5 continue / pause, F10 step over, F11 step into, Shift+F11 step out, Shift+F5
-stop, Cmd/Ctrl+Shift+F5 restart, bound everywhere and passed on when no session takes
-them; F9 toggles a breakpoint at the caret in a file editor. Quick open: `Debug: <file>`
-for the focused Python file, the controls that apply, Take Over, Remove All Breakpoints.
+stop, Cmd/Ctrl+Shift+F5 restart, Option+F8 / Alt+F8 Evaluate Expression, bound everywhere
+and passed on when no session takes them; F9 toggles a breakpoint at the caret in a file
+editor. Quick open: `Debug: <file>` for the focused debugged file, the controls that
+apply, Evaluate Expression, Take Over, Remove All Breakpoints.
 
 **Not there.** A selected expression is not evaluated on hover (the hover seam carries
-no selection); watch expressions; data and function breakpoints; attach to a process from
-the interface; F5 does not start a session; the step buttons reuse existing icons.
+no selection); data and function breakpoints; attach to a process from the interface; F5
+does not start a session; the step buttons reuse existing icons.
 
 ## 7. Agents (MCP)
 

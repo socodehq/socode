@@ -57,12 +57,17 @@ impl Shell {
         }
     }
 
-    /// The browser tabs of this window other than `pane`'s.
+    /// The browser tabs of this window other than `pane`'s. Of Browser
+    /// mode's, only those of `pane`'s browser user (the first user's for
+    /// any other page): one user's tabs are not another's to switch to.
     fn open_browser_tabs(&self, pane: i64, cx: &App) -> Vec<OpenTab> {
+        let browse = &self.workspace.browse;
+        let user = browse.user_of(pane).or_else(|| browse.default_user());
         let mut tabs: Vec<OpenTab> = (self.workspace.browser_panes.iter())
             .filter(|(id, _)| {
                 **id != pane
-                    && (self.workspace.tab_of(**id).is_some() || self.workspace.browse.owns(**id))
+                    && (self.workspace.tab_of(**id).is_some() || browse.owns(**id))
+                    && browse.user_of(**id).is_none_or(|of| Some(of) == user)
             })
             .map(|(id, state)| {
                 let (url, title) = match self.browser_pages.get(id) {
@@ -143,15 +148,13 @@ impl Shell {
         crate::browser::history::init(self.browser_history_dir(), cx);
         let restore = window.focused(cx);
         self.close_menu(cx);
-        // Browser mode's own pages first in Browser mode, else the project's.
-        let own = (self.workspace.browse.active)
-            .is_some_and(|pane| self.browser_mode() && self.workspace.browse.owns(pane));
-        let project = if own {
-            Some(super::modes::BROWSE_HISTORY_PROJECT.to_string())
-        } else {
-            (!self.workspace.project.is_empty()).then(|| path_key(&self.workspace.project))
-        };
-        let view = cx.new(|cx| HistoryView::new(project, cx));
+        let view = cx.new(|cx| match self.browse_history_user() {
+            Some((store, name)) => HistoryView::for_user(store, name, cx),
+            None => {
+                let project = &self.workspace.project;
+                HistoryView::new((!project.is_empty()).then(|| path_key(project)), cx)
+            }
+        });
         let events = cx.subscribe_in(
             &view,
             window,
@@ -173,6 +176,19 @@ impl Shell {
             _events: events,
         });
         cx.notify();
+    }
+
+    /// Whose history ⌘Y shows in Browser mode: the user on screen's (its
+    /// profile's store, and its name), unless a project's page is on
+    /// screen, which shows its project's as in Dev mode.
+    fn browse_history_user(&self) -> Option<(String, String)> {
+        let browse = &self.workspace.browse;
+        let project_page = (browse.active).is_some_and(|pane| !browse.owns(pane));
+        if !self.browser_mode() || project_page {
+            return None;
+        }
+        let user = browse.user(browse.active_user())?;
+        Some((crate::browser::history::user_store(user.profile), user.name))
     }
 
     pub(super) fn close_browser_history(

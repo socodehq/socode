@@ -10,6 +10,7 @@ mod browse_media;
 mod browse_organize;
 mod browse_peek;
 mod browse_split;
+mod browse_users;
 mod browse_watch;
 pub(crate) mod browser_agent;
 mod browser_audio;
@@ -78,6 +79,8 @@ mod project_sleep;
 mod quick_composer;
 mod rails;
 mod remote_control;
+#[cfg(test)]
+mod scratches_tests;
 mod search;
 mod session_close;
 mod session_filters;
@@ -520,6 +523,8 @@ pub(crate) enum MenuTarget {
     BrowseSidebar,
     /// A folder of Browser mode's pinned tabs.
     BrowseFolder(u64),
+    /// The user card at the foot of Browser mode's sidebar.
+    BrowseUser,
 }
 pub(crate) struct ShellMenu {
     pub(crate) target: MenuTarget,
@@ -2225,9 +2230,11 @@ impl Shell {
             self.workspace.right_panel_tabs.clone(),
         );
         let strip = self.workspace.right_panel_strip.clone();
+        let hidden = self.workspace.right_panel_hidden.clone();
         let panel = cx.new(|cx| {
             let mut panel = RightPanel::new(git, tab, order, window, cx);
             panel.set_strip(strip, cx);
+            panel.set_hidden_tabs(hidden, cx);
             panel
         });
         let explorer = panel.read(cx).explorer.clone();
@@ -2371,6 +2378,11 @@ impl Shell {
                     }
                     PanelEvent::Reordered(order) => this.workspace.right_panel_tabs = order.clone(),
                     PanelEvent::Strip(strip) => this.workspace.right_panel_strip = strip.clone(),
+                    PanelEvent::Hidden(hidden) => {
+                        this.workspace.right_panel_hidden = hidden.clone();
+                        this.invalidate_chrome(cx);
+                        cx.notify();
+                    }
                 }
                 this.persist(cx);
             }));
@@ -4675,6 +4687,10 @@ impl Shell {
         if !self.project_asleep(&self.workspace.project) {
             view.update(cx, |v, cx| v.load(cx));
         }
+        if self.in_archived_worktree(id, cx) {
+            let copy = self.session_working_copy(id, cx).to_owned();
+            self.unarchive_worktree(&copy, cx);
+        }
         self.record_worktree_session(id, cx);
         self.merge_scope_tabs(cx);
         self.remember_title_tab(TitleTab::Session(self.workspace.tab_of(id).unwrap()));
@@ -5543,8 +5559,18 @@ impl Shell {
                         }))
                         .pr(px(12. + self.window_controls))
                         .when_some(tabs, |d, tabs| {
-                            d.child(tabs)
-                                .when(!mono, |d| d.child(titlebar_drag_area().flex_1().min_w_0()))
+                            d.child(tabs).when(!mono, |d| {
+                                d.child(
+                                    titlebar_drag_area()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .debug_selector(|| "right-panel-bar".into())
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(Self::open_panel_strip_menu),
+                                        ),
+                                )
+                            })
                         })
                         .children(self.project_diff_stat(cx))
                         .child(self.file_search_button(cx).mx(px(CORNER_CONTROL_GAP)))
@@ -5718,8 +5744,27 @@ impl Shell {
             )
     }
     /// Explorer, History and Worktrees. Changes opens from the diff stat instead.
+    /// A right click on the title bar beside the right panel's tabs: the
+    /// strip's own menu.
+    pub(super) fn open_panel_strip_menu(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = self.right_panel.clone() {
+            // The press must not move the focus the menu is about to take.
+            window.prevent_default();
+            cx.stop_propagation();
+            panel.update(cx, |panel, cx| {
+                panel.open_strip_menu(event.position, window, cx)
+            });
+        }
+    }
     fn right_tab_count(&self, cx: &App) -> usize {
-        3 + (self.right_panel.as_ref()).map_or(0, |panel| panel.read(cx).extra_tabs().len())
+        let hidden = self.workspace.right_panel_hidden.len().min(2);
+        3 - hidden
+            + (self.right_panel.as_ref()).map_or(0, |panel| panel.read(cx).extra_tabs().len())
     }
     /// The toggle's room at the end of the strip: `pl-1.5`, the button, `pr-3`.
     fn toggle_room(&self, cx: &App) -> f32 {
@@ -5813,6 +5858,10 @@ impl Shell {
                     )
                     .when(open.target == MenuTarget::RunningTerminals, |p| {
                         p.side(Side::Top).align(crate::popover::Align::End)
+                    })
+                    // Over the sidebar's user card, as wide as it.
+                    .when(open.target == MenuTarget::BrowseUser, |p| {
+                        p.side(Side::Top).align(Align::Start).gap(4.)
                     })
                     .when(matches!(open.target, MenuTarget::FooterChip(_)), |p| {
                         p.side(Side::Top).align(crate::popover::Align::End)
@@ -5979,6 +6028,7 @@ impl Shell {
             MenuTarget::BrowseTab(pane) => self.browse_tab_menu(*pane, cx),
             MenuTarget::BrowseSidebar => self.browse_sidebar_menu(),
             MenuTarget::BrowseFolder(id) => self.browse_folder_menu(*id),
+            MenuTarget::BrowseUser => self.browse_user_menu(),
             MenuTarget::Session(id) => (
                 format!("Session actions for {}", title(id)).into(),
                 self.session_menu_items(*id, cx),
@@ -6389,6 +6439,7 @@ impl Shell {
             MenuTarget::BrowseTab(pane) => self.run_browse_tab_menu(pane, action, window, cx),
             MenuTarget::BrowseSidebar => self.run_browse_sidebar_menu(action, window, cx),
             MenuTarget::BrowseFolder(id) => self.run_browse_folder_menu(id, action, window, cx),
+            MenuTarget::BrowseUser => self.run_browse_user_menu(action, window, cx),
             MenuTarget::TerminalDock => {
                 let side = match action {
                     "top" => DockSide::Top,
@@ -8978,6 +9029,11 @@ impl Render for Shell {
             .children(
                 (!self.browse_overlay_wanted())
                     .then(|| self.menu_layer(cx))
+                    .flatten(),
+            )
+            .children(
+                (!self.browse_overlay_wanted())
+                    .then(|| self.browse_user_form_layer(window, cx))
                     .flatten(),
             )
             .children(self.drag_ghost(cx))

@@ -172,6 +172,7 @@ impl Shell {
         let target = focus.as_ref().map_or(&project, |f| &f.path).clone();
         match focus {
             Some(focus) => {
+                self.unarchive_worktree(&focus.path, cx);
                 self.worktree_focus.insert(project.clone(), focus);
             }
             None => {

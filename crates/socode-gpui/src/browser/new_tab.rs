@@ -95,8 +95,10 @@ impl BrowserPage {
             let stores = history::stores(cx);
             let now = history::now_ms();
             let mut stores = stores.borrow_mut();
-            let recent = stores.entries(Some(&target.project), "", Order::Recent, ROWS, now);
-            let most = stores.entries(Some(&target.project), "", Order::MostVisited, ROWS * 2, now);
+            // A browser user's tab lists its user's history only.
+            let (store, project) = (target.read_store(), Some(target.project.as_str()));
+            let recent = stores.entries_in(store, project, "", Order::Recent, ROWS, now);
+            let most = stores.entries_in(store, project, "", Order::MostVisited, ROWS * 2, now);
             self.new_tab.most = without(most, &recent).into_iter().take(ROWS).collect();
             self.new_tab.recent = recent;
         }

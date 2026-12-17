@@ -14,6 +14,7 @@ socode-plugins = { path = "../socode-plugins" }
 # Link routing rules match parsed addresses (socode_browser::routing).
 url = "2"
 log = "0.4"
+regex = "1"
 pulldown-cmark = "0.13.5"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
@@ -88,7 +89,7 @@ gpui_macos = { package = "gpui-pre-macos", version = "=0.3.9", optional = true, 
 # Pins the native traffic lights to the earlier desktop app's spacing.
 objc2 = "0.6"
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSApplication", "NSDockTile", "NSButton", "NSControl", "NSLayoutAnchor", "NSLayoutConstraint", "NSResponder", "NSView", "NSWindow", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSMenuItem", "NSImage", "NSGraphicsContext", "NSBitmapImageRep", "NSImageRep", "NSAlert", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSTextField", "NSSecureTextField", "NSText"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSApplication", "NSDockTile", "NSButton", "NSControl", "NSLayoutAnchor", "NSLayoutConstraint", "NSResponder", "NSView", "NSWindow", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSMenuItem", "NSImage", "NSGraphicsContext", "NSBitmapImageRep", "NSImageRep", "NSAlert", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSTextField", "NSSecureTextField", "NSText", "NSHapticFeedback"] }
 raw-window-handle = "0.6"
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKPreferences", "WKWebsiteDataStore", "WKNavigation", "WKNavigationDelegate", "WKNavigationAction", "WKUIDelegate", "WKWindowFeatures", "WKSnapshotConfiguration", "block2"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "NSData", "NSRange", "NSArray", "NSSet", "NSError", "NSBundle", "NSURL", "NSURLRequest", "NSObject", "NSDictionary"] }
@@ -107,7 +108,7 @@ resolver = "2"
 members = [".", "../socode-core", "../socode-cef", "../socode-browser", "../socode-ai", "../socode-plugins"]
 
 [workspace.package]
-version = "0.1.9"
+version = "0.1.11"
 edition = "2021"
 license = "Apache-2.0"
 

@@ -121,7 +121,7 @@ impl Section {
                 "Every shortcut the workspace handles, from the app menu and the key handler."
             }
             Section::Browser => {
-                "Links, power and memory, site permissions, importing, saved passwords, and Chrome Web Store extensions."
+                "Links, power and memory, users, site permissions, importing, saved passwords, and Chrome Web Store extensions."
             }
             Section::Chat => {
                 "How transcripts read, what the composer does with a follow-up, how files save, and how diffs open."
@@ -153,7 +153,7 @@ impl Section {
             Section::Terminal => "shell font size text zoom select copy clipboard selection iterm",
             Section::Keybindings => "shortcut hotkey keyboard binding",
             Section::Browser => {
-                "web chromium links cdp battery memory site permissions import password login sign in credentials vault keychain touch id autofill saved never extension add-on plugin chrome web store proton pass install update"
+                "web chromium links cdp battery memory users profiles site permissions import password login sign in credentials vault keychain touch id autofill saved never extension add-on plugin chrome web store proton pass install update"
             }
             Section::Chat => {
                 "transcript composer prompt message diff review layout format save editor"
@@ -321,6 +321,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Browser,
         "Open all links in SOCode",
         "browser web links localhost dev server system default chromium shift click",
+    ),
+    (
+        "browser-users",
+        Section::Browser,
+        "Browser users",
+        "browser users profiles people work personal chrome profile switch add new rename color remove delete separate",
     ),
     (
         "browser-link-routing",

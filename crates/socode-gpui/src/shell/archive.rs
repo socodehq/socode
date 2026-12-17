@@ -3,6 +3,7 @@
 //! project's "Show archived…", the rail's "Archived projects…" and the
 //! command palette's "Show Archive" on the archive, and its rows open,
 //! archive, unarchive and delete through the same paths as the sidebar's.
+//! Archived worktrees are listed there too.
 use super::*;
 use crate::archive_view::{
     self, Archive, ArchiveView, ArchivedProject, ArchivedSession, Scope, Shelf,
@@ -50,7 +51,20 @@ impl Shell {
                 sessions: self.project_sessions(path).len(),
             })
             .collect();
-        Archive { sessions, projects }
+        // One deleted outside the app is no longer there to bring back.
+        let worktrees = (self.workspace.archived_worktrees.iter())
+            .filter(|w| std::path::Path::new(&w.path).is_dir())
+            .map(|w| archive_view::ArchivedWorktree {
+                path: w.path.clone(),
+                name: w.name.clone(),
+                project_label: self.project_label(&w.project),
+            })
+            .collect();
+        Archive {
+            sessions,
+            projects,
+            worktrees,
+        }
     }
 
     /// Opens the archive on `project`'s conversations, or on `scope`.
@@ -110,6 +124,17 @@ impl Shell {
                 archive_view::Event::Delete(id) => this.delete_session(*id, window, cx),
                 archive_view::Event::UnarchiveProject(path) => this.unarchive_project(path, cx),
                 archive_view::Event::DeleteProject(path) => this.delete_project(path, window, cx),
+                archive_view::Event::UnarchiveWorktree(path) => this.unarchive_worktree(path, cx),
+                archive_view::Event::DeleteWorktree(path) => {
+                    let archived = &this.workspace.archived_worktrees;
+                    if let Some(project) = (archived.iter())
+                        .find(|w| w.path == *path)
+                        .map(|w| w.project.clone())
+                    {
+                        this.close_archive(window, cx);
+                        this.open_delete_worktree_dialog(project, path.clone(), window, cx);
+                    }
+                }
                 archive_view::Event::Dismiss => {
                     this.close_archive(window, cx);
                 }

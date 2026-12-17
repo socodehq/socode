@@ -1,7 +1,8 @@
 //! The settings surface replaces the rail body and the workspace, preserving
 //! open conversations. Its breadcrumb/actions occupy the inset title bar.
 use super::*;
-use crate::settings::{Section, SettingsContext, SettingsEvent, SettingsView};
+use crate::modes::BrowseUserError;
+use crate::settings::{BrowserUserAction, Section, SettingsContext, SettingsEvent, SettingsView};
 impl Shell {
     /// The scope Settings' "Copy endpoint" hands out: the selected
     /// project, with its focused session, or none outside a project.
@@ -117,6 +118,8 @@ impl Shell {
             browser_project_isolated: !self.workspace.project.is_empty()
                 && (self.workspace.browser_isolated_projects)
                     .contains(&socode_core::files::path_key(&self.workspace.project)),
+            browser_users: self.workspace.browse.users(),
+            browser_active_user: self.workspace.browse.active_user(),
             cwd: self.workspace.project.clone(),
             project_label: self.project_label(&self.workspace.project),
             projects: self
@@ -244,6 +247,9 @@ impl Shell {
                     }
                     this.sync_settings(cx);
                 }
+                SettingsEvent::BrowserUser(action) => {
+                    this.run_browser_user_action(action.clone(), window, cx)
+                }
             },
         ));
         // The search lives in the cached rail, so redraw it as the query moves.
@@ -264,6 +270,99 @@ impl Shell {
         window.focus(&view.focus_handle(cx), cx);
         this_update(self, cx);
     }
+    /// Settings → Browser → Users asked for a change to a browser user
+    /// (docs/native/browser-dev.md): made through the `browse_*_user`
+    /// wrappers, then Settings gets the users back. A removal asks first.
+    pub(super) fn run_browser_user_action(
+        &mut self,
+        action: BrowserUserAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = |this: &Self, profile| {
+            (this.workspace.browse.users().into_iter())
+                .find(|user| user.profile == profile)
+                .map(|user| user.index)
+                .ok_or(BrowseUserError::Unknown)
+        };
+        let done =
+            match action {
+                // Settings does not open the sign-in: the user is not on screen.
+                BrowserUserAction::Add { name, tint, email } => self
+                    .browse_add_user(&name, tint, cx)
+                    .and_then(|index| match email {
+                        Some(email) => self.browse_set_user_email(index, &email, cx),
+                        None => Ok(()),
+                    }),
+                BrowserUserAction::Rename(profile, name) => {
+                    index(self, profile).and_then(|index| self.browse_rename_user(index, &name, cx))
+                }
+                BrowserUserAction::Email(profile, email) => index(self, profile)
+                    .and_then(|index| self.browse_set_user_email(index, &email, cx)),
+                BrowserUserAction::Tint(profile, tint) => index(self, profile)
+                    .and_then(|index| self.browse_set_user_tint(index, tint, cx)),
+                BrowserUserAction::Move(profile, to) => {
+                    index(self, profile).and_then(|index| self.browse_move_user(index, to, cx))
+                }
+                BrowserUserAction::Show(profile) => match index(self, profile) {
+                    Ok(index) => {
+                        self.close_settings(window, cx);
+                        self.set_mode(crate::modes::AppMode::Browser, window, cx);
+                        self.browse_switch_user(index, window, cx)
+                    }
+                    Err(error) => Err(error),
+                },
+                BrowserUserAction::Remove(profile) => {
+                    return self.confirm_remove_browser_user(profile, window, cx);
+                }
+            };
+        if let Err(error) = done {
+            log::warn!("Settings could not change a browser user: {error:?}");
+        }
+        self.sync_settings(cx);
+    }
+
+    /// Asks before deleting a browser user, saying what goes with it.
+    fn confirm_remove_browser_user(
+        &mut self,
+        profile: socode_browser::profiles::UserProfileId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(user) =
+            (self.workspace.browse.users().into_iter()).find(|user| user.profile == profile)
+        else {
+            return;
+        };
+        let prompt = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("Remove the browser user “{}”?", user.name),
+            Some(
+                "Its tabs close, and its sign-ins, passwords, history and extension data are deleted from this Mac the next time SOCode starts. This cannot be undone.",
+            ),
+            &["Remove", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if prompt.await != Ok(0) {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Found again: the order may have changed meanwhile.
+                let index = (this.workspace.browse.users().into_iter())
+                    .find(|user| user.profile == profile)
+                    .map(|user| user.index);
+                if let Some(index) = index
+                    && let Err(error) = this.browse_remove_user(index, window, cx)
+                {
+                    log::warn!("Settings could not remove a browser user: {error:?}");
+                }
+                this.sync_settings(cx);
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn select_settings(&mut self, section: Section, cx: &mut Context<Self>) {
         if let Some(view) = &self.settings {
             view.update(cx, |v, cx| v.select_section(section, cx));
@@ -415,6 +514,105 @@ mod tests {
     use super::*;
     use crate::shell::tests::window;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn settings_changes_browser_users_and_asks_before_removing_one(cx: &mut TestAppContext) {
+        use crate::modes::{AppMode, BrowseTint};
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        let users = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |shell, _, cx| {
+                    let settings = shell.settings.as_ref().unwrap().read(cx);
+                    assert_eq!(
+                        settings.context().browser_users,
+                        shell.workspace.browse.users()
+                    );
+                    shell.workspace.browse.users()
+                })
+                .unwrap()
+        };
+        let run = |action: BrowserUserAction, cx: &mut TestAppContext| {
+            window
+                .update(cx, |shell, w, cx| {
+                    shell.run_browser_user_action(action, w, cx)
+                })
+                .unwrap();
+            cx.run_until_parked();
+        };
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open_settings(Section::Browser, w, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let add = |name: &str, email: Option<&str>| BrowserUserAction::Add {
+            name: name.into(),
+            tint: BrowseTint::Blue,
+            email: email.map(Into::into),
+        };
+        run(add("Work", None), cx);
+        run(add("Home", Some("me@home.test")), cx);
+        let [first, work, home] = users(cx).try_into().unwrap();
+        assert_eq!((work.name.as_str(), work.tint), ("Work", BrowseTint::Blue));
+        // An email comes with the user, and opens nothing: Settings stays.
+        assert_eq!(work.email, None);
+        assert_eq!(home.email.as_deref(), Some("me@home.test"));
+        window
+            .update(cx, |shell, _, _| {
+                assert!(shell.settings.is_some());
+                assert_eq!(shell.workspace.browse.active_user(), 0);
+            })
+            .unwrap();
+        run(
+            BrowserUserAction::Email(work.profile, " me@work.test ".into()),
+            cx,
+        );
+        run(BrowserUserAction::Email(home.profile, String::new()), cx);
+        let now = users(cx);
+        assert_eq!(now[1].email.as_deref(), Some("me@work.test"));
+        assert_eq!(now[2].email, None);
+        run(
+            BrowserUserAction::Rename(work.profile, "Clients".into()),
+            cx,
+        );
+        run(BrowserUserAction::Tint(work.profile, BrowseTint::Rose), cx);
+        run(BrowserUserAction::Move(home.profile, 0), cx);
+        let now = users(cx);
+        assert_eq!(
+            now.iter().map(|u| u.profile).collect::<Vec<_>>(),
+            [home.profile, first.profile, work.profile]
+        );
+        assert_eq!(
+            (now[2].name.as_str(), now[2].tint),
+            ("Clients", BrowseTint::Rose)
+        );
+
+        // Removing asks; Cancel keeps the user, Remove deletes it.
+        run(BrowserUserAction::Remove(home.profile), cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(users(cx).len(), 3);
+        run(BrowserUserAction::Remove(home.profile), cx);
+        cx.simulate_prompt_answer("Remove");
+        cx.run_until_parked();
+        let now = users(cx);
+        assert_eq!(
+            now.iter().map(|u| u.profile).collect::<Vec<_>>(),
+            [first.profile, work.profile]
+        );
+
+        // Show leaves Settings for Browser mode, on the user.
+        run(BrowserUserAction::Show(work.profile), cx);
+        window
+            .update(cx, |shell, _, _| {
+                assert!(shell.settings.is_none());
+                assert_eq!(shell.workspace.mode, AppMode::Browser);
+                assert_eq!(shell.workspace.browse.active_user(), 1);
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     fn settings_skill_form_opens_and_cancels_without_leaving_settings(cx: &mut TestAppContext) {

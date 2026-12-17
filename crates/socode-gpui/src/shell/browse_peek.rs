@@ -84,6 +84,28 @@ pub(super) struct BrowseLive {
     pub(super) copilot_heard: HashMap<i64, gpui::Subscription>,
     /// What is open under the Copilot's context bar.
     pub(super) copilot_tray: super::browse_copilot::CopilotTray,
+    /// The user whose rows `rows_seen` holds: another user's rows come on
+    /// screen without fading in.
+    pub(super) rows_user: Option<usize>,
+    /// The New Browser User form, while open, and Browser's button on the
+    /// mode bar, which it opens over (`shell/browse_users.rs`).
+    pub(super) user_form: Option<super::browse_users::UserForm>,
+    pub(super) user_anchor: AnchorSlot,
+    /// The user card at the sidebar's foot, which its menu and the email
+    /// form open over.
+    pub(super) user_card_anchor: AnchorSlot,
+    /// The user on screen's tab list, scrolled: a pull down from its top
+    /// opens the users' panel (`shell/browse_users.rs`, "Pulling down").
+    pub(super) tabs_scroll: gpui::ScrollHandle,
+    /// That pull, from the touch to the lift, and when its last event came.
+    pub(super) user_pull: Option<crate::modes::UserPull>,
+    pub(super) user_pull_at: Option<Instant>,
+    /// When its users' panel opened, and the user picked before the one
+    /// picked now with when that changed: for the panel's motion.
+    pub(super) user_pull_opened_at: Option<Instant>,
+    pub(super) user_pull_picked_at: Option<(usize, Instant)>,
+    /// The tabs sliding back up after the lift.
+    pub(super) user_pull_release: Option<crate::modes::PullRelease>,
 }
 
 /// Where things were drawn last, written by their elements while painting.
@@ -363,12 +385,12 @@ impl Shell {
             .browse_tab(pane, cx)
             .map(|tab| tab.url)
             .unwrap_or_default();
-        // The model's new tab takes Peek's pane: its page lives on.
-        let tab = self
-            .workspace
-            .browse
-            .model
-            .new_tab(url, crate::modes::now());
+        // The model's new tab takes Peek's pane: its page lives on, in the
+        // profile of the user of the tab it opened over.
+        let user = self.workspace.browse.user_of(source);
+        let tab = crate::modes::in_user(&mut self.workspace.browse.model, user, |model| {
+            model.new_tab(url, crate::modes::now())
+        });
         self.workspace.browse.panes.insert(tab.get(), pane);
         self.browse_reconcile(cx);
         if split {

@@ -117,6 +117,7 @@ mod review;
 mod right_panel;
 mod run_ui;
 mod runtime;
+mod scratches;
 mod search;
 mod send_morph;
 mod session_mark;
@@ -634,6 +635,11 @@ fn main() {
             None
         }
     };
+    // The app saves over what it restored: keep a workspace that no longer
+    // reads as a whole before then, so nothing of it is lost for good.
+    if let Some(saved) = saved.as_deref() {
+        workspace::Workspace::back_up_unreadable(saved, &data_dir());
+    }
     let existing_project = if use_monocode {
         saved
             .as_deref()
@@ -715,6 +721,14 @@ fn main() {
         .map(|s| (s.id, s.cwd.clone()))
         .collect::<Vec<_>>();
     let workspace = workspace::Workspace::restore(saved.as_deref(), &metadata, &cwd);
+    // Browser users deleted in an earlier run leave their data until now,
+    // before Chromium or a store can hold any of it open.
+    if let Some(data) = db.data_dir() {
+        let keys = workspace.browse.retired_storage_keys();
+        for path in modes::remove_retired_user_data(data, &keys) {
+            eprintln!("Removed a deleted browser user's {}", path.display());
+        }
+    }
     let mut projects = workspace.projects;
     if !projects.contains(&workspace.project) {
         projects.push(workspace.project);

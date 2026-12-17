@@ -412,3 +412,57 @@ fn recent_and_most_visited_are_per_project() {
         ["https://often.test/", "https://latest.test/"]
     );
 }
+
+#[test]
+fn one_stores_history_stays_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stores = Stores::new(Some(dir.path().to_owned()));
+    let browse = "monocode://browse";
+    for (store, url) in [
+        (DEFAULT_PROFILE, "https://mail.home.test/"),
+        ("user-profile-2", "https://mail.work.test/"),
+    ] {
+        stores
+            .store(store, NOW)
+            .unwrap()
+            .record(browse, url, "Mail", Transition::Typed, NOW)
+            .unwrap();
+    }
+    let urls = |entries: Vec<Entry>| entries.into_iter().map(|e| e.url).collect::<Vec<_>>();
+    // Every store's together; one store's alone.
+    assert_eq!(stores.suggest(browse, "mail", 10, NOW).len(), 2);
+    assert_eq!(
+        urls(stores.suggest_in(Some("user-profile-2"), browse, "mail", 10, NOW)),
+        ["https://mail.work.test/"]
+    );
+    assert_eq!(
+        urls(stores.suggest_in(Some(DEFAULT_PROFILE), browse, "mail", 10, NOW)),
+        ["https://mail.home.test/"]
+    );
+    let work = stores.visits_in(Some("user-profile-2"), &Query::default(), NOW);
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0].store, "user-profile-2");
+    // A profile nobody browsed with has nothing, and gets no file for it.
+    assert!(stores
+        .visits_in(Some("user-profile-9"), &Query::default(), NOW)
+        .is_empty());
+    assert!(!dir.path().join("user-profile-9.db").exists());
+    // Deleting and clearing in one store leaves the others'.
+    stores
+        .delete_range_in(Some("user-profile-2"), None, 0, i64::MAX, NOW)
+        .unwrap();
+    assert!(stores
+        .visits_in(Some("user-profile-2"), &Query::default(), NOW)
+        .is_empty());
+    assert_eq!(stores.visits(&Query::default(), NOW).len(), 1);
+    stores
+        .store("user-profile-2", NOW)
+        .unwrap()
+        .record(browse, "https://again.test/", "", Transition::Link, NOW)
+        .unwrap();
+    stores.clear_in(Some(DEFAULT_PROFILE), None, NOW).unwrap();
+    assert_eq!(
+        urls(stores.entries(None, "", Order::Recent, 10, NOW)),
+        ["https://again.test/"]
+    );
+}

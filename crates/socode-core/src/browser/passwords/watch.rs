@@ -38,11 +38,18 @@ pub enum FieldKind {
 pub enum Signal {
     /// A user name or password field got the focus; `rect` is in CSS
     /// pixels of its frame's viewport (`top`: the page's own frame).
+    /// `form_password`: its form (or, outside any form, the document's
+    /// formless fields) has a password field, shown or not;
+    /// `autocomplete` is the field's attribute, lowercased; `url` its
+    /// document's address.
     Focus {
         kind: FieldKind,
         field: String,
         rect: Rect,
         top: bool,
+        form_password: bool,
+        autocomplete: String,
+        url: String,
     },
     Blur {
         field: String,
@@ -63,6 +70,12 @@ pub enum Signal {
     /// Whether the (top) document shows a password field.
     Forms {
         password: bool,
+    },
+    /// A real click picked row `index` of the offer shown under `field`
+    /// ([`offer`]).
+    Pick {
+        field: String,
+        index: usize,
     },
 }
 
@@ -87,6 +100,9 @@ pub fn parse(payload: &str) -> Option<Signal> {
             field: text("field"),
             rect: serde_json::from_value(v["rect"].clone()).unwrap_or_default(),
             top: v["top"].as_bool().unwrap_or(false),
+            form_password: v["formPassword"].as_bool().unwrap_or(false),
+            autocomplete: text("autocomplete"),
+            url: text("url"),
         },
         "blur" => Signal::Blur {
             field: text("field"),
@@ -95,6 +111,10 @@ pub fn parse(payload: &str) -> Option<Signal> {
             url: text("url"),
             username: text("username"),
             password: text("password"),
+        },
+        "pick" => Signal::Pick {
+            field: text("field"),
+            index: v["index"].as_u64()? as usize,
         },
         "username" => Signal::Username {
             url: text("url"),
@@ -173,6 +193,34 @@ const FILL_IN_CONTEXT: &str = "function (u, p, f) { var api = globalThis.__socod
 return api ? api.fill(u, p, f, null) : {ok: false, why: 'not ready'}; }";
 const FILL_AT_NODE: &str = "function (u, p) { var api = globalThis.__socodePasswords; \
 return api ? api.fill(u, p, null, this) : {ok: false, why: 'not ready'}; }";
+
+const OFFER_IN_CONTEXT: &str = "function (f, labels) { var api = globalThis.__socodePasswords; \
+return api && api.offer ? api.offer(f, labels) : false; }";
+
+/// Shows SOCode's offer to fill under `field` of the document `context`:
+/// a row per label (none takes it away), drawn where the page cannot read
+/// it; a click on a row comes back as [`Signal::Pick`]. Whether it shows.
+pub async fn offer(
+    cdp: &CdpClient,
+    context: i64,
+    field: &str,
+    labels: &[String],
+) -> Result<bool, String> {
+    let answer = cdp
+        .call(
+            "Runtime.callFunctionOn",
+            json!({
+                "functionDeclaration": OFFER_IN_CONTEXT,
+                "executionContextId": context,
+                "arguments": [{"value": field}, {"value": labels}],
+                "returnByValue": true,
+            }),
+            None,
+        )
+        .await
+        .map_err(cdp_text)?;
+    Ok(answer["result"]["value"].as_bool().unwrap_or(false))
+}
 
 fn cdp_text(error: CdpError) -> String {
     error.to_string()
@@ -388,6 +436,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pick_names_its_field_and_row() {
+        assert_eq!(
+            parse(r#"{"t":"pick","field":"f1","index":2}"#),
+            Some(Signal::Pick {
+                field: "f1".into(),
+                index: 2
+            })
+        );
+        assert_eq!(parse(r#"{"t":"pick","field":"f1"}"#), None);
+    }
+
+    #[test]
     fn reports_parse_into_signals() {
         assert_eq!(
             parse(
@@ -402,7 +462,24 @@ mod tests {
                     width: 3.,
                     height: 4.
                 },
-                top: true
+                top: true,
+                form_password: false,
+                autocomplete: String::new(),
+                url: String::new(),
+            })
+        );
+        assert_eq!(
+            parse(
+                r#"{"t":"focus","kind":"username","field":"f2","top":false,"formPassword":true,"autocomplete":"username","url":"https://a.test/login"}"#
+            ),
+            Some(Signal::Focus {
+                kind: FieldKind::Username,
+                field: "f2".into(),
+                rect: Rect::default(),
+                top: false,
+                form_password: true,
+                autocomplete: "username".into(),
+                url: "https://a.test/login".into(),
             })
         );
         assert_eq!(

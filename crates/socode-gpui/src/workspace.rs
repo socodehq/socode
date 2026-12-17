@@ -165,6 +165,13 @@ pub(crate) struct ProjectRailGroup {
     pub mascot: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ArchivedWorktree {
+    pub project: String,
+    pub path: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Workspace {
@@ -189,6 +196,10 @@ pub(crate) struct Workspace {
     /// Projects archived from the rail, newest first. Their chats stay in
     /// history; adding the project again takes it out of this list.
     pub archived_projects: Vec<String>,
+    /// Worktrees archived from the rail, newest first: hidden there with
+    /// their chats until one of them is opened or the worktree selected.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub archived_worktrees: Vec<ArchivedWorktree>,
     pub project: String,
     /// Last focused open session in each project, independent of tab order.
     pub project_focus: HashMap<String, i64>,
@@ -307,6 +318,9 @@ pub(crate) struct Workspace {
     /// `right_panel_tabs` keeps the built-in tabs alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub right_panel_strip: Vec<String>,
+    /// The built-in tabs taken out of the right panel's strip from its menu.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub right_panel_hidden: Vec<crate::right_panel::RightTab>,
     /// Last desktop source values, used to reconcile subsequent desktop changes
     /// while retaining deliberate native project and preference edits.
     pub desktop_project_preferences: Option<serde_json::Value>,
@@ -632,6 +646,7 @@ impl Default for Workspace {
             active: None,
             projects: Vec::new(),
             archived_projects: Vec::new(),
+            archived_worktrees: Vec::new(),
             project: String::new(),
             project_focus: HashMap::new(),
             recent_files: HashMap::new(),
@@ -687,6 +702,7 @@ impl Default for Workspace {
             project_code_settings: Default::default(),
             browser_isolated_projects: Default::default(),
             right_panel_strip: Vec::new(),
+            right_panel_hidden: Vec::new(),
             desktop_project_preferences: None,
             desktop_workspace_snapshot: None,
             desktop_preferences_metadata: None,
@@ -811,10 +827,57 @@ impl Workspace {
         .to_string()
     }
 
+    /// Reads a saved workspace, keeping what it can of one that no longer
+    /// reads as a whole (a field whose shape changed, a damaged value): each
+    /// field that fails falls back to its default, and Browser mode's state
+    /// is mended field by field, so one bad value never costs every tab and
+    /// setting. Also returns the fields that fell back; text that is no JSON
+    /// at all gives the default workspace and `["*"]`.
+    pub fn read_saved(saved: &str) -> (Self, Vec<String>) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(saved) else {
+            return (Self::default(), vec!["*".into()]);
+        };
+        recover_fields(&value, |key, value| {
+            (key == "browse").then(|| {
+                let (browse, _) = recover_fields::<crate::modes::BrowseState>(value, |_, _| None);
+                serde_json::to_value(browse).ok()
+            })?
+        })
+    }
+
+    /// Keeps a saved workspace that no longer reads as a whole in a file of
+    /// `dir` before the app starts from what [`Self::read_saved`] recovers and
+    /// saves over it. Returns the file written, if any.
+    pub fn back_up_unreadable(saved: &str, dir: &std::path::Path) -> Option<std::path::PathBuf> {
+        if serde_json::from_str::<Self>(saved).is_ok() {
+            return None;
+        }
+        let (_, dropped) = Self::read_saved(saved);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let path = dir.join(format!("workspace-unreadable-{stamp}.json"));
+        match std::fs::write(&path, saved) {
+            Ok(()) => {
+                eprintln!(
+                    "The saved workspace did not read as a whole; kept it in {} and reset: {}",
+                    path.display(),
+                    dropped.join(", ")
+                );
+                Some(path)
+            }
+            Err(e) => {
+                eprintln!(
+                    "Cannot keep the unreadable workspace in {}: {e}",
+                    path.display()
+                );
+                None
+            }
+        }
+    }
+
     pub fn restore(saved: Option<&str>, sessions: &[(i64, String)], cwd: &str) -> Self {
-        let mut state = saved
-            .and_then(|s| serde_json::from_str::<Self>(s).ok())
-            .unwrap_or_default();
+        let mut state = saved.map(|s| Self::read_saved(s).0).unwrap_or_default();
         crate::plugin_views::surfaces::restore_tabs(&mut state);
         // Before the project rail returned, "classic" meant the boxy version
         // of the single-sidebar layout. Keep that appearance for existing users.
@@ -2208,8 +2271,129 @@ pub(crate) fn project_name(path: &str) -> String {
         .unwrap_or_else(|| path.into())
 }
 
+/// Reads `saved` as a `T` (a struct with `#[serde(default)]`), field by
+/// field when it does not read as a whole: starting from `T`'s default,
+/// each saved field is kept if the whole still reads with it. A field that
+/// fails is offered to `mend`, whose answer replaces it if that reads;
+/// otherwise it keeps its default. Returns the value and the fields that
+/// were not kept as saved.
+fn recover_fields<T>(
+    saved: &serde_json::Value,
+    mut mend: impl FnMut(&str, &serde_json::Value) -> Option<serde_json::Value>,
+) -> (T, Vec<String>)
+where
+    T: Default + Serialize + serde::de::DeserializeOwned,
+{
+    if let Ok(value) = T::deserialize(saved) {
+        return (value, Vec::new());
+    }
+    let (Some(fields), Ok(serde_json::Value::Object(defaults))) =
+        (saved.as_object(), serde_json::to_value(T::default()))
+    else {
+        return (T::default(), vec!["*".into()]);
+    };
+    let mut kept = serde_json::Value::Object(defaults);
+    let mut dropped = Vec::new();
+    for (key, value) in fields {
+        let Some(map) = kept.as_object_mut() else {
+            break;
+        };
+        let default = map.insert(key.clone(), value.clone());
+        if T::deserialize(&kept).is_ok() {
+            continue;
+        }
+        if let Some(mended) = mend(key, value)
+            && let Some(map) = kept.as_object_mut()
+        {
+            map.insert(key.clone(), mended);
+            if T::deserialize(&kept).is_ok() {
+                dropped.push(format!("{key} (in part)"));
+                continue;
+            }
+        }
+        if let Some(map) = kept.as_object_mut() {
+            match default {
+                Some(default) => map.insert(key.clone(), default),
+                None => map.remove(key),
+            };
+        }
+        dropped.push(key.clone());
+    }
+    let value = T::deserialize(&kept).unwrap_or_default();
+    (value, dropped)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_saved_workspace_that_reads_as_a_whole_loses_nothing() {
+        let saved = serde_json::json!({"sidebar_width": 300., "project": "/work"}).to_string();
+        let (state, dropped) = super::Workspace::read_saved(&saved);
+        assert!(dropped.is_empty());
+        assert_eq!(state.sidebar_width, 300.);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            super::Workspace::back_up_unreadable(&saved, dir.path()),
+            None
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn one_unreadable_field_falls_back_alone() {
+        let saved = serde_json::json!({
+            "sidebar_width": "wide",
+            "project": "/work",
+            "projects": ["/work", "/other"],
+        })
+        .to_string();
+        let (state, dropped) = super::Workspace::read_saved(&saved);
+        assert_eq!(dropped, ["sidebar_width"]);
+        assert_eq!(
+            state.sidebar_width,
+            super::Workspace::default().sidebar_width
+        );
+        assert_eq!(state.project, "/work");
+        assert_eq!(state.projects, ["/work", "/other"]);
+        let restored = super::Workspace::restore(Some(&saved), &[], "/elsewhere");
+        assert_eq!(restored.project, "/work");
+    }
+
+    #[test]
+    fn browser_mode_keeps_its_readable_fields_when_one_breaks() {
+        let saved = serde_json::json!({
+            "project": "/work",
+            "browse": {"tint": "no such tint", "folded": ["/work"], "project_order": ["/a", "/b"]},
+        })
+        .to_string();
+        let (state, dropped) = super::Workspace::read_saved(&saved);
+        assert_eq!(dropped, ["browse (in part)"]);
+        assert_eq!(state.project, "/work");
+        assert!(state.browse.folded.contains("/work"));
+        assert_eq!(state.browse.project_order, ["/a", "/b"]);
+    }
+
+    #[test]
+    fn an_unreadable_workspace_is_kept_in_a_file_before_it_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        for saved in ["not json at all", r#"{"sidebar_width": "wide"}"#] {
+            let path = super::Workspace::back_up_unreadable(saved, dir.path()).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+            assert!(
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("workspace-unreadable-")
+            );
+        }
+        let (state, dropped) = super::Workspace::read_saved("not json at all");
+        assert_eq!(dropped, ["*"]);
+        assert_eq!(
+            state.sidebar_width,
+            super::Workspace::default().sidebar_width
+        );
+    }
+
     #[test]
     fn legacy_empty_session_choices_survive_upgrade_and_new_choices_take_precedence() {
         for (preferences, expected) in [

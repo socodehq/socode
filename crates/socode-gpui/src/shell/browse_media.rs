@@ -332,14 +332,14 @@ impl Shell {
         let tip = |label: &'static str| {
             move |_: &mut Window, cx: &mut App| cx.new(|_| MediaTip(label.into())).into()
         };
-        let favicon = match (tab.favicon.as_deref()).and_then(|url| crate::favicons::icon(url, cx))
-        {
-            Some(image) => gpui::img(image)
-                .size(px(16.))
-                .rounded(px(3.))
-                .into_any_element(),
-            None => icon("globe", 15.).text_color(ink).into_any_element(),
-        };
+        let favicon =
+            match (tab.favicon.as_deref()).and_then(|url| crate::favicons::icon(url, 16., cx)) {
+                Some(image) => gpui::img(image)
+                    .size(px(16.))
+                    .rounded(px(3.))
+                    .into_any_element(),
+                None => icon("globe", 15.).text_color(ink).into_any_element(),
+            };
         let playing = state.playing;
         let button = |name: &'static str,
                       label: &'static str,

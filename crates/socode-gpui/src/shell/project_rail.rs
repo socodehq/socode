@@ -524,7 +524,7 @@ impl Shell {
         let width = self.project_rail_drawn_width() - 1.;
         let body = self.mode_slider(
             width,
-            |this, mode, cx| match mode {
+            |this, stop, cx| match stop.mode {
                 crate::modes::AppMode::Dev => this.project_rail_dev_body(compact, cx),
                 crate::modes::AppMode::Browser => this.browse_sidebar(compact, cx),
                 crate::modes::AppMode::Sprint => this.sprint_rail_body(compact, cx),

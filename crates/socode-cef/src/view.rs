@@ -34,8 +34,8 @@ pub enum BrowserEvent {
     /// The main frame's URL changed (navigation, history, fragment).
     Address(String),
     Title(String),
-    /// The page's icon changed: the first icon URL it names.
-    Favicon(String),
+    /// The page's icons changed: every icon URL it names, in its order.
+    Favicon(Vec<String>),
     Loading {
         loading: bool,
         can_go_back: bool,
@@ -292,12 +292,17 @@ wrap_display_handler! {
             icon_urls: Option<&mut CefStringList>,
         ) {
             // The list is CEF's; a borrowed copy of the handle reads it.
-            let first = icon_urls.and_then(|list| {
-                let raw: *mut sys::_cef_string_list_t = list.into();
-                CefStringList::from(raw).into_iter().next()
-            });
-            if let Some(url) = first.filter(|url| !url.is_empty()) {
-                self.state.send(BrowserEvent::Favicon(url));
+            let urls: Vec<String> = icon_urls
+                .map(|list| {
+                    let raw: *mut sys::_cef_string_list_t = list.into();
+                    CefStringList::from(raw)
+                        .into_iter()
+                        .filter(|url| !url.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !urls.is_empty() {
+                self.state.send(BrowserEvent::Favicon(urls));
             }
         }
 

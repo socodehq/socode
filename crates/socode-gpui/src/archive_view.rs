@@ -1,7 +1,7 @@
 //! The conversations window: a project's "All conversations…" or "Show
 //! archived…", or the command palette. It lists the conversations of one
 //! project, or of every project, either the active ones or the archived
-//! ones, and the projects archived from the rail. Rows are searchable and
+//! ones, and the projects and worktrees archived from the rail. Rows are searchable and
 //! drawn only while in view, so a long list stays quick. A conversation opens
 //! (which takes it out of the archive), is archived or unarchived in place,
 //! or deleted.
@@ -42,11 +42,20 @@ pub(crate) struct ArchivedProject {
     pub sessions: usize,
 }
 
-/// Every conversation, newest first, and the archived projects.
+/// A worktree archived from the rail.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ArchivedWorktree {
+    pub path: String,
+    pub name: String,
+    pub project_label: String,
+}
+
+/// Every conversation, newest first, and the archived projects and worktrees.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Archive {
     pub sessions: Vec<ArchivedSession>,
     pub projects: Vec<ArchivedProject>,
+    pub worktrees: Vec<ArchivedWorktree>,
 }
 
 pub(crate) enum Event {
@@ -56,6 +65,9 @@ pub(crate) enum Event {
     Delete(i64),
     UnarchiveProject(String),
     DeleteProject(String),
+    UnarchiveWorktree(String),
+    /// Asks in the worktree's own delete dialog.
+    DeleteWorktree(String),
     Dismiss,
 }
 
@@ -68,6 +80,8 @@ pub(crate) enum Scope {
     All,
     /// The archived projects.
     Projects,
+    /// The archived worktrees.
+    Worktrees,
 }
 
 /// Which conversations the list shows.
@@ -241,8 +255,8 @@ impl ArchiveView {
         match self.scope {
             Scope::All => &ALL,
             Scope::Project => &ALL[..3],
-            // Projects carry no date: as archived, or by name.
-            Scope::Projects => &ALL[..0],
+            // Projects and worktrees carry no date: as archived.
+            Scope::Projects | Scope::Worktrees => &ALL[..0],
         }
     }
 
@@ -261,6 +275,10 @@ impl ArchiveView {
                 .filter(|(_, p)| matches(&[&p.label, &p.path]))
                 .map(|(ix, _)| ix)
                 .collect(),
+            Scope::Worktrees => (self.archive.worktrees.iter().enumerate())
+                .filter(|(_, w)| matches(&[&w.name, &w.path, &w.project_label]))
+                .map(|(ix, _)| ix)
+                .collect(),
             scope => {
                 let project = (scope == Scope::Project)
                     .then(|| self.project.as_ref().map(|(path, _)| path.as_str()))
@@ -277,7 +295,7 @@ impl ArchiveView {
                     .collect()
             }
         };
-        if self.scope != Scope::Projects {
+        if self.lists_sessions() {
             // The archive arrives newest first, and the sorts are stable.
             let sessions = &self.archive.sessions;
             let sort = if self.sorts().iter().any(|(sort, ..)| *sort == self.sort) {
@@ -310,8 +328,12 @@ impl ArchiveView {
         cx.notify();
     }
 
+    fn lists_sessions(&self) -> bool {
+        matches!(self.scope, Scope::Project | Scope::All)
+    }
+
     fn shown_sessions(&self) -> impl Iterator<Item = &ArchivedSession> {
-        let sessions = (self.scope != Scope::Projects).then_some(&self.archive.sessions);
+        let sessions = self.lists_sessions().then_some(&self.archive.sessions);
         (self.visible.iter()).filter_map(move |ix| sessions?.get(*ix))
     }
 
@@ -320,10 +342,17 @@ impl ArchiveView {
         (self.visible.iter()).filter_map(move |ix| projects?.get(*ix))
     }
 
+    fn shown_worktrees(&self) -> impl Iterator<Item = &ArchivedWorktree> {
+        let worktrees = (self.scope == Scope::Worktrees).then_some(&self.archive.worktrees);
+        (self.visible.iter()).filter_map(move |ix| worktrees?.get(*ix))
+    }
+
     #[cfg(test)]
     pub(crate) fn titles(&self) -> Vec<String> {
         if self.scope == Scope::Projects {
             self.shown_projects().map(|p| p.label.clone()).collect()
+        } else if self.scope == Scope::Worktrees {
+            self.shown_worktrees().map(|w| w.name.clone()).collect()
         } else {
             self.shown_sessions().map(|s| s.title.clone()).collect()
         }
@@ -345,9 +374,10 @@ impl ArchiveView {
         cx.notify();
     }
 
-    /// Opens the conversation in row `row`; a project row comes back instead.
+    /// Opens the conversation in row `row`; a project or worktree row comes
+    /// back instead.
     pub(crate) fn open(&mut self, row: usize, cx: &mut Context<Self>) {
-        if self.scope == Scope::Projects {
+        if !self.lists_sessions() {
             self.toggle_archive(row, cx);
         } else if let Some(session) = self.shown_sessions().nth(row) {
             cx.emit(Event::Open(session.id));
@@ -362,6 +392,10 @@ impl ArchiveView {
             if let Some(project) = self.shown_projects().nth(row) {
                 cx.emit(Event::UnarchiveProject(project.path.clone()));
             }
+        } else if self.scope == Scope::Worktrees {
+            if let Some(worktree) = self.shown_worktrees().nth(row) {
+                cx.emit(Event::UnarchiveWorktree(worktree.path.clone()));
+            }
         } else if let Some(session) = self.shown_sessions().nth(row) {
             cx.emit(if session.archived {
                 Event::Unarchive(session.id)
@@ -374,6 +408,10 @@ impl ArchiveView {
 
     /// The first press asks; the second deletes.
     pub(crate) fn delete(&mut self, row: usize, cx: &mut Context<Self>) {
+        if let Some(worktree) = self.shown_worktrees().nth(row) {
+            cx.emit(Event::DeleteWorktree(worktree.path.clone()));
+            return;
+        }
         let target = if self.scope == Scope::Projects {
             (self.shown_projects().nth(row)).map(|p| Pending::Project(p.path.clone()))
         } else {
@@ -393,6 +431,14 @@ impl ArchiveView {
             Pending::Project(path) => Event::DeleteProject(path),
         });
         cx.notify();
+    }
+
+    fn delete_label(confirm: bool) -> &'static str {
+        if confirm {
+            "Delete — click again"
+        } else {
+            "Delete"
+        }
     }
 
     fn row_button(
@@ -429,7 +475,7 @@ impl ArchiveView {
         row: usize,
         archived: bool,
         shown: bool,
-        confirm: bool,
+        delete: &'static str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         div()
@@ -452,20 +498,12 @@ impl ArchiveView {
                 })),
             )
             .child(
-                Self::row_button(
-                    ("archive-delete", row),
-                    if confirm {
-                        "Delete — click again"
-                    } else {
-                        "Delete"
-                    },
-                    true,
-                )
-                .debug_selector(move || format!("archive-delete-{row}"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.delete(row, cx);
-                })),
+                Self::row_button(("archive-delete", row), delete, true)
+                    .debug_selector(move || format!("archive-delete-{row}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.delete(row, cx);
+                    })),
             )
     }
 
@@ -524,7 +562,13 @@ impl ArchiveView {
                         .text_color(content(0.45))
                         .child(date_label(session.updated_at, now)),
                 )
-                .child(self.row_actions(row, session.archived, shown, confirm, cx))
+                .child(self.row_actions(
+                    row,
+                    session.archived,
+                    shown,
+                    Self::delete_label(confirm),
+                    cx,
+                ))
                 .on_click(cx.listener(move |this, _, _, cx| this.open(row, cx)))
                 .into_any_element(),
         )
@@ -568,7 +612,45 @@ impl ArchiveView {
                         .child(count),
                 )
                 // A project has no click of its own, so its buttons stay up.
-                .child(self.row_actions(row, true, true, confirm, cx))
+                .child(self.row_actions(row, true, true, Self::delete_label(confirm), cx))
+                .into_any_element(),
+        )
+    }
+
+    fn worktree_row(&self, row: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let worktree = self.shown_worktrees().nth(row)?;
+        Some(
+            self.row_frame(row, worktree.name.clone().into())
+                .cursor_default()
+                .child(icon("git-branch", 14.).text_color(content(0.45)))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(px(220.))
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(content(0.92))
+                        .child(worktree.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(content(0.45))
+                        .child(worktree.path.clone()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(px(160.))
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(content(0.45))
+                        .child(worktree.project_label.clone()),
+                )
+                .child(self.row_actions(row, true, true, "Delete…", cx))
                 .into_any_element(),
         )
     }
@@ -623,6 +705,11 @@ impl ArchiveView {
                 "Archived projects".to_owned(),
                 Scope::Projects,
             ))
+            .child(option(
+                "archive-scope-worktrees",
+                "Archived worktrees".to_owned(),
+                Scope::Worktrees,
+            ))
     }
 
     fn sort_bar(&self, count: String, cx: &mut Context<Self>) -> impl IntoElement {
@@ -663,9 +750,7 @@ impl ArchiveView {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_sort(sort, cx)))
             }))
             .child(div().flex_1())
-            .when(self.scope != Scope::Projects, |d| {
-                d.child(self.shelf_switch(cx))
-            })
+            .when(self.lists_sessions(), |d| d.child(self.shelf_switch(cx)))
             .child(
                 div()
                     .pl(px(8.))
@@ -718,6 +803,8 @@ impl ArchiveView {
         match (self.scope, searching) {
             (Scope::Projects, true) => "No project matches.".into(),
             (Scope::Projects, false) => "No archived projects.".into(),
+            (Scope::Worktrees, true) => "No worktree matches.".into(),
+            (Scope::Worktrees, false) => "No archived worktrees.".into(),
             (_, true) => "No conversation matches.".into(),
             (scope, false) => {
                 let kind = match self.shelf {
@@ -737,14 +824,17 @@ impl Render for ArchiveView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let len = self.visible.len();
         let searching = !self.search.read(cx).content.trim().is_empty();
-        let projects = self.scope == Scope::Projects;
-        let count = match (projects, len) {
-            (true, 1) => "1 project".to_owned(),
-            (true, n) => format!("{n} projects"),
-            (false, 1) => "1 conversation".to_owned(),
-            (false, n) => format!("{n} conversations"),
+        let sessions = self.lists_sessions();
+        let noun = match self.scope {
+            Scope::Projects => "project",
+            Scope::Worktrees => "worktree",
+            _ => "conversation",
         };
-        let archived = projects || self.shelf == Shelf::Archived;
+        let count = match len {
+            1 => format!("1 {noun}"),
+            n => format!("{n} {noun}s"),
+        };
+        let archived = !sessions || self.shelf == Shelf::Archived;
         let entity = cx.entity();
         div()
             .id("archive")
@@ -799,8 +889,10 @@ impl Render for ArchiveView {
                 div()
                     .id("archive-list")
                     .role(Role::ListBox)
-                    .aria_label(if projects {
+                    .aria_label(if self.scope == Scope::Projects {
                         "Archived projects"
+                    } else if self.scope == Scope::Worktrees {
+                        "Archived worktrees"
                     } else if archived {
                         "Archived conversations"
                     } else {
@@ -829,6 +921,7 @@ impl Render for ArchiveView {
                                     range
                                         .filter_map(|row| match this.scope {
                                             Scope::Projects => this.project_row(row, cx),
+                                            Scope::Worktrees => this.worktree_row(row, cx),
                                             _ => this.session_row(row, now, cx),
                                         })
                                         .collect::<Vec<_>>()
@@ -853,7 +946,7 @@ impl Render for ArchiveView {
                     .text_size(px(11.))
                     .text_color(content(0.45))
                     .child(hint(&["↑", "↓"], "Navigate"))
-                    .child(hint(&["↵"], if projects { "Unarchive" } else { "Open" }))
+                    .child(hint(&["↵"], if sessions { "Open" } else { "Unarchive" }))
                     .child(div().flex_1())
                     .child(keycap("esc")),
             )
@@ -887,6 +980,11 @@ mod tests {
                 path: "/old".into(),
                 label: "old".into(),
                 sessions: 4,
+            }],
+            worktrees: vec![ArchivedWorktree {
+                path: "/trees/spike".into(),
+                name: "spike".into(),
+                project_label: "app".into(),
             }],
         }
     }
@@ -926,8 +1024,12 @@ mod tests {
                     Event::Archive(id) => format!("archive {id}"),
                     Event::Unarchive(id) => format!("unarchive {id}"),
                     Event::Delete(id) => format!("delete {id}"),
-                    Event::UnarchiveProject(path) => format!("unarchive {path}"),
-                    Event::DeleteProject(path) => format!("delete {path}"),
+                    Event::UnarchiveProject(path) | Event::UnarchiveWorktree(path) => {
+                        format!("unarchive {path}")
+                    }
+                    Event::DeleteProject(path) | Event::DeleteWorktree(path) => {
+                        format!("delete {path}")
+                    }
                     Event::Dismiss => "dismiss".into(),
                 })
             })
@@ -998,6 +1100,18 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(events.borrow()[3..], ["unarchive /old", "delete /old"]);
+        view.update(cx, |view, cx| {
+            view.set_scope(Scope::Worktrees, cx);
+            assert_eq!(view.titles(), ["spike"]);
+            view.open(0, cx);
+            // Its own dialog asks, so one press is enough here.
+            view.delete(0, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            events.borrow()[5..],
+            ["unarchive /trees/spike", "delete /trees/spike"]
+        );
     }
 
     #[gpui::test]

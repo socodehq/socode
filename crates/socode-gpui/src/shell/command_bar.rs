@@ -388,7 +388,7 @@ impl Shell {
         Facts {
             active,
             today: !space.today.is_empty(),
-            archive: !browse.model.archive.is_empty(),
+            archive: browse.last_archived().is_some(),
             undo: browse.model.sidebar_undo_action().is_some(),
             redo: browse.model.sidebar_redo_action().is_some(),
             open_folders: space.folders.iter().any(|f| !f.collapsed),
@@ -445,7 +445,8 @@ impl Shell {
         out
     }
 
-    /// The history's pages for `query`, Browser mode's own first.
+    /// The history's pages for `query`: the user on screen's only (its
+    /// profile's store), Browser mode's own first.
     fn browse_command_pages(
         &self,
         query: &str,
@@ -454,10 +455,13 @@ impl Shell {
         if query.trim().is_empty() {
             return Vec::new();
         }
+        let user = self.workspace.browse.model.active_user_profile_id();
+        let store = crate::browser::history::user_store(user);
         let stores = crate::browser::history::stores(cx);
         let mut stores = stores.borrow_mut();
-        stores.suggest(
-            super::modes::BROWSE_HISTORY_PROJECT,
+        stores.suggest_in(
+            Some(&store),
+            &crate::browser::history::browse_project(),
             query,
             8,
             crate::browser::history::now_ms(),
@@ -767,6 +771,13 @@ impl Shell {
             Command::DevMode => self.set_mode(AppMode::Dev, window, cx),
             Command::LinkRouting => {
                 self.open_settings(crate::settings::Section::Browser, window, cx)
+            }
+            Command::BrowserUsers | Command::NewBrowserUser => {
+                self.open_settings(crate::settings::Section::Browser, window, cx);
+                if let Some(settings) = self.settings.clone() {
+                    let new = command == Command::NewBrowserUser;
+                    settings.update(cx, |view, cx| view.open_browser_users(new, window, cx));
+                }
             }
         }
     }
@@ -1370,7 +1381,7 @@ impl Shell {
     /// The chosen command's fill: the Browser colour, faintly.
     fn browse_command_selection(&self) -> Hsla {
         let light = crate::theme::is_light();
-        match self.workspace.browse.tint.highlight(light) {
+        match self.workspace.browse.active_tint().highlight(light) {
             Some(tint) => tint,
             None => content(0.1),
         }
@@ -1390,7 +1401,7 @@ impl Shell {
     fn browse_row_favicon(&self, pane: i64, url: &str, cx: &mut Context<Self>) -> AnyElement {
         let favicon = (self.workspace.browser_panes.get(&pane))
             .and_then(|state| state.favicon.clone())
-            .and_then(|f| crate::favicons::icon(&f, cx));
+            .and_then(|f| crate::favicons::icon(&f, 16., cx));
         match favicon {
             Some(image) => gpui::img(image)
                 .size(px(16.))
@@ -1418,6 +1429,8 @@ fn display_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser::history::Transition;
+    use crate::modes::BrowseTint;
     use gpui::{TestAppContext, VisualTestContext};
 
     fn type_in(shell: &mut Shell, text: &str, cx: &mut Context<Shell>) {
@@ -1505,6 +1518,148 @@ mod tests {
                 let blank = shell.workspace.browse.active.unwrap();
                 assert!(shell.workspace.browser_panes[&blank].url.is_empty());
             })
+            .unwrap();
+    }
+
+    /// The rows' kinds and addresses, to compare.
+    fn rows_of(shell: &Shell) -> Vec<String> {
+        (shell.command_bar.as_ref().unwrap().rows.iter())
+            .map(|row| match row {
+                Row::Tab(tab) => format!("tab {}", tab.url),
+                Row::Page { url, .. } => format!("page {url}"),
+                Row::Open { search: true, .. } => "search".to_string(),
+                Row::Open { url, .. } => format!("open {url}"),
+                Row::Remote { query, .. } => format!("remote {query}"),
+                Row::Command { label, .. } => format!("command {label}"),
+                Row::Calculator(answer) => format!("sum {answer}"),
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn each_browser_user_finds_its_own_tabs_and_history(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = super::super::tests::window(cx);
+        let work = window
+            .update(cx, |shell, window, cx| {
+                shell.workspace.classic_layout = true;
+                shell.set_mode(AppMode::Browser, window, cx);
+                // The first user: a mail tab, and another on screen.
+                let home = shell.browse_new_tab(
+                    Some("https://mail.home.test/".into()),
+                    None,
+                    true,
+                    window,
+                    cx,
+                );
+                shell.browse_new_tab(Some("https://news.test/".into()), None, true, window, cx);
+                let work = shell.browse_add_user("Work", BrowseTint::Blue, cx).unwrap();
+                shell.browse_switch_user(work, window, cx).unwrap();
+                let w = shell.browse_new_tab(
+                    Some("https://mail.work.test/".into()),
+                    None,
+                    true,
+                    window,
+                    cx,
+                );
+                shell.browse_new_tab(
+                    Some("https://docs.work.test/".into()),
+                    None,
+                    true,
+                    window,
+                    cx,
+                );
+                // Each user's pages keep their visits in its profile's store.
+                let browse = crate::browser::history::browse_project();
+                for (pane, store) in [(home, "default"), (w, "user-profile-2")] {
+                    let page = shell.browser_page(pane, cx).unwrap();
+                    let target = page.read(cx).history_target().cloned().unwrap();
+                    assert_eq!(target.store, store);
+                    assert_eq!(target.project, browse);
+                    assert_eq!(target.read_store(), Some(store));
+                }
+                let now = crate::browser::history::now_ms();
+                let stores = crate::browser::history::stores(cx);
+                let mut stores = stores.borrow_mut();
+                for (store, url) in [
+                    ("default", "https://mail.home-history.test/"),
+                    ("user-profile-2", "https://mail.work-history.test/"),
+                ] {
+                    (stores.store(store, now).unwrap())
+                        .record(&browse, url, "Mail", Transition::Typed, now)
+                        .unwrap();
+                }
+                drop(stores);
+                shell.browse_open_command_bar(BarTarget::NewTab, window, cx);
+                type_in(shell, "mail", cx);
+                work
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, window, cx| {
+                // Work's tab first, then Work's history, then the search.
+                assert_eq!(
+                    rows_of(shell),
+                    [
+                        "tab https://mail.work.test/",
+                        "page https://mail.work-history.test/",
+                        "search"
+                    ]
+                );
+                shell.browse_close_command_bar(window, cx);
+                // ⌘Y lists Work's history only.
+                shell.open_browser_history(window, cx);
+                let view = shell.browser_history_view().unwrap();
+                assert_eq!(view.read(cx).urls(), ["https://mail.work-history.test/"]);
+                shell.close_browser_history(window, cx);
+                // The first user's, back on screen.
+                shell.browse_switch_user(0, window, cx).unwrap();
+                assert_ne!(shell.workspace.browse.active_user(), work);
+                shell.browse_open_command_bar(BarTarget::NewTab, window, cx);
+                type_in(shell, "mail", cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, window, cx| {
+                assert_eq!(
+                    rows_of(shell),
+                    [
+                        "tab https://mail.home.test/",
+                        "page https://mail.home-history.test/",
+                        "search"
+                    ]
+                );
+                shell.browse_close_command_bar(window, cx);
+                shell.open_browser_history(window, cx);
+                let view = shell.browser_history_view().unwrap();
+                assert_eq!(view.read(cx).urls(), ["https://mail.home-history.test/"]);
+                shell.close_browser_history(window, cx);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_sidebar_field_reads_as_a_search_box(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, window, cx| {
+                shell.workspace.classic_layout = true;
+                shell.set_mode(AppMode::Browser, window, cx);
+            })
+            .unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let field = visual.debug_bounds("browse-address").expect("the field");
+        let glass = (visual.debug_bounds("browse-address-search-icon")).expect("the glass");
+        assert!(field.contains(&glass.center()));
+        // A click opens the Command Bar.
+        visual.simulate_click(field.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(cx, |shell, _, _| assert!(shell.command_bar.is_some()))
             .unwrap();
     }
 

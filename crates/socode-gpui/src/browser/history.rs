@@ -41,6 +41,18 @@ pub(crate) fn store_name(profile: &Profile) -> Option<String> {
     }
 }
 
+/// The store a browser user's visits go to: its engine profile's
+/// (`default` for the first user, else the user's storage key).
+pub(crate) fn user_store(profile: socode_browser::UserProfileId) -> String {
+    store_name(&crate::modes::user_engine_profile(profile))
+        .unwrap_or_else(|| socode_core::browser::history::DEFAULT_PROFILE.to_owned())
+}
+
+/// The project key Browser mode's own tabs keep their visits under.
+pub(crate) fn browse_project() -> String {
+    socode_core::files::path_key(crate::shell::modes::BROWSE_HISTORY_PROJECT)
+}
+
 /// Where a page's visits go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PageHistory {
@@ -48,6 +60,15 @@ pub(crate) struct PageHistory {
     pub project: String,
     /// The profile's store.
     pub store: String,
+}
+
+impl PageHistory {
+    /// The store the page's suggestions and lists read: a Browser mode
+    /// tab reads its own user's only (one user's history is not another's
+    /// to see), a project's page every store, as it always has.
+    pub(crate) fn read_store(&self) -> Option<&str> {
+        (self.project == browse_project()).then_some(self.store.as_str())
+    }
 }
 
 /// A page's history bookkeeping.
@@ -223,7 +244,9 @@ mod tests {
         page.update(cx, |page, cx| page.load("https://a.test/".into(), cx));
         event(&page, Address("https://a.test/".into()), cx);
         event(&page, Title("A".into()), cx);
-        event(&page, Favicon("https://a.test/icon.png".into()), cx);
+        // Every icon the page names; the first names it.
+        let icons = ["https://a.test/icon.png", "https://a.test/icon-192x192.png"];
+        event(&page, Favicon(icons.map(String::from).to_vec()), cx);
         // The same commit reported again, and a reload: one visit.
         event(&page, Address("https://a.test/".into()), cx);
         page.update(cx, |page, _| page.reload(false));

@@ -1,6 +1,6 @@
 //! Settings → Browser: every setting of the browser pane in one page —
-//! links, power and memory, external CDP, site permissions, importing,
-//! saved passwords and extensions.
+//! links, power and memory, external CDP, Browser mode's users, site
+//! permissions, importing, saved passwords and extensions.
 use crate::settings::{SettingsView, widgets::secondary_button};
 use gpui::{AnyElement, Context, prelude::*};
 
@@ -11,6 +11,7 @@ impl SettingsView {
         if cfg!(target_os = "macos") {
             let browsing = self.browsing_rows(cx);
             page.push(self.group(None, true, "Browsing", None, None, browsing));
+            page.extend(self.browser_users_group(cx));
             page.push(self.link_routing_group(cx));
             page.push(self.webkit_sites_group(cx));
             let mut data = self.site_permission_rows(true, cx);

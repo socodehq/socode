@@ -1,6 +1,7 @@
 //! The address bar's suggestions:
 //! while the user types, the app's open tabs that match and the history's
-//! pages by frecency, this project's first. ↑/↓ choose, Enter opens the
+//! pages by frecency, this project's first (a browser user's tab: from its
+//! user's history only). ↑/↓ choose, Enter opens the
 //! chosen one (or what was typed), Esc closes the list.
 
 use super::*;
@@ -97,10 +98,13 @@ impl BrowserPage {
         }
         let tabs = (self.links.as_ref()).map_or_else(Vec::new, |links| (links.open_tabs)(cx));
         let project = self.history_target().map(|t| t.project.clone());
+        // A browser user's tab suggests from its user's history only.
+        let store = (self.history_target()).and_then(|t| t.read_store().map(str::to_owned));
         let pages = {
             let stores = history::stores(cx);
             let mut stores = stores.borrow_mut();
-            stores.suggest(
+            stores.suggest_in(
+                store.as_deref(),
                 project.as_deref().unwrap_or(""),
                 &typed,
                 MAX,
@@ -335,6 +339,45 @@ mod tests {
             .map(|i| entry(&format!("https://{i}.test/"), "/p"))
             .collect();
         assert_eq!(suggestions("test", Vec::new(), many, None).len(), MAX);
+    }
+
+    #[gpui::test]
+    fn a_browser_users_page_suggests_from_its_users_history_only(cx: &mut gpui::TestAppContext) {
+        use socode_core::browser::history::Transition;
+        let browse = history::browse_project();
+        cx.update(|cx| {
+            let stores = history::stores(cx);
+            let now = history::now_ms();
+            let mut stores = stores.borrow_mut();
+            for (store, url) in [
+                ("default", "https://mail.home.test/"),
+                ("user-profile-2", "https://mail.work.test/"),
+            ] {
+                (stores.store(store, now).unwrap())
+                    .record(&browse, url, "", Transition::Typed, now)
+                    .unwrap();
+            }
+        });
+        let page =
+            cx.new(|cx| BrowserPage::new(String::new(), String::new(), 100, "/tmp".into(), cx));
+        page.update(cx, |page, cx| {
+            page.set_history(
+                Some(history::PageHistory {
+                    project: browse.clone(),
+                    store: "user-profile-2".into(),
+                }),
+                false,
+                false,
+            );
+            page.suggest.focused = true;
+            page.address
+                .update(cx, |field, cx| field.set_text("mail".into(), cx));
+        });
+        cx.run_until_parked();
+        page.update(cx, |page, _| {
+            let urls: Vec<&str> = page.suggest.items.iter().map(Suggestion::url).collect();
+            assert_eq!(urls, ["https://mail.work.test/"]);
+        });
     }
 
     #[gpui::test]

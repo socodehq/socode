@@ -101,6 +101,8 @@ fn devtools_lets_app(action: &dyn Action) -> bool {
             | "workspace::BrowseNextTab"
             | "workspace::BrowsePreviousTab"
             | "workspace::SwitchMode"
+            | "workspace::BrowseNextUser"
+            | "workspace::BrowsePreviousUser"
             | "application::Quit"
     )
 }

@@ -42,8 +42,24 @@ impl Render for OverlayRoot {
                 .entry(page.entity_id())
                 .or_insert_with(|| cx.observe(page, |_, _, cx| cx.notify()));
         }
+        // Where the main window is from here: the content is laid out in
+        // its frame, and AppKit may have kept this window elsewhere (below
+        // the menu bar, over a full screen parent).
+        let main = (shell.as_ref()).and_then(|shell| shell.read(cx).browse_overlay_main_bounds());
+        let shift = main.map(|main| main.origin - window.bounds().origin);
         let drawn = shell.and_then(|shell| {
             shell.update(cx, |shell, cx| shell.browse_overlay_content(window, cx))
+        });
+        let drawn = drawn.map(|drawn| match (main, shift) {
+            (Some(main), Some(shift)) if shift != gpui::Point::default() => div()
+                .absolute()
+                .left(shift.x)
+                .top(shift.y)
+                .w(main.size.width)
+                .h(main.size.height)
+                .child(drawn)
+                .into_any_element(),
+            _ => drawn,
         });
         let weak = self.shell.clone();
         div()
@@ -78,6 +94,11 @@ pub(super) struct BrowseOverlay {
 }
 
 impl Shell {
+    /// The main window's frame when the child window opened.
+    fn browse_overlay_main_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.browse_overlay.as_ref().map(|open| open.bounds)
+    }
+
     /// Browser mode's overlays draw in the child window (not in tests).
     fn browse_overlay_available(&self) -> bool {
         !cfg!(test) && cfg!(target_os = "macos") && self.browser_mode()
@@ -87,7 +108,10 @@ impl Shell {
     /// it is drawn in the child window, not in the main one.
     pub(super) fn browse_overlay_wanted(&self) -> bool {
         self.browse_overlay_available()
-            && (self.menu.is_some() || self.command_bar.is_some() || self.browse_page_popover)
+            && (self.menu.is_some()
+                || self.command_bar.is_some()
+                || self.browse_page_popover
+                || self.browse_user_form_open())
     }
 
     /// The pages whose popovers the child window draws.
@@ -150,6 +174,7 @@ impl Shell {
             self.close_menu(cx);
             self.command_bar = None;
             self.close_browse_page_popovers(cx);
+            self.drop_browse_user_form(cx);
         }
         let wanted = self.browse_overlay_wanted();
         match (
@@ -177,6 +202,7 @@ impl Shell {
                     .command_bar
                     .as_ref()
                     .map(|bar| bar.input.read(cx).focus_handle(cx)))
+                .or_else(|| shell.browse_user_form_focus(cx))
                 .or_else(|| {
                     shell
                         .menu
@@ -239,6 +265,18 @@ impl Shell {
         }
     }
 
+    /// Gives `focus` the child window's keyboard when it is open, as what
+    /// opened in it while it was (a menu's pick) wants.
+    pub(super) fn focus_in_browse_overlay(&self, focus: FocusHandle, cx: &mut Context<Self>) {
+        let Some(open) = &self.browse_overlay else {
+            return;
+        };
+        let handle: AnyWindowHandle = open.handle.into();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| window.focus(&focus, cx));
+        });
+    }
+
     /// Runs `f` with the main window, as an action picked in the child
     /// window must: focus and pages live there.
     pub(super) fn in_main_window(
@@ -261,7 +299,7 @@ impl Shell {
     /// press, the pages' popovers, the Command Bar, and the open menu.
     pub(super) fn browse_overlay_content(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.browse_overlay_wanted() {
@@ -291,6 +329,7 @@ impl Shell {
                 .child(veil)
                 .children(popovers)
                 .children(self.browse_command_bar_layer(cx))
+                .children(self.browse_user_form_layer(window, cx))
                 .children(self.menu_layer(cx))
                 .into_any_element(),
         )
@@ -300,6 +339,7 @@ impl Shell {
     fn close_browse_overlay_content(&mut self, cx: &mut Context<Self>) {
         self.close_browse_page_popovers(cx);
         self.close_menu(cx);
+        self.drop_browse_user_form(cx);
         if self.command_bar.take().is_some() {
             self.invalidate_chrome(cx);
             cx.notify();
@@ -322,6 +362,17 @@ pub(super) fn native_window(window: &Window) -> Option<usize> {
     (!ns_window.is_null()).then_some(ns_window as usize)
 }
 
+/// GPUI's content view of `window`.
+#[cfg(target_os = "macos")]
+fn native_view(window: &Window) -> Option<*mut objc2::runtime::AnyObject> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    Some(handle.ns_view.as_ptr().cast())
+}
+
 #[cfg(not(target_os = "macos"))]
 pub(super) fn native_window(_: &Window) -> Option<usize> {
     None
@@ -335,6 +386,9 @@ pub(super) fn attach_child(parent: usize, child: &Window) {
         msg_send,
         runtime::{AnyObject, Bool},
     };
+    let Some(view) = native_view(child) else {
+        return;
+    };
     let Some(child) = native_window(child) else {
         return;
     };
@@ -347,6 +401,17 @@ pub(super) fn attach_child(parent: usize, child: &Window) {
         let _: () = msg_send![child, setMovableByWindowBackground: Bool::NO];
         // NSWindowAbove
         let _: () = msg_send![parent, addChildWindow: child, ordered: 1isize];
+        // Exactly over the parent. AppKit keeps a titled window below the
+        // menu bar, which a full screen parent covers: the child's menus and
+        // forms, placed in the parent's coordinates, then drew a menu bar's
+        // height too low. A borderless window goes where it is put.
+        let _: () = msg_send![child, setStyleMask: 0usize];
+        let frame: objc2_foundation::NSRect = msg_send![parent, frame];
+        let _: () = msg_send![child, setFrame: frame, display: Bool::YES];
+        // A new style mask takes the keyboard away: the child wants it back,
+        // for its menu's rows and its form's fields.
+        let _: () = msg_send![child, makeKeyAndOrderFront: std::ptr::null::<AnyObject>()];
+        let _: Bool = msg_send![child, makeFirstResponder: view];
     }
 }
 

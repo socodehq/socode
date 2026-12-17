@@ -426,8 +426,14 @@ impl Shell {
             .map(|(page, _)| page.read(cx).url.clone())
             .or_else(|| (self.workspace.browser_panes.get(&pane)).map(|state| state.url.clone()))
             .unwrap_or_default();
-        // The model's new tab takes the Little window's pane: its page lives on.
-        let tab = (self.workspace.browse.model).new_tab(url, crate::modes::now());
+        // The model's new tab takes the Little window's pane: its page lives
+        // on, in the default profile it browsed with, so with the default
+        // profile's user (who comes on screen).
+        let browse = &mut self.workspace.browse;
+        let user = browse.default_user();
+        let tab = crate::modes::in_user(&mut browse.model, user, |model| {
+            model.new_tab(url, crate::modes::now())
+        });
         self.workspace.browse.panes.insert(tab.get(), pane);
         self.browse_reconcile(cx);
         self.browse_select(pane, window, cx);

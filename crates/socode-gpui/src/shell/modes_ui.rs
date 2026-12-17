@@ -10,6 +10,8 @@ use crate::modes::{AppMode, presence};
 use crate::modes::{BrowseSection, PinnedRow};
 use gpui::{AnimationExt, Hsla, ScrollWheelEvent, img, linear_color_stop, linear_gradient};
 
+/// What the sidebar's address field reads while no page is open.
+const BROWSE_ADDRESS_PLACEHOLDER: &str = "Search or enter address";
 /// The mode bar's height, its inset and its buttons' height.
 const BAR_HEIGHT: f32 = 26.;
 const BAR_INSET: f32 = 2.;
@@ -228,11 +230,11 @@ impl Shell {
         let position = self.mode_position();
         let browser = self.browser_presence();
         let light = crate::theme::is_light();
-        let tint = self.workspace.browse.tint.highlight(light);
-        let pill_fill = match tint {
+        let pill_of = |tint: crate::modes::BrowseTint| match tint.highlight(light) {
             Some(tint) => mix(content(0.08), tint, browser),
             None => content(0.08),
         };
+        let pill_fill = pill_of(self.workspace.browse.active_tint());
         let count = shown.len().max(1) as f32;
         // The rail's row inset: 6 left, 8 right, the border and the bar's own.
         let rail = if self.workspace.classic_layout {
@@ -288,6 +290,11 @@ impl Shell {
                     d.min_w_0()
                         .overflow_hidden()
                         .child(div().min_w_0().truncate().child(mode.label()))
+                })
+                // The New Browser User form, from the mode's menu, opens
+                // over the button (shell/browse_users.rs).
+                .when(mode == AppMode::Browser, |d| {
+                    d.child(self.browse_live.user_anchor.probe())
                 })
                 // A pinned plugin mode whose plugin is missing: greyed.
                 .when(crate::plugin_views::surfaces::unavailable(mode), |d| {
@@ -414,25 +421,27 @@ impl Shell {
         .size_full()
     }
 
-    /// The rail's body for each mode in view: one at rest, two sliding
-    /// side by side while it moves between them.
+    /// The rail's body for each mode in view: one at rest, two sliding side
+    /// by side while it moves between them.
     pub(super) fn mode_slider(
         &mut self,
         width: f32,
-        mut body: impl FnMut(&mut Self, AppMode, &mut Context<Self>) -> AnyElement,
+        mut body: impl FnMut(&mut Self, crate::modes::Stop, &mut Context<Self>) -> AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let position = self.mode_position();
-        let shown = self.workspace.mode_bar.shown.clone();
+        let stops = self.mode_stops();
         let mut panels = Vec::new();
-        for (ix, mode) in shown.into_iter().enumerate() {
+        for (ix, stop) in stops.iter().enumerate() {
             let offset = (ix as f32 - position) * width;
             if offset.abs() >= width - 0.5 {
                 continue;
             }
-            let content = body(self, mode, cx);
+            let content = body(self, stop, cx);
+            let id = format!("rail-mode-{}", stop.mode.id());
             panels.push(
                 div()
+                    .id(SharedString::from(id))
                     .absolute()
                     .top_0()
                     .bottom_0()
@@ -503,9 +512,12 @@ impl Shell {
             .size_full()
             .flex()
             .flex_col()
+            .relative()
             .pl(px(6.))
             .pr(px(6.))
             .pt(px(4.))
+            // A pull down from the list's top: the tabs slide down.
+            .children(self.browse_user_pull_slide(false))
             .child(self.browse_address_field(cx))
             .child(self.browse_favorites(favorites, cx))
             .child(
@@ -515,6 +527,7 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.browse_live.tabs_scroll)
                     .pb_2()
                     .flex()
                     .flex_col()
@@ -544,6 +557,12 @@ impl Shell {
                     ),
             )
             .children(self.browse_media_card(cx))
+            // Who browses here, at the foot as Arc's profile and Spaces
+            // are, over the mode bar (shell/browse_users.rs).
+            .children(self.browse_user_card(cx))
+            // Pulled far enough: the users' panel over the sidebar.
+            .children(self.browse_user_picker(false))
+            .child(self.browse_user_pull_catcher(cx))
             .into_any_element()
     }
 
@@ -566,8 +585,10 @@ impl Shell {
         }
     }
 
-    /// The address field: the page on screen's site, which a click (or ⌘L)
-    /// edits in the page's own field; a new tab's when nothing is open.
+    /// The address field, which reads as a search box (a glass, and
+    /// [`BROWSE_ADDRESS_PLACEHOLDER`] when no page is open): the page on
+    /// screen's site, which a click (or ⌘L) edits in the Command Bar; a
+    /// new tab's when nothing is open.
     fn browse_address_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.workspace.browse.active;
         let url = (active)
@@ -613,7 +634,7 @@ impl Shell {
             .aria_label(if has_url {
                 SharedString::from(format!("Address: {host}"))
             } else {
-                "Search or enter address".into()
+                BROWSE_ADDRESS_PLACEHOLDER.into()
             })
             .group("browse-address")
             .relative()
@@ -628,8 +649,20 @@ impl Shell {
             .hover(|s| s.bg(if light { white(0.7) } else { white(0.1) }))
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(7.))
             .text_size(px(13.))
+            // A search box: the glass leads, brighter under the pointer.
+            .child(
+                div()
+                    .id("browse-address-search-icon")
+                    .debug_selector(|| "browse-address-search-icon".into())
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .text_color(content(if has_url { 0.32 } else { 0.45 }))
+                    .group_hover("browse-address", |s| s.text_color(content(0.7)))
+                    .child(icon("search", 13.)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -639,7 +672,7 @@ impl Shell {
                     .child(if has_url {
                         SharedString::from(host)
                     } else {
-                        "Search or enter address".into()
+                        BROWSE_ADDRESS_PLACEHOLDER.into()
                     }),
             )
             // Where the Site Control Center opens before its button is drawn.
@@ -828,7 +861,11 @@ impl Shell {
                             .rounded(px(FAVORITE_RADIUS))
                             .border_1()
                             .border_color(if selected {
-                                mix(content(0.1), self.workspace.browse.tint.swatch(), 0.5)
+                                mix(
+                                    content(0.1),
+                                    self.workspace.browse.active_tint().swatch(),
+                                    0.5,
+                                )
                             } else {
                                 content(0.05)
                             })
@@ -1142,7 +1179,7 @@ impl Shell {
         let light = crate::theme::is_light();
         self.workspace
             .browse
-            .tint
+            .active_tint()
             .highlight(light)
             .map_or(content(0.1), |tint| mix(content(0.1), tint, 0.75))
     }
@@ -1415,6 +1452,12 @@ impl Shell {
             });
         }
         let live = &mut self.browse_live;
+        // Another user came on screen: its rows are not new either.
+        let user = self.workspace.browse.active_user();
+        if live.rows_user != Some(user) {
+            live.rows_user = Some(user);
+            live.rows_seen.clear();
+        }
         let at = std::time::Instant::now();
         live.fresh_rows
             .retain(|_, since| since.elapsed() < ROW_IN * 2);
@@ -1708,7 +1751,8 @@ impl Shell {
                 .text_color(content(0.4))
                 .into_any_element();
         }
-        if let Some(image) = (tab.favicon.as_deref()).and_then(|url| crate::favicons::icon(url, cx))
+        if let Some(image) =
+            (tab.favicon.as_deref()).and_then(|url| crate::favicons::icon(url, side, cx))
         {
             return img(image)
                 .size(px(side))
@@ -1723,15 +1767,16 @@ impl Shell {
             .find(|c| c.is_alphanumeric())
             .map(|c| c.to_uppercase().to_string())
             .unwrap_or_else(|| "·".into());
+        // The letter's line is the tile: the sidebar's taller line put it
+        // low in it.
         div()
             .flex_shrink_0()
             .size(px(side))
             .rounded(px(side * 0.28))
             .bg(monogram_color(&host))
-            .flex()
-            .items_center()
-            .justify_center()
             .text_size(px(side * 0.6))
+            .line_height(px(side))
+            .text_center()
             .font_weight(FontWeight::BOLD)
             .text_color(gpui::white())
             .opacity(if tab.loading { 0.6 } else { dim })
@@ -1821,14 +1866,19 @@ impl Shell {
             .debug_selector(|| "browse-sidebar".into())
             .role(Role::Navigation)
             .aria_label("Browser tabs")
+            .relative()
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.browse_live.tabs_scroll)
             .flex()
             .flex_col()
             .items_center()
             .gap(px(2.))
             .py_1()
+            .children(self.browse_user_pull_slide(true))
             .children(items)
+            .children(self.browse_user_picker(true))
+            .child(self.browse_user_pull_catcher(cx))
             .into_any_element()
     }
 
@@ -1845,11 +1895,8 @@ impl Shell {
         if amount <= 0.001 {
             return None;
         }
-        let (top, bottom) = self
-            .workspace
-            .browse
-            .tint
-            .wash(amount, crate::theme::is_light());
+        let tint = self.workspace.browse.active_tint();
+        let (top, bottom) = tint.wash(amount, crate::theme::is_light());
         if top.a <= 0. && bottom.a <= 0. {
             return None;
         }
@@ -1923,7 +1970,7 @@ impl Shell {
         }
         let split = pages.len() > 1;
         let active = self.workspace.browse.active;
-        let ring = self.workspace.browse.tint.swatch();
+        let ring = self.workspace.browse.active_tint().swatch();
         let frames = self.browse_live.pane_frames.clone();
         frames.borrow_mut().clear();
         let card = |id: SharedString, pane: Option<i64>, body: AnyElement| {
@@ -2167,7 +2214,7 @@ impl Shell {
     }
 
     fn browse_empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tint = self.workspace.browse.tint.swatch();
+        let tint = self.workspace.browse.active_tint().swatch();
         div()
             .debug_selector(|| "browse-empty".into())
             .size_full()

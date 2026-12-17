@@ -1,8 +1,9 @@
 //! The Command Bar's rows (docs/native/modes.md §Command Bar): what is typed
 //! becomes, in order, a calculator's answer, the commands it names, the
-//! address or search it means, the open tabs it matches and the history's
-//! pages. The SOCode model resolves addresses and searches
-//! (`socode_browser::omnibox`); the shell runs the row picked.
+//! address it means, the open tabs it matches, the history's pages, then a
+//! search for it and the search engine's completions. The SOCode model
+//! resolves addresses and searches (`socode_browser::omnibox`); the shell
+//! runs the row picked.
 
 use socode_browser::omnibox::{CommandBarSearchPreferences, Resolved, calculator};
 use socode_core::browser::history::Entry;
@@ -74,6 +75,10 @@ pub(crate) enum Command {
     DevMode,
     /// Settings → Browser, at the link routing rules.
     LinkRouting,
+    /// Settings → Browser, at the browser users.
+    BrowserUsers,
+    /// Settings → Browser, at the new browser user's name.
+    NewBrowserUser,
 }
 
 /// The tab on screen, as the commands need to know it.
@@ -172,7 +177,7 @@ impl Command {
         let favorite = tab.is_some_and(|t| t.favorite);
         let muted = tab.is_some_and(|t| t.muted);
         let any = tab.is_some();
-        let list: [(Command, &str, &str, bool); 43] = [
+        let list: [(Command, &str, &str, bool); 45] = [
             (Command::NewTab, "New Tab", "new tab|open tab", true),
             (
                 Command::NewFolder,
@@ -400,6 +405,18 @@ impl Command {
                 "link routing|air traffic control|routing rules|open links in",
                 true,
             ),
+            (
+                Command::BrowserUsers,
+                "Browser Users…",
+                "browser users|users|profiles|browser profiles|manage users",
+                true,
+            ),
+            (
+                Command::NewBrowserUser,
+                "New Browser User…",
+                "new browser user|new user|add user|new profile|add browser user",
+                true,
+            ),
         ];
         (list.into_iter())
             .chain(devtools_commands(any))
@@ -516,8 +533,9 @@ impl<'a> From<&'a str> for Typed<'a> {
 /// screen, in the sidebar's order; `pages` the history's matches, best
 /// first; `remote` the search engine's completions. `address` turns typed
 /// text into an address the app opens, when the model's resolver takes it
-/// for a search (`localhost:3000`). A domain completed inline opens first;
-/// a search for what was typed follows it, as SOCode's.
+/// for a search (`localhost:3000`). An address typed (or a domain
+/// completed inline) opens first; the open tabs and the history's pages
+/// that match come before a search for what was typed.
 pub(crate) fn rows<'a>(
     typed: impl Into<Typed<'a>>,
     facts: &Facts,
@@ -533,6 +551,8 @@ pub(crate) fn rows<'a>(
     } = typed.into();
     let query = prefix.unwrap_or(typed).trim().to_lowercase();
     let mut rows = Vec::new();
+    // Searches for what was typed come after the tabs and pages it matches.
+    let mut searches = Vec::new();
     if let Some(answer) = calculator::answer(typed) {
         rows.push(Row::Calculator(answer));
     }
@@ -567,7 +587,7 @@ pub(crate) fn rows<'a>(
                         url: local,
                         search: false,
                     }),
-                    None => rows.push(Row::Open {
+                    None => searches.push(Row::Open {
                         label: format!("{} — Search with {}", words, search.default_name()),
                         url,
                         search: true,
@@ -578,14 +598,15 @@ pub(crate) fn rows<'a>(
         }
         if let Some(prefix) = prefix.filter(|p| !p.trim().is_empty()) {
             let url = search.search(prefix.trim()).url().to_string();
-            rows.push(Row::Open {
+            searches.push(Row::Open {
                 label: format!("{} — Search with {}", prefix.trim(), search.default_name()),
                 url,
                 search: true,
             });
         }
     }
-    // Open tabs: the latest shown with nothing typed, else those matching.
+    // Open tabs: the latest shown with nothing typed, else those matching
+    // ("Switch to Tab"), then the history's pages, then the searches.
     if query.is_empty() {
         tabs.sort_by_key(|tab| std::cmp::Reverse(tab.last_active));
         rows.extend(tabs.into_iter().take(MAX_RECENT_TABS).map(Row::Tab));
@@ -608,9 +629,8 @@ pub(crate) fn rows<'a>(
                     title: page.title,
                 }),
         );
-    }
-    // The search engine's completions last, as SOCode's.
-    if !query.is_empty() {
+        rows.extend(searches);
+        // The search engine's completions last, as SOCode's.
         rows.extend(remote.iter().map(|query| Row::Remote {
             url: search.search(query).url().to_string(),
             query: query.clone(),
@@ -716,6 +736,30 @@ mod tests {
     }
 
     #[test]
+    fn browser_users_open_from_the_command_bar() {
+        let first = |typed: &str| {
+            rows(
+                typed,
+                &Facts::default(),
+                vec![],
+                vec![],
+                &[],
+                &CommandBarSearchPreferences::default(),
+                |_| None,
+            )
+            .into_iter()
+            .find_map(|row| match row {
+                Row::Command { command, .. } => Some(command),
+                _ => None,
+            })
+        };
+        assert_eq!(first("new browser user"), Some(Command::NewBrowserUser));
+        assert_eq!(first("add user"), Some(Command::NewBrowserUser));
+        assert_eq!(first("browser users"), Some(Command::BrowserUsers));
+        assert_eq!(first("profiles"), Some(Command::BrowserUsers));
+    }
+
+    #[test]
     fn exact_command_names_win_over_prefixes() {
         assert_eq!(
             command_match_score("pin tab", "pin tab|move to pinned"),
@@ -727,7 +771,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_text_lists_commands_then_the_search_then_tabs_and_pages() {
+    fn typed_text_lists_commands_then_tabs_then_pages_then_the_search() {
         let search = CommandBarSearchPreferences::default();
         let tabs = vec![
             tab(-1, "Pinball news", "https://pin.test/", 1),
@@ -757,7 +801,9 @@ mod tests {
         let page = rows
             .iter()
             .position(|r| matches!(r, Row::Page { url, .. } if url.contains("pinterest")));
-        assert!(open < tab && tab < page, "{rows:?}");
+        assert!(tab < page && page < open, "{rows:?}");
+        // Switching to the open tab is what Enter does.
+        assert!(matches!(&rows[1], Row::Tab(t) if t.pane == -1), "{rows:?}");
         // An open page is not offered again from the history.
         assert_eq!(
             rows.iter()
@@ -765,6 +811,48 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn an_address_comes_first_and_a_search_after_the_tabs_and_pages() {
+        let search = CommandBarSearchPreferences::default();
+        let tabs = vec![tab(-1, "Gmail", "https://mail.google.com/", 1)];
+        let pages = vec![entry("https://mail.example.com/", "Mail")];
+        let remote = vec!["mail merge".to_string()];
+        let kinds = |rows: &[Row]| -> Vec<&'static str> {
+            rows.iter()
+                .map(|row| match row {
+                    Row::Open { search: false, .. } => "address",
+                    Row::Open { search: true, .. } => "search",
+                    Row::Tab(_) => "tab",
+                    Row::Page { .. } => "page",
+                    Row::Remote { .. } => "remote",
+                    Row::Command { .. } => "command",
+                    Row::Calculator(_) => "sum",
+                })
+                .collect()
+        };
+        let words = rows(
+            "mail",
+            &Facts::default(),
+            tabs.clone(),
+            pages.clone(),
+            &remote,
+            &search,
+            |_| None,
+        );
+        assert_eq!(kinds(&words), ["tab", "page", "search", "remote"]);
+        // An address typed is what Enter opens, before what it matches.
+        let address = rows(
+            "mail.google.com",
+            &Facts::default(),
+            tabs,
+            pages,
+            &[],
+            &search,
+            |_| None,
+        );
+        assert_eq!(kinds(&address), ["address", "tab"]);
     }
 
     #[test]

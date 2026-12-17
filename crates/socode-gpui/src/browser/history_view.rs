@@ -2,7 +2,9 @@
 //! the toolbar's clock or the command palette. It lists this project's
 //! visits by default and every project's with the switch, searchable, and
 //! deletes one visit, the last hour, today or everything (of the shown
-//! scope). Picking a row opens it in the focused page, or a new one.
+//! scope). In Browser mode it is the browser user on screen's: only its
+//! profile's store, its own tabs' visits first. Picking a row opens it in
+//! the focused page, or a new one.
 
 use crate::{
     everywhere::{hint, keycap},
@@ -37,6 +39,9 @@ pub(crate) struct HistoryView {
     /// The project in front (its key) and its name; `None` when there is
     /// none, which shows every project.
     project: Option<(String, String)>,
+    /// The one store (a browser user's profile) listed and deleted from;
+    /// `None` is every store.
+    store: Option<String>,
     all: bool,
     rows: Vec<Visit>,
     active: Option<usize>,
@@ -96,14 +101,31 @@ fn today_start(now: i64) -> i64 {
 impl HistoryView {
     /// `project` is the key of the project in front, if any.
     pub(crate) fn new(project: Option<String>, cx: &mut Context<Self>) -> Self {
+        let project = project.map(|key| {
+            let name = project_name(&key);
+            (key, name)
+        });
+        Self::scoped(project, None, cx)
+    }
+
+    /// A browser user's history: its profile's `store` only, its own tabs'
+    /// visits (shown as `user`) in front.
+    pub(crate) fn for_user(store: String, user: String, cx: &mut Context<Self>) -> Self {
+        let project = Some((super::history::browse_project(), user));
+        Self::scoped(project, Some(store), cx)
+    }
+
+    fn scoped(
+        project: Option<(String, String)>,
+        store: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| Input::command_field("Search History", "Search history…", cx));
         let changed = cx.subscribe(&search, |this, _, _: &input::Changed, cx| this.refresh(cx));
         let mut this = Self {
             search,
-            project: project.map(|key| {
-                let name = project_name(&key);
-                (key, name)
-            }),
+            project,
+            store,
             all: false,
             rows: Vec::new(),
             active: None,
@@ -132,7 +154,11 @@ impl HistoryView {
             limit: LIMIT,
         };
         let stores = super::history::stores(cx);
-        self.rows = stores.borrow_mut().visits(&query, super::history::now_ms());
+        self.rows = (stores.borrow_mut()).visits_in(
+            self.store.as_deref(),
+            &query,
+            super::history::now_ms(),
+        );
         if self.active.is_some_and(|a| a >= self.rows.len()) {
             self.active = self.rows.len().checked_sub(1);
         }
@@ -186,9 +212,13 @@ impl HistoryView {
         let now = super::history::now_ms();
         let scope = self.scope().map(str::to_owned);
         let stores = super::history::stores(cx);
-        let deleted = stores
-            .borrow_mut()
-            .delete_range(scope.as_deref(), from, i64::MAX, now);
+        let deleted = stores.borrow_mut().delete_range_in(
+            self.store.as_deref(),
+            scope.as_deref(),
+            from,
+            i64::MAX,
+            now,
+        );
         if let Err(error) = deleted {
             log::warn!("browser history: {error}");
         }
@@ -205,9 +235,11 @@ impl HistoryView {
         self.confirm_clear = false;
         let scope = self.scope().map(str::to_owned);
         let stores = super::history::stores(cx);
-        let cleared = stores
-            .borrow_mut()
-            .clear(scope.as_deref(), super::history::now_ms());
+        let cleared = stores.borrow_mut().clear_in(
+            self.store.as_deref(),
+            scope.as_deref(),
+            super::history::now_ms(),
+        );
         if let Err(error) = cleared {
             log::warn!("browser history: {error}");
         }
@@ -574,6 +606,42 @@ mod tests {
         let start = today_start(now);
         assert_eq!(now - start, 15 * HOUR);
         assert_eq!(project_name("/Users/me/Dev/app/"), "app");
+    }
+
+    #[gpui::test]
+    fn a_browser_users_window_lists_its_own_store_only(cx: &mut gpui::TestAppContext) {
+        let now = super::super::history::now_ms();
+        let browse = super::super::history::browse_project();
+        cx.update(|cx| {
+            let stores = super::super::history::stores(cx);
+            let mut stores = stores.borrow_mut();
+            for (store, project, url) in [
+                ("default", browse.as_str(), "https://home.test/"),
+                ("default", "/p", "https://dev.test/"),
+                ("user-profile-2", browse.as_str(), "https://work.test/"),
+            ] {
+                (stores.store(store, now).unwrap())
+                    .record(project, url, "", Transition::Link, now)
+                    .unwrap();
+            }
+        });
+        let work = cx.new(|cx| HistoryView::for_user("user-profile-2".into(), "Work".into(), cx));
+        work.update(cx, |view, cx| {
+            assert_eq!(view.urls(), ["https://work.test/"]);
+            view.set_all(true, cx);
+            assert_eq!(view.urls(), ["https://work.test/"]);
+            // Clearing it leaves the other users' history.
+            view.clear(cx);
+            view.clear(cx);
+            assert!(view.urls().is_empty());
+        });
+        let home = cx.new(|cx| HistoryView::for_user("default".into(), "Me".into(), cx));
+        home.update(cx, |view, cx| {
+            assert_eq!(view.urls(), ["https://home.test/"]);
+            // The first user's profile is the projects' pages' too.
+            view.set_all(true, cx);
+            assert_eq!(view.urls().len(), 2);
+        });
     }
 
     #[gpui::test]

@@ -27,15 +27,46 @@ it and nothing adds it on its own.
 | Click a mode button | Switch to it |
 | ⌃1 – ⌃4 | The bar's mode at that place |
 | Two-finger swipe over the rail | Next or previous mode, following the fingers |
+| Pull Browser mode's tabs down from the top | Pick a browser user |
+| ⌃⌥→ / ⌃⌥← (Browser mode) | Next / previous browser user, wrapping |
 
 The swipe works like Arc's spaces: the rail's body slides with the fingers,
 the mode bar's pill glides along, and the Browser colour fades in as far as
-the rail has moved. On lift the rail settles on the nearest mode, or the next
+the rail has moved. On lift the rail settles on the nearest stop, or the next
 one when the swipe was a quick flick (`modes::Swipe::settle`). The first few
 points of travel decide the axis: a vertical swipe still scrolls the lists
 under it. Only trackpads (precise deltas) swipe; momentum after the lift and
 mouse wheels never switch. The capture-phase listener is
 `Shell::mode_swipe_catcher`.
+
+**Browser users** (docs/native/browser-dev.md) add no stops: Browser is one
+stop, showing the user on screen (`modes::Stops::with_user`), and a swipe, a
+mode button or a ⌃ key keeps that user.
+
+A user is picked by pulling the tabs down (`modes::UserPull`,
+`shell/browse_users.rs`). A two-finger pull down while Browser mode's tab
+list is at its top slides the tabs down with the fingers over "Pull to
+switch user". Past `PULL_OPEN` points a panel fills the sidebar and lists
+the users one under another, each with its colour, name and email, the one
+on screen checked. Pulling on steps through them every `PULL_STEP` points;
+the picked row grows. A little past the last user comes **New User…**.
+Lifting switches to the picked user (`Shell::browse_switch_user`) or opens
+the New User form; a short pull, or a lift on the user on screen, only lets
+the tabs slide back. Each step is a haptic click on the trackpad
+(`NSHapticFeedbackManager`), and reaching New User a stronger one of three
+clicks. Only trackpads pull; the capture-phase listener is
+`Shell::browse_user_pull_catcher`, which runs before the rail's swipe
+catcher, so a pull never switches modes.
+
+**New Browser User…**, in the pull panel and in Browser's button menu on the
+mode bar, opens a form in the middle of the page on screen: a name, a
+colour, an optional email, Create (`shell/browse_users.rs`; in Browser mode
+it draws in the child window, §Overlays, so the page's centre is turned into
+the child window's points by the interface scale). Create makes the user
+(`Shell::browse_add_user`) and switches to it, on one tab, selected: with
+an email, its mail's sign-in with the address filled in
+(`Shell::browse_open_sign_in`, `modes::sign_in_url`); without, a new tab,
+the one ⌘T opens (`Shell::browse_open_user_tab`).
 
 Settings cover every mode. Picking a mode closes them.
 
@@ -49,8 +80,10 @@ ilo's Arc parity checklist), and the page sits on an inset card:
   While they are there the page's own toolbar leaves them out
   (`BrowserPage::nav_in_sidebar`); in a Dev pane or beside the narrow rail
   the toolbar has them.
-- **Address field**: the page's site, without `www.`. A click (or ⌘L) opens
-  the Command Bar on it; Copy URL shows under the pointer.
+- **Address field**: a search box at the top of the sidebar: a magnifying
+  glass (brighter under the pointer), then the page's site without `www.`,
+  or "Search or enter address" while no page is open. A click (or ⌘L)
+  opens the Command Bar on it; Copy URL shows under the pointer.
 - **Favourites**: icon tiles, at most 12, four to a row at most and spread
   evenly (5 as 3 + 2, 7 as 4 + 3). A double click goes back to the
   favourite's address. With none, a tab dragged under the address field
@@ -92,13 +125,18 @@ page's address chosen (`shell/command_bar.rs`). The address is typed there:
 in Browser mode the page's toolbar has no address field, only the site's
 button, the password key and its tools.
 
-It lists, as SOCode's (`browse_command::rows`): a sum's answer (Enter copies
+It lists (`browse_command::rows`): a sum's answer (Enter copies
 it), the commands the words name (best five: Pin Tab, Clear Today, Undo,
-Find in Page, Send to Chat, Switch to Dev Mode, …), the address typed or a
-search with the profile's engine (a local address such as `localhost:5173`
-is never searched), the open tabs that match (the user's and the
-projects'), and the history's pages not open already. With nothing typed it
-lists the tabs shown last. ↑/↓ choose (a row's address stands in the
+Find in Page, Send to Chat, Switch to Dev Mode, …), the address typed (a
+local address such as `localhost:5173` is never searched), the open tabs
+that match (**Switch to Tab**: the browser user on screen's, then the
+projects' pages; another user's tabs never show), the history's pages not
+open already, then a search with the profile's engine and the engine's
+completions. With nothing typed it lists the tabs shown last. The history
+is the user on screen's alone: its profile's store
+(`Stores::suggest_in`, `browser::history::user_store`), its own tabs'
+pages first, then (for the first user, whose profile the projects' pages
+share) the projects'. ↑/↓ choose (a row's address stands in the
 field), Enter runs, Esc or a click outside closes. Opened for a new tab, an
 empty Enter opens a blank tab, whose page lists the project's dev servers.
 In Browser mode it draws in the overlay window, over the live page
@@ -107,7 +145,8 @@ In Browser mode it draws in the overlay window, over the live page
 - **Inline completion**: a popular domain completes what is typed at the
   end, the rest chosen (`socode_browser::omnibox::top_domain`: "git" →
   github.com): the next key replaces it, → keeps it, ⌫ takes it off. The
-  domain's row comes first, then a search for what was typed.
+  domain's row comes first; a search for what was typed follows the tabs
+  and pages.
 - **The search engine's suggestions**, as SOCode's: a moment (180 ms) after
   the last key, what was typed goes to the engine's suggestion address
   (`SearchEngine::suggest_url`; Google, Bing, DuckDuckGo) on a fresh
@@ -334,13 +373,16 @@ makes a rule. The Command Bar's **Link Routing…** opens the page.
 ### The model and the archive
 
 The sidebar's tabs live in the SOCode browser model (`crates/socode-browser`):
-`BrowseState::model`, with one Space.
-Each model tab shows in a browser pane (`BrowseState::panes`);
+`BrowseState::model`, with a Space per browser user (docs/native/browser-dev.md;
+an older save has one Space, the first user). The sidebar shows the Space on
+screen (`BrowseState::active_user`).
+Each model tab, of every user, shows in a browser pane (`BrowseState::panes`);
 `Shell::browse_reconcile` makes panes for tabs that came and closes those of
-tabs that went, after every change to the model.
+tabs that went, after every change to the model, so switching users closes
+and reloads nothing.
 
 - **⌘W** on a Today tab, **Clear** and **Close Tabs Below** send tabs to the
-  archive; **⇧⌘T** brings back the last one archived.
+  archive; **⇧⌘T** brings back the last one the user on screen archived.
 - Today tabs unseen for 12 hours go to the archive on their own; the page on
   screen and pages playing sound stay.
 - **⌘Z / ⇧⌘Z** (outside the page, whose own editing keys win) undo and redo
@@ -406,6 +448,7 @@ working agent is always in view.
 | ⌘[ / ⌘] | Page back / forward |
 | ⌘L | Command Bar on the page's address |
 | ⌘D | Add to / remove from favourites |
+| ⌃⌥→ / ⌃⌥← | Next / previous browser user, wrapping |
 | ⌘N | A new chat (switches to Dev) |
 | Esc | Never stops an agent from Browser mode |
 
@@ -471,12 +514,147 @@ browser's extensions, sound and mute, memory saver, passwords, permissions
 and downloads work for them unchanged. They belong to no session (owner 0)
 and sit in no tab of the workspace: `workspace.browse.tabs` lists them, which
 keeps `Workspace::prune_browser_panes` and the restore from dropping them.
-They browse with the shared default profile, keep their own history
+The first browser user's browse with the shared default profile, every
+other user's with a profile of its own (`Browser/Profiles/user-profile-<n>`,
+`BrowseState::pane_profile`), which also keys their history, passwords,
+site permissions and extension data. They keep their own history
 (`monocode://browse`), and agents' browser tools do not see them.
 
-Tab icons are fetched once per run by the address Chromium reports
-(`socode_core::browser::favicon`, `favicons.rs`) and saved with the pane;
-a monogram in the site's colour stands in until one arrives.
+Each user's history is its own. ⌘Y in Browser mode lists the user on
+screen's (`HistoryView::for_user`: its profile's store only, its own tabs'
+visits under its name and, with **All projects**, everything else that
+profile visited); with a project's page on screen it lists that project's,
+as in Dev mode. A user's page's own suggestions and new tab page read only
+its user's store too (`PageHistory::read_store`); a project's page reads
+every store, as it always has.
+
+Tab icons go by the first address Chromium reports, which is saved with
+the pane (`socode_core::browser::favicon`, `favicons.rs`). Every address
+the page names and the site's `/apple-touch-icon.png` are candidates: those
+whose names say 32 pixels or more first, then SVGs, then the rest; the
+first at least 32 pixels wide wins, else the biggest. Each is fetched once
+per run without cookies (no third-party icon service), an ICO gives its
+biggest frame, and the icon is drawn off the main thread at exactly twice
+the points it is shown at (Lanczos3 down, a whole factor up pixel for
+pixel, SVGs rendered at that size). A monogram in the site's colour stands
+in until one arrives.
+
+### Browser users
+
+Settings → Browser → **Users** (`settings/pages/browser_users.rs`) lists the
+browser users (docs/native/browser-dev.md) in their order. Each row edits
+the name and, under it, the email in place (Enter or the check saves
+either; an emptied email is forgotten), picks the colour among
+Browser mode's tints, moves the user up or down, **Show**s it (Settings
+closes and Browser mode comes on screen with that user) and removes it.
+The first user (the default profile's, which project pages share) and the
+last one cannot be removed; removing asks first, saying that the user's
+sign-ins, passwords, history and extension data are deleted from the Mac
+(at the next start). The last row adds a user with a name, a colour (the
+first one no user has, unless chosen) and, if typed, an email; Settings
+does not open its sign-in.
+
+**The user card** sits at the foot of Browser mode's sidebar, under the
+media card and over the mode bar, as Arc keeps its profile and
+Spaces at the foot (`Shell::browse_user_card`, `shell/browse_users.rs`):
+the user's initial on its colour, its name and its email, or a muted "Add
+email". Each user's sidebar has its own, so the card slides with the rail
+between users. A click opens a menu over it (in the child window,
+§Overlays): the users, the one on screen checked (picking one shows it) ·
+**Sign in to Gmail** / **Outlook** (the user's mail sign-in with the
+address filled in, when it has an email) · **Add Email…** / **Edit
+Email…** · **Passwords…** (Settings → Browser → Saved passwords, showing
+that user's logins) · **New Browser User…** · **Manage Users…** (this
+group). The
+email and the new user open the rail's form over the card; the email form
+has the address alone, and Save with it empty forgets it.
+
+Settings only asks: it emits `SettingsEvent::BrowserUser` naming the user by
+its profile, and `Shell::run_browser_user_action` (`shell/settings.rs`)
+makes the change through the `browse_*_user` wrappers and hands the users
+back in `SettingsContext::browser_users`. The Command Bar's **Browser
+Users…** opens the group, and **New Browser User…** its last row with the
+name field focused.
+
+**Import from another browser** goes into a browser user's profile, the
+user on screen unless another is chosen in **Import into**: its cookies into
+the user's Chromium profile and its passwords into that profile's vault
+(`modes::user_engine_profile`; the first user's are the default ones). With
+one user the choice is the shared profile or the project's own, as before.
+
+**Saved passwords** (`settings/pages/passwords.rs`) lists the logins of
+every vault (`Browser Passwords/<store>.db`: `default.db` for the first
+user, `user-profile-<n>.db` for the others, a project's own profile's
+under its profile id). While logins of more than one profile can show,
+each names its profile beside the site: a browser user's dot and name, a
+project's name with "(project)", "Removed user" for a user's vault left
+behind, "Plugin pages", or the store name. With two users or more a
+select over the list shows **All users**, one user's logins or **Other
+profiles** (vaults no user has); it filters the "Never saved" sites too.
+**Add Password…** opens a form at the top of the list: the site (`https`
+when no scheme is typed; it must give an http(s) origin), the user name,
+the password (hidden, the eye shows it) and, with two users or more, the
+user it is saved for (the user the list shows, else the user on screen).
+Enter in any field saves it with `Vault::save`, as a saved sign-in is
+saved (unlocking the vaults first when they are locked); a site and user
+name saved already is refused, to be edited in the list instead. A login's
+edit (after Touch ID) changes its user name and password; Enter saves it.
+Escape closes either form.
+
+#### Signing in as the user
+
+A browser user's email (given in the New Browser User form) reaches that
+user's pages only: the shell sets it on each page
+(`BrowserPage::set_user_email`, from `BrowseState::user_of` and
+`BrowseState::user`) when the page is made and again whenever the users
+change. Project pages, agents' included, get none, and nothing below ever
+sends the address to a site before the user clicks (`browser/sign_in.rs`).
+
+- **Google sites.** For any address but Outlook's: when a page commits on `google.com` (`www.`), Gmail,
+  Drive, Docs, Calendar, Meet, Photos, Keep, Contacts, `youtube.com`
+  (`www.`, `m.`) or YouTube Music over https, and the user's profile has no
+  Google session, a bar over the page (where Save password shows) asks
+  "Sign in to <site> as <email>?". The session is read from the profile's
+  cookies through the page's own CDP session (`Network.getCookies` for
+  `accounts.google.com`, `www.google.com` and `www.youtube.com`): `SID`,
+  `__Secure-1PSID` or `__Secure-3PSID` with a value on `google.com` or
+  `youtube.com` means signed in; a check that fails shows nothing.
+  **Sign in** opens Google's sign-in (`ServiceLogin`) with the address
+  filled in and `continue=` the page (through YouTube's `/signin` on
+  YouTube, which takes the session over there; `modes::google_sign_in_url`).
+  **Not now** keeps the bar away from that site for that user until the app
+  quits. The sign-in pages (`accounts.google.com`, `accounts.youtube.com`)
+  and other Google hosts never show it.
+- **Microsoft sites.** Outlook addresses (`modes::outlook_address`:
+  `outlook.com`, `hotmail.com`, `live.com`, `msn.com`) are Microsoft
+  accounts, offered the same bar on Outlook (`outlook.live.com`,
+  `outlook.office.com`, `outlook.office365.com`), Microsoft's sign-in pages
+  (`login.live.com`, `login.microsoftonline.com`) and the account pages
+  (`account.microsoft.com`), over https. Their session has no simple cookie
+  test, so the committed address decides (`sign_in::microsoft_signed_in`):
+  Outlook's pages are signed in but its front door (`/`, `/owa/`), as a
+  signed-out visit to the mail goes on to a sign-in page; the account
+  pages are signed in but their signed-out landing (`/account`); a sign-in
+  page asks where a sign-in starts (`login.srf`, `oauth20_authorize.srf`,
+  OAuth's `…/authorize`, SAML, WS-Federation) unless its `login_hint` or
+  `username` already is the address; sign-out pages never ask. **Sign
+  in** loads the sign-in page again with `login_hint=` the address, Outlook's
+  mail with the hint (as a new user's sign-in), or, from the account pages,
+  `login.live.com` with the hint. **Not now** works as on Google's.
+- **Other sites' sign-in forms.** When a user name field the password
+  watcher recognises gets the focus on a site with no saved login, the
+  address field shows "Fill as <email>" where "Fill as …" shows for saved
+  logins, but only in a sign-in form (`sign_in::sign_in_form`): the field's
+  form (or, outside any form, the document's formless fields) has a
+  password field, shown or not (a two-step sign-in hides it); the field
+  says `autocomplete="username"`; or its frame is a sign-in page by its
+  address (Google's and Microsoft's sign-in hosts, or a path part with
+  `login`, `signin`, `sign-in`, `sign_in`, `log-in`, `logon` or `auth`
+  but not `author`). A newsletter's email box gets nothing. The watcher
+  reports what decides it with the focus (`formPassword`, `autocomplete`,
+  `url`). A click fills the email into that field only, never a password;
+  saved logins, when the site has any, are offered instead. It shows even
+  with the password manager off.
 
 ### Media and Picture-in-Picture
 
@@ -531,7 +709,9 @@ bar shows it, and otherwise opens the board as a Dev tab
 
 Browser mode washes the sidebar and the frame around its page with a colour,
 as Arc's spaces do: Violet by default, or Blue, Teal, Green, Amber, Rose, or
-Graphite (none), from the Browser button's menu. The page's card stays opaque.
+Graphite (none), from the Browser button's menu. Each browser user has its
+own (`BrowseState::active_tint`; the first user's is the saved `tint`, the
+others' `user_tints`). The page's card stays opaque.
 The wash and the selected tab's fill follow the theme (lighter and weaker in
 light themes). In Dev mode nothing changes.
 
@@ -539,6 +719,8 @@ light themes). In Dev mode nothing changes.
 
 `SOCODE_MODES_DEV=<file>` runs commands a script writes to the file
 (`mode dev|browser`, `tab <url>`, `favorite`, `pin`, `folder <name>`, `name <text>`, `tint <name>`, `hold <pos>`,
-`release`, `compact on|off`, `group <url>`, `shot <png>`) and logs to
+`release`, `compact on|off`, `group <url>`, `users`, `user-add <tint> <name>`,
+`user-switch <i>`, `user-rename <i> <name>`, `user-tint <i> <tint>`,
+`user-move <i> <to>`, `user-remove <i>`, `shot <png>`) and logs to
 `<file>.log`. `shot` draws the window off screen and needs a
 `--features selftest` build; Chromium's pages are not in the picture.

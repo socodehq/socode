@@ -19,7 +19,8 @@ pub(crate) use keymap::apply as apply_keybindings;
 pub(crate) use keymap::{builtin_action, reapply as reapply_keybindings};
 pub(crate) use model::Section;
 pub(crate) use pages::{
-    ACCENTS, ImportStatus, command_shortcut, import_browser_profile, shortcut_label, swatch,
+    ACCENTS, BrowserUserAction, ImportStatus, command_shortcut, import_browser_profile,
+    shortcut_label, swatch,
 };
 pub(crate) use preferences::{
     LegacySidebar, ModelChoice, Preferences, SIDEBAR_APPS, SidebarPlace, UI_SCALE_PERCENTS,
@@ -64,6 +65,10 @@ pub(crate) struct SettingsContext {
     /// The project browses with its own profile, which an import
     /// may go into.
     pub browser_project_isolated: bool,
+    /// Browser mode's users, in their order (Settings → Browser → Users).
+    pub browser_users: Vec<crate::modes::BrowseUser>,
+    /// The index of the browser user on screen.
+    pub browser_active_user: usize,
     pub project_label: String,
     /// Projects the Worktrees, Providers and Inbox pages offer.
     pub projects: Vec<(String, String)>,
@@ -97,6 +102,8 @@ impl PartialEq for SettingsContext {
             && self.cwd == other.cwd
             && self.browser_scope == other.browser_scope
             && self.browser_project_isolated == other.browser_project_isolated
+            && self.browser_users == other.browser_users
+            && self.browser_active_user == other.browser_active_user
             && self.project_label == other.project_label
             && self.projects == other.projects
             && self.sessions == other.sessions
@@ -140,6 +147,8 @@ pub(crate) enum SettingsEvent {
     MonoSidebar(String, bool, bool),
     /// Settings → General's "Set up SOCode…": the onboarding again.
     Onboard,
+    /// Settings → Browser → Users: a change to Browser mode's users.
+    BrowserUser(BrowserUserAction),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -281,6 +290,8 @@ pub(crate) struct SettingsView {
     passwords: pages::PasswordsState,
     /// The link routing rule being made (Settings → Browser).
     link_draft: pages::LinkDraft,
+    /// The browser user being made (Settings → Browser → Users).
+    browser_users: pages::UsersState,
     extensions: pages::ExtensionsState,
     /// The plugin whose removal waits for a second click.
     plugin_confirm_remove: Option<String>,
@@ -442,6 +453,7 @@ impl SettingsView {
             accent_anchor: AnchorSlot::default(),
             passwords: pages::PasswordsState::default(),
             link_draft: pages::LinkDraft::default(),
+            browser_users: pages::UsersState::default(),
             extensions: pages::ExtensionsState::default(),
             plugin_confirm_remove: None,
             browser_endpoint: None,
@@ -538,8 +550,14 @@ impl SettingsView {
                 }));
         }
     }
+    /// What Settings last heard of the workspace.
+    #[cfg(test)]
+    pub(crate) fn context(&self) -> &SettingsContext {
+        &self.ctx
+    }
     pub(crate) fn set_context(&mut self, ctx: SettingsContext, cx: &mut Context<Self>) {
         if self.ctx != ctx {
+            self.follow_browser_users(&ctx, cx);
             self.ctx = ctx;
             cx.notify();
         }
@@ -600,6 +618,10 @@ impl SettingsView {
         }
         if self.management.is_some() {
             self.close_management(window, cx);
+            return true;
+        }
+        if self.dismiss_password_form(cx) {
+            window.focus(&self.focus, cx);
             return true;
         }
         if self.skill_preview.take().is_some() {
