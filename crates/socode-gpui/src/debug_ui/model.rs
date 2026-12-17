@@ -10,7 +10,7 @@ use crate::{
     code_shell::{
         self,
         context::{self, Checkout},
-        dock::{self, DockTabHandle, Run, RunRequest},
+        dock::{self, DockTabHandle, Run, RunEvent, RunRequest},
         rail,
     },
 };
@@ -47,6 +47,9 @@ pub(super) enum Tone {
     Error,
     /// A rule with a word in it, between one run's lines and the next's.
     Divider,
+    /// A rule with where the program stopped, between the output before
+    /// the stop and the output after it.
+    Pause,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,6 +161,8 @@ pub(super) struct Model {
     titled: (String, bool),
     source: SharedString,
     terminal: Option<Entity<Run>>,
+    /// The debuggee's output in its terminal, copied into the console.
+    terminal_output: Option<Subscription>,
     terminal_asked: bool,
     pub(super) tab: Option<DockTabHandle>,
     /// What has the keyboard while the user types in the tab's console.
@@ -213,6 +218,7 @@ impl Model {
             titled: (String::new(), false),
             source: format!("debug-{}", cx.entity_id().as_u64()).into(),
             terminal: None,
+            terminal_output: None,
             terminal_asked: false,
             tab: None,
             console_focus: None,
@@ -548,6 +554,7 @@ impl Model {
         if let Some(session) = self.rail.take() {
             rail::clear_status(session, cx);
         }
+        self.terminal_output = None;
         if let Some(run) = self.terminal.take() {
             run.update(cx, |run, cx| run.stop(cx));
         }
@@ -621,6 +628,7 @@ impl Model {
         self.requested.clear();
         self.requested_scopes.clear();
         self.notice = stop.exception.clone().map(Into::into);
+        self.mark_pause(&stop);
         if let Some(exception) = &stop.exception {
             self.line(Tone::Error, &format!("Paused on {exception}"));
         }
@@ -709,6 +717,17 @@ impl Model {
             let _ = this.update(cx, |this, cx| match started {
                 Ok(run) => {
                     request.started(run.read(cx).pid());
+                    // The program writes to its terminal, not to the adapter
+                    // (`redirectOutput` is off there): its output is copied
+                    // into the console, beside the stack and the variables,
+                    // so reading it needs no other tab. The terminal tab
+                    // stays for typing into the program.
+                    this.terminal_output = Some(cx.subscribe(&run, |this, _, event, cx| {
+                        if let RunEvent::Output(text) = event {
+                            this.print(OutputCategory::Stdout, text);
+                            cx.notify();
+                        }
+                    }));
                     this.terminal = Some(run);
                 }
                 Err(error) => {
@@ -722,6 +741,28 @@ impl Model {
     }
 
     // The console.
+
+    /// Marks where the program stopped, so that what it printed before the
+    /// stop and after it read apart. A stop with nothing in the console
+    /// since the last one moves that marker instead of stacking another.
+    fn mark_pause(&mut self, stop: &Stop) {
+        let file = (stop.path.as_ref())
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned());
+        let place = match (file, stop.line) {
+            (Some(file), Some(line)) => format!("{file}:{line}"),
+            (Some(file), None) => file,
+            (None, _) => "Paused".to_owned(),
+        };
+        if self
+            .console
+            .last()
+            .is_some_and(|line| line.tone == Tone::Pause)
+        {
+            self.console.pop();
+        }
+        self.line(Tone::Pause, &place);
+    }
 
     fn line(&mut self, tone: Tone, text: &str) {
         self.open_line = None;

@@ -15,6 +15,7 @@ mod model;
 pub(crate) mod probe;
 mod sessions;
 mod tab;
+mod toolbar;
 mod values;
 
 #[cfg(test)]
@@ -25,6 +26,7 @@ mod tests;
 pub(crate) fn init(cx: &mut App) {
     breakpoints::init(cx);
     sessions::init(cx);
+    toolbar::init(cx);
     launch::init(cx);
     // After code insight's registration, whose hover this one wraps.
     hover::init(cx);
