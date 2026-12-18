@@ -261,7 +261,9 @@ fn the_bar_steps_through_the_gallery_and_annotate_sends_numbered_notes(cx: &mut 
         })
         .unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    let sent: Rc<RefCell<Vec<(Vec<String>, String, (u32, u32))>>> = Default::default();
+    /// The notes, the file name and the image's size of each annotated image sent.
+    type Sent = (Vec<String>, String, (u32, u32));
+    let sent: Rc<RefCell<Vec<Sent>>> = Default::default();
     let closed = Rc::new(RefCell::new(0));
     let view = window.update(visual, |_, _, cx| cx.entity()).unwrap();
     let _subscriptions = visual.update(|_, cx| {
