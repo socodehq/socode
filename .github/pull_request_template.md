@@ -20,4 +20,3 @@
 - [ ] I formatted only the files I changed (no `cargo fmt --all`)
 - [ ] Everything I added to the repository is in English
 - [ ] This pull request does one thing and mixes in no unrelated changes
-- [ ] I have accepted (or will accept when the bot asks) the [Contributor License Agreement](../blob/master/CLA.md)
