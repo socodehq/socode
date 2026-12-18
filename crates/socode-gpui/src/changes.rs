@@ -114,6 +114,8 @@ pub(crate) struct Changes {
     /// Takes ⌘⌥Z and ⌘⌥A for the picked file once the list is clicked.
     list_focus: FocusHandle,
     busy: Option<String>,
+    /// The merge in progress, with the branch it brings in when known.
+    merge: Option<Option<String>>,
     status: Option<String>,
     status_clear: Option<Task<()>>,
     pr: Option<Pr>,
@@ -201,6 +203,7 @@ impl Changes {
             form,
             list_focus: cx.focus_handle(),
             busy: None,
+            merge: None,
             status: None,
             status_clear: None,
             pr: None,
@@ -365,6 +368,8 @@ impl Changes {
             .index
             .as_ref()
             .and_then(|i| i.branch.clone());
+        let cwd = std::path::Path::new(&self.cwd);
+        self.merge = scm::merge_in_progress(cwd).then(|| scm::merge_incoming(cwd));
         if self.enabled && branch != self.pr_branch {
             self.pr_branch = branch;
             self.load_pr(cx);
@@ -513,6 +518,101 @@ impl Changes {
                         .gap_2()
                         .child(button("tracker-writeback-yes", "Update items", true, cx))
                         .child(button("tracker-writeback-no", "Don't update", false, cx)),
+                )
+                .into_any_element(),
+        )
+    }
+    /// Shown for as long as a merge is neither committed nor aborted.
+    fn merge_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let incoming = self.merge.clone()?;
+        use crate::settings::widgets::{primary_button, secondary_button};
+        let busy = self.busy.is_some();
+        let current = self
+            .git
+            .read(cx)
+            .index
+            .as_ref()
+            .and_then(|i| i.branch.clone());
+        let sides = match (incoming, current) {
+            (Some(incoming), Some(current)) => Some(format!("{incoming} into {current}")),
+            (incoming, _) => incoming,
+        };
+        Some(
+            div()
+                .id("merge-in-progress")
+                .mx_3()
+                .my_1()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(content(0.1))
+                .bg(content(0.04))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .text_size(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(icon("git-merge", 14.).text_color(content(0.8)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_color(content(0.9))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .child("Merge in progress"),
+                                )
+                                .when_some(sides, |d, sides| {
+                                    d.child(div().truncate().text_color(content(0.5)).child(sides))
+                                }),
+                        ),
+                )
+                .child(
+                    primary_button("merge-complete", "Complete Merge", busy)
+                        .debug_selector(|| "merge-complete".into())
+                        .justify_center()
+                        .child("Complete Merge")
+                        .when(!busy, |d| {
+                            d.on_click(
+                                cx.listener(|this, _, window, cx| this.complete_merge(window, cx)),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            secondary_button("merge-resolve", "Resolve Conflicts…", false, busy)
+                                .debug_selector(|| "merge-resolve".into())
+                                .flex_1()
+                                .justify_center()
+                                .child("Resolve Conflicts…")
+                                .when(!busy, |d| {
+                                    d.on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_conflict_dialog(window, cx)
+                                    }))
+                                }),
+                        )
+                        .child(
+                            secondary_button("merge-abort", "Abort Merge", true, busy)
+                                .debug_selector(|| "merge-abort".into())
+                                .flex_1()
+                                .justify_center()
+                                .child("Abort Merge")
+                                .when(!busy, |d| {
+                                    d.on_click(cx.listener(|this, _, window, cx| {
+                                        this.abort_merge(window, cx)
+                                    }))
+                                }),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -713,6 +813,24 @@ impl Changes {
         self.merge_dialog = Some((dialog, subscription));
         cx.emit(ChangesEvent::Overlays);
         cx.notify();
+    }
+
+    /// Commits the merge; files that still conflict are named instead.
+    fn complete_merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_while_agent_works("commit the merge", window, cx) {
+            return;
+        }
+        self.run_git(
+            "commit-merge".into(),
+            |path| match scm::continue_after_conflicts(&path)? {
+                scm::Continued::Done => Ok(()),
+                scm::Continued::Staged => Err("No merge is in progress".into()),
+                scm::Continued::Conflicts(_) => Err("Some files still conflict".into()),
+            },
+            |this, _, cx| this.set_status("Merge committed", cx),
+            window,
+            cx,
+        );
     }
 
     /// Gives up a merge that was left uncommitted, after a confirmation.
@@ -1774,6 +1892,7 @@ impl Render for Changes {
             .overflow_hidden()
             // The open project's own panel has the branch bar; one is enough.
             .when(!all_projects, |d| d.child(self.header(cx)))
+            .when(!all_projects, |d| d.children(self.merge_banner(cx)))
             .when(all_projects, |d| d.child(self.cross.clone()))
             .when(!all_projects, |d| {
                 d.child(self.commit_box(window, cx))

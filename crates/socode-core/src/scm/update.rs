@@ -250,10 +250,20 @@ pub fn merge_branch(
 }
 
 /// Whether a merge was started here and not yet committed or aborted. Read
-/// from disk only, so menus can ask while they are built.
+/// from disk only, so menus can ask while they are built. A rebase that
+/// stopped on a merge is the rebase's to continue or abort, not a merge.
 pub fn merge_in_progress(cwd: &Path) -> bool {
-    super::blame::git_dirs_of(&expand_home(cwd))
-        .is_some_and(|(own, _)| own.join("MERGE_HEAD").exists())
+    super::blame::git_dirs_of(&expand_home(cwd)).is_some_and(|(own, _)| {
+        own.join("MERGE_HEAD").exists()
+            && !own.join("rebase-merge").exists()
+            && !own.join("rebase-apply").exists()
+    })
+}
+
+/// The branch the merge in progress brings in, when its message names one.
+pub fn merge_incoming(cwd: &Path) -> Option<String> {
+    let (own, _) = super::blame::git_dirs_of(&expand_home(cwd))?;
+    super::conflict::merged_name(&own)
 }
 
 /// The message git prepared for the commit that concludes a merge or a

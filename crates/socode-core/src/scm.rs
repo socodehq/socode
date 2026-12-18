@@ -55,8 +55,8 @@ pub use stash::{
     stash_push, stash_push_paths, StashEntry, StashOutcome,
 };
 pub use update::{
-    abort_update, merge_branch, merge_in_progress, outgoing, range_file_diff, rebase_branch,
-    update_project, IncomingCommit, MergeOptions, UpdateMethod, UpdateReport,
+    abort_update, merge_branch, merge_in_progress, merge_incoming, outgoing, range_file_diff,
+    rebase_branch, update_project, IncomingCommit, MergeOptions, UpdateMethod, UpdateReport,
 };
 
 /// The PATH a login terminal would have, for shells the app starts: a

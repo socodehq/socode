@@ -162,10 +162,17 @@ fn current_branch(root: &Path) -> String {
 }
 
 /// The branch a merge message says is coming in: `Merge branch 'topic'`.
-fn merged_name(git_dir: &Path) -> Option<String> {
+pub(super) fn merged_name(git_dir: &Path) -> Option<String> {
     let message = std::fs::read_to_string(git_dir.join("MERGE_MSG")).ok()?;
     let line = message.lines().next()?;
-    let rest = line.split_once('\'')?.1;
+    // Only git's own wording: a message the user wrote may quote anything.
+    let rest = [
+        "Merge branch '",
+        "Merge remote-tracking branch '",
+        "Merge tag '",
+    ]
+    .iter()
+    .find_map(|prefix| line.strip_prefix(prefix))?;
     let name = rest.split_once('\'')?.0.trim();
     (!name.is_empty()).then(|| name.to_string())
 }

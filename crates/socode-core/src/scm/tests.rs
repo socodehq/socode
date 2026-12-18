@@ -1374,6 +1374,12 @@ fn merge_branch_without_committing_leaves_the_merge_to_review_and_commit() {
         before
     );
     assert!(merge_in_progress(dir.path()));
+    assert_eq!(merge_incoming(dir.path()).as_deref(), Some("feature"));
+    let message = dir.path().join(".git/MERGE_MSG");
+    let prepared = std::fs::read_to_string(&message).unwrap();
+    std::fs::write(&message, "Don't lose the user's settings\n").unwrap();
+    assert_eq!(merge_incoming(dir.path()), None);
+    std::fs::write(&message, prepared).unwrap();
     // The merge shows as changes to commit.
     assert_eq!(index(dir.path()).files[0].relative, "f.txt");
     // A second merge waits for this one.
