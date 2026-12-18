@@ -91,6 +91,11 @@ pub(crate) struct Preferences {
     /// to showing ignored files by default reaches saved preferences once.
     #[serde(default)]
     pub show_excluded_files_rev: u32,
+    /// The project tools and the terminal dock as icons on a bar along the
+    /// window's right edge, instead of in the title bar's corner.
+    pub tool_window_bar: bool,
+    /// What the bar's menu took off it, by key (`shell::tool_bar`).
+    pub tool_bar_hidden: Vec<String>,
     // Chat
     pub transcript_layout: String,
     pub anchor_prompts: bool,
@@ -258,6 +263,8 @@ impl Default for Preferences {
             ui_scale: 100,
             show_excluded_files: true,
             show_excluded_files_rev: SHOW_EXCLUDED_FILES_REV,
+            tool_window_bar: false,
+            tool_bar_hidden: Vec::new(),
             transcript_layout: "chat".into(),
             anchor_prompts: true,
             paced_reveal: true,
@@ -627,6 +634,7 @@ impl Preferences {
         self.body_glass = d.body_glass;
         self.inset_glass = d.inset_glass;
         self.show_excluded_files = d.show_excluded_files;
+        self.tool_window_bar = d.tool_window_bar;
         self.chat_background_empty = d.chat_background_empty;
         self.chat_background_session = d.chat_background_session;
         self.chat_background_scope = d.chat_background_scope;

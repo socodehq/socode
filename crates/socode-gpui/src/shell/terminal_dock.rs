@@ -178,7 +178,7 @@ impl Shell {
             })
             .collect()
     }
-    fn dock_open(&self) -> bool {
+    pub(super) fn dock_open(&self) -> bool {
         self.workspace
             .docks
             .get(&self.workspace.project)

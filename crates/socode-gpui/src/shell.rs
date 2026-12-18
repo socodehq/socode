@@ -99,6 +99,7 @@ mod space_reorder;
 mod sprint_mode;
 mod start_card;
 mod tab_router;
+mod tool_bar;
 use tab_router::OpenIn;
 mod terminal_dock;
 mod terminal_panes;
@@ -508,6 +509,8 @@ pub(crate) enum MenuTarget {
     KeepAwake,
     /// The footer harness updates chip's list of waiting updates.
     HarnessUpdates,
+    /// The tool window bar's icons, to add and take off.
+    ToolBar,
     /// Connections found elsewhere, offered for import.
     DatabaseImport,
     /// A tab in a group's strip.
@@ -3172,6 +3175,7 @@ impl Shell {
         if self.right_panel_shown(cx) {
             main -= self.right_panel_width();
         }
+        main -= self.tool_bar_width(cx);
         if let Some(dock) = self.workspace.docks.get(&self.workspace.project)
             && dock.open
             && !dock.side.vertical()
@@ -5500,7 +5504,7 @@ impl Shell {
         if self.workspace.boxy_layout() && !mono {
             return self.classic_corner(window, cx);
         }
-        let toggle = mono || self.git.read(cx).available();
+        let toggle = (mono || self.git.read(cx).available()) && !self.tool_bar_shown(cx);
         let dot = !mono && self.git.read(cx).has_changes();
         let panel_active = self.workspace.right_panel_open;
         let tabs = if mono && panel_active {
@@ -5516,7 +5520,7 @@ impl Shell {
         } else {
             self.right_panel
                 .as_ref()
-                .filter(|_| panel_active && !mono)
+                .filter(|_| panel_active && !mono && toggle)
                 .map(|panel| {
                     panel
                         .read(cx)
@@ -5539,6 +5543,12 @@ impl Shell {
             .flex()
             .items_center()
             .map(|d| {
+                if self.tool_bar_shown(cx) {
+                    return d
+                        .justify_center()
+                        .pr(px(self.window_controls))
+                        .child(self.file_search_button(cx));
+                }
                 if !toggle {
                     return d
                         .pl_1p5()
@@ -5718,7 +5728,11 @@ impl Shell {
             )
     }
     fn diff_stat_room(&self, cx: &App) -> f32 {
-        if self.mono_active(cx) || self.workspace.in_chats() || !self.git.read(cx).available() {
+        if self.mono_active(cx)
+            || self.workspace.in_chats()
+            || !self.git.read(cx).available()
+            || self.tool_bar_shown(cx)
+        {
             return 0.;
         }
         let natural = crate::right_panel::diff_stat_width(self.git.read(cx).stats.as_ref());
@@ -5778,6 +5792,9 @@ impl Shell {
         }
         // Client-drawn window controls hold the corner's right end.
         let controls = self.window_controls;
+        if self.tool_bar_shown(cx) {
+            return tool_bar::WIDTH + controls;
+        }
         if self.mono_active(cx) || self.git.read(cx).available() {
             if self.workspace.right_panel_open {
                 if self.mono_active(cx) {
@@ -5808,7 +5825,7 @@ impl Shell {
     /// Classic: the strip's room after its tabs, wherever the toggle
     /// overhangs an open right panel.
     fn strip_trail(&self, cx: &App) -> f32 {
-        (self.toggle_room(cx) - self.right_drawn).max(0.)
+        (self.toggle_room(cx) - self.right_drawn - self.tool_bar_width(cx)).max(0.)
     }
     fn menu_open(&self, target: &MenuTarget) -> bool {
         self.menu
@@ -5989,6 +6006,12 @@ impl Shell {
             MenuTarget::TerminalTab(_)
             | MenuTarget::RunningTerminals
             | MenuTarget::FooterChip(_) => ("".into(), Vec::new(), 160., MenuStyle::Explorer),
+            MenuTarget::ToolBar => (
+                "Tool window bar".into(),
+                self.tool_bar_menu(cx),
+                200.,
+                MenuStyle::Explorer,
+            ),
             MenuTarget::Actions => (
                 "Actions".into(),
                 self.actions_menu(cx),
@@ -6435,6 +6458,7 @@ impl Shell {
             MenuTarget::Actions => self.run_actions_menu(action, window, cx),
             MenuTarget::Databases => self.run_databases_menu(action, window, cx),
             MenuTarget::KeepAwake => self.run_keep_awake_menu(action, cx),
+            MenuTarget::ToolBar => self.run_tool_bar_menu(action, cx),
             MenuTarget::HarnessUpdates => self.run_harness_updates_menu(action, cx),
             MenuTarget::DatabaseImport => self.run_database_import_menu(action, window, cx),
             MenuTarget::GroupTab(id) => self.run_group_tab_menu(id, action, window, cx),
@@ -8379,7 +8403,8 @@ impl Render for Shell {
             git.set_polling(poll_git && git.available(), cx)
         });
         if let Some(panel) = &self.right_panel {
-            let classic = self.workspace.boxy_layout();
+            // The bar's tools leave the panel's top no tabs to make room for.
+            let classic = self.workspace.boxy_layout() && !self.tool_bar_shown(cx);
             let tab_width = self.project_tabs_width(cx);
             panel.update(cx, |p, cx| {
                 p.set_top_inset(if classic { TITLE_BAR_HEIGHT } else { 0. }, cx);
