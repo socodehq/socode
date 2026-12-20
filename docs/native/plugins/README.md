@@ -35,6 +35,8 @@ every place a plugin can sit in a hot path has a hard deadline.
    native binaries and the future marketplace.
 10. [Authoring](authoring.md): the author guide for people and agents: CLI,
     MCP tools, dev watch, checks, tests, SDKs and publishing.
+11. [Marketplace](marketplace.md) (proposal): the store in SOCode and on
+    socode.dev, catalog, review, ratings, counts and the plugin monitor.
 
 ## Walkthroughs
 

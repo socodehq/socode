@@ -61,7 +61,7 @@ loaded.
   |---|---|
   | Local folder or development folder | `local` |
   | Git URL `https://github.com/<owner>/<repo>` (or GitLab, any host) | `<owner>`, lowercased, `.` and `_` folded to `-` |
-  | Catalog (later) | the catalog entry's repository owner, folded the same way |
+  | Catalog (later) | the author's GitHub login recorded in the reviewed catalog entry, folded the same way; `socode` for the official catalog ([marketplace.md](marketplace.md) §3) |
   | Bundled with the app | `socode` |
 
 - **Plugin key** = `<publisher>.<id>`, for example `local.dracula-theme`,

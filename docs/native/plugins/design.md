@@ -364,7 +364,8 @@ See [security.md](security.md).
   releases pin commit and content hash, plus a kill list. Auto-update follows
   the access-growth rule.
 
-See [packaging.md](packaging.md).
+See [packaging.md](packaging.md), and [marketplace.md](marketplace.md) for
+the store, catalog, review and ratings (P5).
 
 ## 12. Authoring
 
@@ -780,4 +781,4 @@ P4, follow-ups:
 | P2 | protocol, `plugin-host` (QuickJS), `native` runner, host API v1, commands, events, status items, settings pages, storage and secrets, CLI and MCP authoring, `dev watch` | a sample script plugin and a Go "hello" |
 | P3 | declarative UI renderer, modes, panels, streams, `Table`/`Tree`/`LogView`/`DiffView`/`Terminal`, Go SDK | Launchpad GUI |
 | P4 | `agentTools`, hooks, `editorProviders`, `languageServers`, buttons, HTML panels, services, `requires`, browser/db/app/transcript host methods | `agent-guard` |
-| P5 | Git install UI, catalog, updates, kill list, signing | marketplace |
+| P5 | Git install UI, catalog, updates, kill list, signing, the store ([marketplace.md](marketplace.md)) | marketplace |
