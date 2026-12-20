@@ -156,6 +156,7 @@ on any tool must name that device or the call fails with
 | `emulator_gesture` | A drag or swipe: 2 to 64 points, begin, moves, end; `edge` on iOS for edge swipes (3 is the home gesture). |
 | `emulator_type` | Types into the focused field (tap it first), up to 4096 bytes. |
 | `emulator_button` | Hardware and editing buttons (`home`, `back`, `recents`, `lock`, `volume_up`, `enter`, `backspace`, arrows, …) and device actions: iOS `memory_warning`, `software_keyboard`; Android `notifications`, `quick_settings`, `collapse_panels`. |
+| `emulator_batch` | Several steps in one call: `tap`, `tap_text` (taps the accessibility node with that label, value or id), `gesture`, `type`, `button`, `rotate`, `launch`, `open_url`, `wait` and `wait_for` (until a text is on the screen, or with `gone` no longer is). Every step is checked first; it stops at the first failing step and says which. `ax_after` answers the tree after the last step. At most 50 steps and 120 s. |
 | `emulator_rotate` | Portrait, upside down, landscape left or right. |
 | `emulator_install` | An absolute path to a `.app` built for the simulator, or an `.apk`. |
 | `emulator_launch` | By bundle id or package name; `activity` on Android. |

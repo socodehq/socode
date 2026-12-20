@@ -17,6 +17,7 @@ use super::{
 };
 
 mod act;
+mod batch;
 mod effects;
 mod files;
 mod history;
@@ -60,7 +61,10 @@ browser_wait to sleeping. To check elements \
 approval; browser_eval, which runs your code, asks the user each time. Actions (click, fill, type, \
 press, scroll, upload) say what they did: a navigation, new tabs, downloads, console errors, a \
 dialog, and the snapshot lines that changed, so you rarely need a new snapshot after one; \
-browser_snapshot with delta shows only what changed since your last one. Give expect_url to \
+browser_snapshot with delta shows only what changed since your last one. For several \
+actions in a row (a form, a sign-in, a walk through pages) use browser_batch: one call runs \
+fills, clicks, keys, waits and the rest in order, stops at the first step that fails and says \
+which, so the flow costs one call instead of one per step. Give expect_url to \
 make sure a page is still where you think before acting on it. When the user clicks or types \
 in a page you are using, they take control of it: input tools answer browser_user_control \
 until they give it back or leave it alone for a while (the answer says when); reading tools \
@@ -134,6 +138,7 @@ const QUEUE_MS: u64 = 150_000;
 
 /// Input actions, refused while the user holds control of the page.
 const INPUT: &[&str] = &[
+    "browser_batch",
     "browser_click",
     "browser_fill",
     "browser_fill_login",
@@ -226,6 +231,7 @@ async fn on_page(host: Rc<dyn Host>, scope: Scope, tool: &str, args: Value) -> R
     page.agent_used(&scope);
     let limit = match tool {
         "browser_wait" => nav::wait_ms(&args) + 2_000,
+        "browser_batch" => batch::BATCH_MS,
         "browser_download" => files::download_ms(&args) + 5_000,
         _ => COMMAND_MS,
     };
@@ -314,6 +320,7 @@ async fn command(
         "browser_page_read" => read::page_read(&ctx, &args).await,
         "browser_highlight" => read::highlight(&ctx, &args).await,
         "browser_layer_preview" => layers::preview(&ctx, &args).await,
+        "browser_batch" => batch::batch(&ctx, &args).await,
         "browser_click" => act::click(&ctx, &args).await,
         "browser_fill" => act::fill(&ctx, &args).await,
         "browser_fill_login" => login::fill_login(&ctx, &args).await,

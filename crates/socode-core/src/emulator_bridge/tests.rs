@@ -103,6 +103,7 @@ fn sample(tool: &str, properties: &serde_json::Map<String, Value>) -> Value {
             (EMULATOR_APP, "op") => json!("push"),
             (EMULATOR_APP, "app") => json!("com.example.app"),
             (EMULATOR_APP, "payload") => json!({"aps": {"alert": "Hi"}}),
+            (EMULATOR_BATCH, "steps") => json!([{"tool": "tap", "x": 0.5, "y": 0.5}]),
             (EMULATOR_GESTURE, "points") => json!([
                 {"type": "begin", "x": 0.5, "y": 0.9, "edge": 3},
                 {"type": "move", "x": 0.5, "y": 0.6},
@@ -150,6 +151,7 @@ fn parses(tool: &str, arguments: &Value) -> Result<(), EmulatorError> {
         EMULATOR_RECORD => p::<RecordArgs>(tool, arguments),
         EMULATOR_SETTINGS => p::<SettingsArgs>(tool, arguments),
         EMULATOR_CAMERA => p::<CameraArgs>(tool, arguments),
+        EMULATOR_BATCH => p::<BatchArgs>(tool, arguments),
         other => panic!("no parser for {other}"),
     }
 }
@@ -827,4 +829,81 @@ fn shared_control_state_is_unchanged_for_the_browser() {
     // On a device every input is a click.
     socode_emulator::hub::ControlTracker::user_input(&mut state, t);
     assert!(socode_emulator::hub::ControlTracker::user_control(&state, t).is_some());
+}
+
+#[test]
+fn a_batch_runs_its_steps_in_one_call_and_stops_at_the_first_failure() {
+    let fixture = Fixture::new();
+    // Without a device nothing runs.
+    assert_eq!(
+        fixture.code(
+            EMULATOR_BATCH,
+            json!({"steps": [{"tool": "tap", "x": 0.5, "y": 0.5}]})
+        ),
+        "emulator_no_active"
+    );
+    fixture.ok(EMULATOR_ATTACH, json!({"platform": "ios"}));
+    // A bad step fails the batch before any step runs.
+    assert_eq!(
+        fixture.code(
+            EMULATOR_BATCH,
+            json!({"steps": [{"tool": "tap", "x": 0.5, "y": 0.5}, {"tool": "type", "text": ""}]})
+        ),
+        "emulator_invalid_argument"
+    );
+    let output = fixture.call(
+        EMULATOR_BATCH,
+        json!({"steps": [
+            {"tool": "tap_text", "text": "settings"},
+            {"tool": "type", "text": "hello"},
+            {"tool": "wait", "ms": 10},
+            {"tool": "wait_for", "text": "Sett", "timeout_ms": 500},
+            {"tool": "wait_for", "text": "Gone away", "gone": true, "timeout_ms": 500},
+            {"tool": "button", "name": "home"},
+        ], "ax_after": true}),
+    );
+    assert!(!output.is_error, "{output:?}");
+    assert!(text_of(&output).starts_with(UNTRUSTED_PREFIX));
+    let answer = fixture.ok(
+        EMULATOR_BATCH,
+        json!({"steps": [
+            {"tool": "tap_text", "text": "settings"},
+            {"tool": "type", "text": "hello"},
+        ], "ax_after": true}),
+    );
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["completed"], 2);
+    let tapped = &answer["steps"][0]["result"]["tapped"];
+    assert_eq!(tapped["label"], "Settings");
+    assert!((tapped["x"].as_f64().unwrap() - 0.2).abs() < 1e-9);
+    assert!((tapped["y"].as_f64().unwrap() - 0.15).abs() < 1e-9);
+    assert_eq!(answer["steps"][1]["result"]["chars"], 5);
+    assert_eq!(answer["ax"][0]["children"][0]["label"], "Settings");
+
+    // The first failing step stops the batch and says which it was.
+    let answer = fixture.ok(
+        EMULATOR_BATCH,
+        json!({"steps": [
+            {"tool": "tap", "x": 0.5, "y": 0.5},
+            {"tool": "button", "name": "back"},
+            {"tool": "tap", "x": 0.5, "y": 0.5},
+        ]}),
+    );
+    assert_eq!(answer["ok"], false);
+    assert_eq!(answer["completed"], 1);
+    assert_eq!(answer["failed"]["step"], 1);
+    assert_eq!(answer["failed"]["tool"], "button");
+    assert!(answer["failed"]["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("emulator_unsupported"));
+    let answer = fixture.ok(
+        EMULATOR_BATCH,
+        json!({"steps": [{"tool": "tap_text", "text": "Nowhere", "timeout_ms": 0}]}),
+    );
+    assert_eq!(answer["ok"], false);
+    assert!(answer["failed"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("no element on the screen"));
 }

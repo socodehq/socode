@@ -273,6 +273,27 @@ const TOOLS: &[Tool] = &[
         description: effects!("Replace the text of a field, or pick a <select> option."),
     },
     Tool {
+        name: "browser_batch",
+        read_only: false,
+        required: &["steps"],
+        properties: || {
+            with_page(json!({
+                "steps": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "items": {
+                        "type": "object",
+                        "properties": {"tool": {"type": "string", "enum": super::batch::step_enum()}},
+                        "required": ["tool"],
+                    },
+                    "description": "The steps in order. Each is an object with tool (click, fill, fill_login, type, press, scroll, wait, goto, back, forward, reload, query, snapshot, page_read) and that tool's own arguments as browser_<tool> takes them, without page; expect_url works per step. E.g. [{\"tool\":\"fill\",\"ref\":\"@e3\",\"value\":\"Ann\"},{\"tool\":\"fill\",\"ref\":\"@e4\",\"value\":\"ann@example.com\"},{\"tool\":\"click\",\"ref\":\"@e9\"},{\"tool\":\"wait\",\"text\":\"Thanks\"}]."
+                },
+            }))
+        },
+        description: "Run several actions on one page in one call, in order: fill a whole form, sign in, walk through pages. Every step is checked before any runs. Each step says what it did as its own tool would; the last one also lists the snapshot lines that changed (end with a snapshot step to see the whole page). Stops at the first step that fails (its error code leads the answer, with the steps that ran), when the page opens a dialog, or when the user takes control. Refs stay valid across steps until a step navigates. At most 50 steps and 120 s.",
+    },
+    Tool {
         name: "browser_fill_login",
         read_only: false,
         required: &[],
@@ -541,6 +562,22 @@ const TOOLS: &[Tool] = &[
 
 pub fn names() -> impl Iterator<Item = &'static str> {
     TOOLS.iter().map(|t| t.name)
+}
+
+/// A tool's argument schema (`{}` for unknown names).
+pub fn properties(name: &str) -> Value {
+    TOOLS
+        .iter()
+        .find(|t| t.name == name)
+        .map_or_else(|| json!({}), |t| (t.properties)())
+}
+
+/// A tool's required arguments.
+pub fn required(name: &str) -> &'static [&'static str] {
+    TOOLS
+        .iter()
+        .find(|t| t.name == name)
+        .map_or(&[], |t| t.required)
 }
 
 /// Whether `name` is a tool that only reads; false for unknown names.

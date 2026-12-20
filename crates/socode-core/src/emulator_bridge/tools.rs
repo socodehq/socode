@@ -156,6 +156,26 @@ const TOOLS: &[Tool] = &[
         read_only: false,
     },
     Tool {
+        name: EMULATOR_BATCH,
+        description: "Run several input steps in order in one call: a form, a sign-in, a walk through screens. Each step is an object with tool and that tool's arguments: tap {x, y, hold_ms}, gesture {points}, type {text}, button {name}, rotate {orientation}, launch {app, activity, args}, open_url {url} (as their emulator_* tools), and wait {ms} (at most 10000), wait_for {text, gone, timeout_ms} (until an accessibility node's label, value or id holds the text, case-insensitive, or with gone until none does; 5000 ms, at most 30000), tap_text {text, nth, timeout_ms, hold_ms} (taps the center of the node whose label, value or id is the text, else holds it; nth picks among several in screen order; waits up to 2000 ms for it). Every step is checked before any runs. Stops at the first step that fails and says which, with its error; steps before it happened. Answers each step's result, and with ax_after the accessibility tree after the last step. At most 50 steps and 120 s.",
+        properties: || {
+            with_device(json!({
+                "steps": {
+                    "type":"array","minItems":1,"maxItems":50,
+                    "items": {
+                        "type":"object",
+                        "properties": {"tool": {"type":"string","enum":["tap","tap_text","gesture","type","button","rotate","launch","open_url","wait","wait_for"]}},
+                        "required": ["tool"],
+                    },
+                    "description":"The steps, e.g. [{\"tool\":\"tap_text\",\"text\":\"Email\"},{\"tool\":\"type\",\"text\":\"a@b.c\"},{\"tool\":\"tap_text\",\"text\":\"Sign in\"},{\"tool\":\"wait_for\",\"text\":\"Welcome\"}].",
+                },
+                "ax_after": {"type":"boolean","description":"Also answer the accessibility tree after the last step."},
+            }))
+        },
+        required: &["steps"],
+        read_only: false,
+    },
+    Tool {
         name: EMULATOR_ROTATE,
         description: "Rotate the device. Every worktree sharing it sees the rotation.",
         properties: || {
@@ -624,6 +644,10 @@ fn dispatch(
             target.backend.button(&target.device, button)?;
             Ok(answer(&OkAnswer::default()))
         }
+        EMULATOR_BATCH => {
+            let args: BatchArgs = parse_args(tool, arguments)?;
+            batch(hub, worktree, &args)
+        }
         EMULATOR_ROTATE => {
             let args: RotateArgs = parse_args(tool, arguments)?;
             let target = hub.target(worktree, args.device.as_deref(), true)?;
@@ -812,4 +836,215 @@ fn dispatch(
             "Unknown tool {tool}."
         ))),
     }
+}
+
+/// How often `wait_for` and `tap_text` read the accessibility tree.
+const AX_POLL: Duration = Duration::from_millis(250);
+
+/// `emulator_batch`: the steps in order, until one fails.
+fn batch(
+    hub: &dyn EmulatorHubApi,
+    worktree: &Path,
+    args: &BatchArgs,
+) -> Result<ToolOutput, EmulatorError> {
+    let steps = args.parsed_steps()?;
+    // Fails early when there is no device, or the user drives it.
+    hub.target(worktree, args.device.as_deref(), true)?;
+    let deadline = std::time::Instant::now() + Duration::from_millis(BATCH_MS - 5_000);
+    let mut done: Vec<Value> = Vec::new();
+    let mut failed: Option<Value> = None;
+    for (index, step) in steps.iter().enumerate() {
+        if std::time::Instant::now() >= deadline {
+            failed = Some(json!({
+                "step": index,
+                "error": format!("{}: the batch ran out of time before this step.", ErrorCode::Timeout.as_str()),
+            }));
+            break;
+        }
+        match batch_step(hub, worktree, args.device.as_deref(), step, deadline) {
+            Ok(result) => {
+                done.push(json!({"step": index, "tool": step_name(step), "result": result}))
+            }
+            Err(e) => {
+                failed = Some(json!({
+                    "step": index,
+                    "tool": step_name(step),
+                    "error": format!("{}: {}", e.code.as_str(), e.message),
+                }));
+                break;
+            }
+        }
+    }
+    let mut answer = json!({
+        "ok": failed.is_none(),
+        "completed": done.len(),
+        "of": steps.len(),
+        "steps": done,
+    });
+    if let Some(failed) = failed {
+        answer["failed"] = failed;
+    }
+    if args.ax_after {
+        answer["ax"] = match batch_ax(hub, worktree, args.device.as_deref()) {
+            Ok(nodes) => serde_json::to_value(nodes).unwrap_or(Value::Null),
+            Err(e) => json!(format!("{}: {}", e.code.as_str(), e.message)),
+        };
+    }
+    // Labels found by tap_text and the tree come from the device.
+    Ok(untrusted(&answer))
+}
+
+fn step_name(step: &BatchStep) -> &'static str {
+    match step {
+        BatchStep::Tool { tool, .. } => tool.strip_prefix("emulator_").unwrap_or(tool),
+        BatchStep::Wait { .. } => "wait",
+        BatchStep::WaitFor(_) => "wait_for",
+        BatchStep::TapText(_) => "tap_text",
+    }
+}
+
+fn batch_step(
+    hub: &dyn EmulatorHubApi,
+    worktree: &Path,
+    device: Option<&str>,
+    step: &BatchStep,
+    deadline: std::time::Instant,
+) -> Result<Value, EmulatorError> {
+    match step {
+        BatchStep::Tool { tool, args } => {
+            let mut args = args.clone();
+            if let Some(device) = device {
+                args["device"] = json!(device);
+            }
+            let output = dispatch(hub, worktree, tool, &args)?;
+            let text = match output.content.first() {
+                Some(Content::Text(text)) => text.as_str(),
+                _ => "{}",
+            };
+            let value: Value = serde_json::from_str(text).unwrap_or(json!(text));
+            // `{"ok": true}` says nothing more than "ok".
+            Ok(if value == json!({"ok": true}) {
+                json!("ok")
+            } else {
+                value
+            })
+        }
+        BatchStep::Wait { ms } => {
+            std::thread::sleep(Duration::from_millis(u64::from(*ms)));
+            Ok(json!("ok"))
+        }
+        BatchStep::WaitFor(wait) => {
+            let until = deadline.min(
+                std::time::Instant::now() + Duration::from_millis(u64::from(wait.timeout_ms())),
+            );
+            loop {
+                let nodes = batch_ax(hub, worktree, device)?;
+                let found = !matching(&nodes, &wait.text).is_empty();
+                if found != wait.gone {
+                    return Ok(json!("ok"));
+                }
+                if std::time::Instant::now() >= until {
+                    return Err(EmulatorError::new(
+                        ErrorCode::Timeout,
+                        format!(
+                            "\"{}\" was {} the screen after {} ms.",
+                            wait.text,
+                            if wait.gone { "still on" } else { "not on" },
+                            wait.timeout_ms()
+                        ),
+                    ));
+                }
+                std::thread::sleep(AX_POLL);
+            }
+        }
+        BatchStep::TapText(tap) => {
+            let until = deadline.min(
+                std::time::Instant::now() + Duration::from_millis(u64::from(tap.timeout_ms())),
+            );
+            let node = loop {
+                let nodes = batch_ax(hub, worktree, device)?;
+                let found = matching(&nodes, &tap.text);
+                if let Some(node) = found.get(tap.nth as usize) {
+                    break node.clone();
+                }
+                if std::time::Instant::now() >= until {
+                    return Err(EmulatorError::new(
+                        ErrorCode::DeviceNotFound,
+                        format!(
+                            "no element on the screen has the text \"{}\"{}; read it with emulator_ax.",
+                            tap.text,
+                            if found.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" as match {} (there are {})", tap.nth, found.len())
+                            }
+                        ),
+                    ));
+                }
+                std::thread::sleep(AX_POLL);
+            };
+            let x = (node.frame.x + node.frame.width / 2.0).clamp(0.0, 1.0);
+            let y = (node.frame.y + node.frame.height / 2.0).clamp(0.0, 1.0);
+            let mut args = json!({"x": x, "y": y});
+            if let Some(hold) = tap.hold_ms {
+                args["hold_ms"] = json!(hold);
+            }
+            if let Some(device) = device {
+                args["device"] = json!(device);
+            }
+            dispatch(hub, worktree, EMULATOR_TAP, &args)?;
+            Ok(json!({
+                "tapped": {"role": node.role, "label": node.label, "x": x, "y": y},
+            }))
+        }
+    }
+}
+
+fn batch_ax(
+    hub: &dyn EmulatorHubApi,
+    worktree: &Path,
+    device: Option<&str>,
+) -> Result<Vec<AxNode>, EmulatorError> {
+    let target = hub.target(worktree, device, false)?;
+    need(
+        target.backend.capabilities().accessibility,
+        "The accessibility tree",
+        &target,
+    )?;
+    target
+        .backend
+        .accessibility(&target.device, DEFAULT_AX_NODES as usize)
+}
+
+/// Nodes whose label, value or id holds `text` (case-insensitive), in tree
+/// order, exact matches first; a node without a size is left out.
+fn matching(nodes: &[AxNode], text: &str) -> Vec<AxNode> {
+    fn walk<'a>(nodes: &'a [AxNode], out: &mut Vec<&'a AxNode>) {
+        for node in nodes {
+            out.push(node);
+            walk(&node.children, out);
+        }
+    }
+    let mut all = Vec::new();
+    walk(nodes, &mut all);
+    let wanted = text.trim().to_lowercase();
+    let mut exact = Vec::new();
+    let mut partial = Vec::new();
+    for node in all {
+        if node.frame.width <= 0.0 || node.frame.height <= 0.0 {
+            continue;
+        }
+        let fields = [
+            node.label.to_lowercase(),
+            node.value.to_lowercase(),
+            node.id.clone().unwrap_or_default().to_lowercase(),
+        ];
+        if fields.iter().any(|f| f.trim() == wanted) {
+            exact.push(node.clone());
+        } else if fields.iter().any(|f| f.contains(&wanted)) {
+            partial.push(node.clone());
+        }
+    }
+    exact.extend(partial);
+    exact
 }

@@ -418,7 +418,8 @@ pub(crate) fn copilot_instructions(mode: CopilotMode, memory: &str) -> String {
          tab\" or \"this page\" means it.\n\
          - Read a page's content with browser_page_read (Markdown, cheapest); use \
          browser_snapshot for the controls you act on, screenshots only for looks. Act with \
-         browser_click, browser_fill, browser_type and browser_press; open pages you need with \
+         browser_click, browser_fill, browser_type and browser_press, or with browser_batch \
+         to run several such steps (a whole form) in one call; open pages you need with \
          browser_tab_open (they open in the background, in Today); show one to the user with \
          browser_tab_show only when they ask to see it.\n\
          - Organise the sidebar with browser_tabs_organize: archive, close, pin, favourite, \

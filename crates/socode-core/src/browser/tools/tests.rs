@@ -3122,3 +3122,93 @@ fn a_read_only_session_reads_and_highlights_but_changes_no_layer() {
         assert!(!answer.is_error, "{tool}: {}", text(&answer));
     }
 }
+
+#[test]
+fn a_batch_fills_a_form_in_one_call() {
+    let host = FakeHost::with_pages(&[1]);
+    let page = page_with(&host, 1);
+    page.script.on("Runtime.callFunctionOn", |p, _| {
+        let function = p["functionDeclaration"].as_str().unwrap();
+        if function.contains("isConnected") {
+            return Ok(json!({"result": {"value": true}}));
+        }
+        Ok(json!({"result": {"value": {"kind": "text"}}}))
+    });
+    let mut driver = Driver::new(&host);
+    driver.run("browser_snapshot", json!({}));
+    let out = driver.run(
+        "browser_batch",
+        json!({"steps": [
+            {"tool": "fill", "ref": "@e1", "value": "ann@example.com"},
+            {"tool": "browser_press", "key": "Tab"},
+            {"tool": "press", "key": "Enter"},
+        ]}),
+    );
+    assert!(!out.is_error, "{}", text(&out));
+    assert_eq!(
+        text(&out),
+        "Ran 3 of 3 steps.\n1. Filled @e1 (textbox \"Email\") with \"ann@example.com\". Nothing on the page changed.\n2. Pressed Tab. Nothing on the page changed.\n3. Pressed Enter. Nothing on the page changed."
+    );
+    assert_eq!(
+        page.script.calls("Input.insertText")[0]["text"],
+        "ann@example.com"
+    );
+
+    // Every step is checked before any runs.
+    let keys = page.script.calls("Input.dispatchKeyEvent").len();
+    for (steps, said) in [
+        (json!([]), "1 to 50 steps"),
+        (
+            json!([{"tool": "press", "key": "Tab"}, {"tool": "eval", "expression": "1"}]),
+            "step 2: eval cannot run in a batch",
+        ),
+        (
+            json!([{"tool": "fill", "ref": "@e1"}]),
+            "step 1: browser_fill needs value",
+        ),
+        (
+            json!([{"tool": "press", "key": "Tab", "page": 1}]),
+            "give page on the batch",
+        ),
+        (
+            json!([{"tool": "press", "key": "Tab", "bogus": 1}]),
+            "has no argument bogus",
+        ),
+        (json!([{"key": "Tab"}]), "needs tool"),
+    ] {
+        let out = driver.run("browser_batch", json!({"steps": steps}));
+        assert!(out.is_error && text(&out).contains(said), "{}", text(&out));
+    }
+    assert_eq!(page.script.calls("Input.dispatchKeyEvent").len(), keys);
+
+    // The first failing step stops the batch and leads the answer.
+    let out = driver.run(
+        "browser_batch",
+        json!({"steps": [
+            {"tool": "press", "key": "Tab"},
+            {"tool": "click", "ref": "@e99"},
+            {"tool": "press", "key": "Enter"},
+        ]}),
+    );
+    assert_eq!(code(&out), "browser_no_ref");
+    assert!(text(&out).contains("Step 2 of 3 (click) failed"));
+    assert!(text(&out).contains("1. Pressed Tab."));
+    assert_eq!(page.script.calls("Input.dispatchKeyEvent").len(), keys + 2);
+
+    // A step's expect_url is checked when it is its turn.
+    let out = driver.run(
+        "browser_batch",
+        json!({"steps": [{"tool": "press", "key": "Tab", "expect_url": "https://elsewhere.test/"}]}),
+    );
+    assert_eq!(code(&out), "browser_expected_url_mismatch");
+
+    // The user's control stops it like any input tool.
+    page.user_control.set(Some(crate::browser::UserControl {
+        resumes_in: std::time::Duration::from_millis(3_000),
+    }));
+    let out = driver.run(
+        "browser_batch",
+        json!({"steps": [{"tool": "press", "key": "Tab"}]}),
+    );
+    assert_eq!(code(&out), "browser_user_control");
+}
