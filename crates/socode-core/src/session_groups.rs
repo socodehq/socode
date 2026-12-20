@@ -23,6 +23,21 @@ pub struct Folder {
     /// own instructions; empty for none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub instructions: String,
+    /// The user put the folder's sessions in order by dragging them, and
+    /// `session_ids` is that order; otherwise the newest is listed first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ordered: bool,
+}
+
+impl Folder {
+    /// Puts the folder's listed sessions (newest first) in the order shown.
+    pub fn sort_shown(&self, shown: &mut [i64]) {
+        if self.ordered {
+            shown.sort_by_key(|id| {
+                (self.session_ids.iter().position(|s| s == id)).unwrap_or(usize::MAX)
+            });
+        }
+    }
 }
 
 /// A project's folders, and whether its Pinned and Reminders groups are folded.
@@ -84,6 +99,7 @@ impl Groups {
                 color_index: None,
                 custom_color: None,
                 instructions: String::new(),
+                ordered: false,
             },
         );
         Some(id)
@@ -98,13 +114,68 @@ impl Groups {
                 f.session_ids.retain(|&id| id != session);
             }
             if let Some(f) = self.folder_mut(folder) {
-                f.session_ids.push(session);
+                // An ordered folder lists a newcomer first, as the others do.
+                if f.ordered {
+                    f.session_ids.insert(0, session);
+                } else {
+                    f.session_ids.push(session);
+                }
             }
             self.remove_empty();
         }
         if let Some(f) = self.folder_mut(folder) {
             f.collapsed = false;
         }
+    }
+    /// Files `session` in `folder` just before `before`, or after the last
+    /// session listed with `None`. `shown` is the folder's sessions as they
+    /// are listed now; that order becomes the folder's, so what the user saw
+    /// is what stays. Members not listed (filtered out) keep their order
+    /// after them.
+    pub fn place_in_folder(
+        &mut self,
+        folder: &str,
+        session: i64,
+        before: Option<i64>,
+        shown: &[i64],
+    ) {
+        let Some(target) = self.folder(folder) else {
+            return;
+        };
+        let mut order: Vec<i64> = (shown.iter().copied())
+            .filter(|id| *id != session && target.session_ids.contains(id))
+            .collect();
+        let listed = order.len();
+        let at = before
+            .and_then(|before| order.iter().position(|id| *id == before))
+            .unwrap_or(listed);
+        order.extend(
+            (target.session_ids.iter().copied()).filter(|id| *id != session && !shown.contains(id)),
+        );
+        order.insert(at, session);
+        for f in &mut self.folders {
+            f.session_ids.retain(|id| *id != session);
+        }
+        if let Some(f) = self.folder_mut(folder) {
+            f.session_ids = order;
+            f.ordered = true;
+            f.collapsed = false;
+        }
+        self.remove_empty();
+    }
+    /// Moves `folder` just before `before`, or to the end with `None`.
+    pub fn move_folder(&mut self, folder: &str, before: Option<&str>) {
+        if before == Some(folder) {
+            return;
+        }
+        let Some(from) = self.folders.iter().position(|f| f.id == folder) else {
+            return;
+        };
+        let moved = self.folders.remove(from);
+        let at = before
+            .and_then(|before| self.folders.iter().position(|f| f.id == before))
+            .unwrap_or(self.folders.len());
+        self.folders.insert(at, moved);
     }
     /// Takes the sessions out of their folders; emptied folders go too.
     pub fn remove_sessions(&mut self, sessions: &[i64]) {
@@ -196,11 +267,12 @@ pub fn build_list(
     for folder in &groups.folders {
         foldered.extend(folder.session_ids.iter().copied());
         let members: HashSet<_> = folder.session_ids.iter().copied().collect();
-        let members: Vec<i64> = visible
+        let mut members: Vec<i64> = visible
             .iter()
             .copied()
             .filter(|id| members.contains(id) && !reminded_members.contains(id))
             .collect();
+        folder.sort_shown(&mut members);
         if !members.is_empty() {
             entries.push(Entry::Folder {
                 id: folder.id.clone(),
@@ -488,6 +560,66 @@ mod tests {
         assert_eq!(groups.folder(&a).unwrap().name, "Work");
         groups.remove_sessions(&[1, 2]);
         assert!(groups.folders.is_empty());
+    }
+
+    #[test]
+    fn dragged_sessions_keep_the_place_they_were_dropped_in() {
+        let mut groups = Groups::default();
+        groups.create_folder(&[1, 2, 3], "a".into());
+        groups.create_folder(&[4], "b".into());
+        // Shown newest first until the user puts the folder in order.
+        let mut shown = vec![3, 2, 1];
+        groups.folder("a").unwrap().sort_shown(&mut shown);
+        assert_eq!(shown, [3, 2, 1]);
+        // 3 goes below 1; 9 is a member the list does not show now.
+        groups
+            .folders
+            .iter_mut()
+            .find(|f| f.id == "a")
+            .unwrap()
+            .session_ids
+            .push(9);
+        groups.place_in_folder("a", 3, None, &[3, 2, 1]);
+        let a = groups.folder("a").unwrap();
+        assert!(a.ordered);
+        assert_eq!(a.session_ids, [2, 1, 3, 9]);
+        let mut shown = vec![3, 2, 1];
+        a.sort_shown(&mut shown);
+        assert_eq!(shown, [2, 1, 3]);
+        // From another folder, before a member; its emptied folder goes.
+        groups.place_in_folder("a", 4, Some(1), &[2, 1, 3]);
+        assert_eq!(groups.folder("a").unwrap().session_ids, [2, 4, 1, 3, 9]);
+        assert!(groups.folder("b").is_none());
+        // A newcomer to an ordered folder is listed first.
+        groups.add_to_folder("a", 7);
+        assert_eq!(groups.folder("a").unwrap().session_ids[0], 7);
+        // An ordered folder lists its members in that order.
+        let list = build_list(&[1, 2, 3, 4, 7], |_| false, &groups, &[]);
+        assert_eq!(
+            list,
+            vec![Entry::Folder {
+                id: "a".into(),
+                sessions: vec![7, 2, 4, 1, 3]
+            }]
+        );
+    }
+
+    #[test]
+    fn folders_move_before_another_or_last() {
+        let mut groups = Groups::default();
+        for (session, id) in ["c", "b", "a"].into_iter().enumerate() {
+            groups.create_folder(&[session as i64], id.into());
+        }
+        let order = |g: &Groups| g.folders.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
+        assert_eq!(order(&groups), ["a", "b", "c"]);
+        groups.move_folder("a", None);
+        assert_eq!(order(&groups), ["b", "c", "a"]);
+        groups.move_folder("a", Some("b"));
+        assert_eq!(order(&groups), ["a", "b", "c"]);
+        groups.move_folder("c", Some("b"));
+        assert_eq!(order(&groups), ["a", "c", "b"]);
+        groups.move_folder("c", Some("c"));
+        assert_eq!(order(&groups), ["a", "c", "b"]);
     }
 
     #[test]

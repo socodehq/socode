@@ -949,6 +949,14 @@ impl Shell {
                 cx.stop_propagation();
                 this.toggle_archive(id, cx);
             }));
+        let tree_row = super::project_rail_drag::TreeRow::Session(id);
+        let row_bounds = (self.project_rail_list.row_bounds)
+            .entry(tree_row.clone())
+            .or_default()
+            .clone();
+        let decor = self.tree_row_decor(&tree_row, 22. + if nested { NESTED_INDENT } else { 0. });
+        let dragged = self.tree_row_dragged(&tree_row);
+        let (drag_project, drag_title) = (project.clone(), title.clone());
         self.project_rail_child_frame(
             ("rail-session-row", id as u64 as usize).into(),
             &project,
@@ -956,6 +964,8 @@ impl Shell {
             plate,
             cx,
         )
+        .child(row_bounds.probe())
+        .when(dragged, |d| d.opacity(0.4))
         .child(
             self.project_rail_child_button(
                 &project,
@@ -993,8 +1003,22 @@ impl Shell {
                             .child(archive),
                     ),
             })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    this.press_tree_row(
+                        &drag_project,
+                        super::project_rail_drag::TreeDragItem::Session(id),
+                        drag_title.clone(),
+                        event,
+                    );
+                }),
+            )
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if this.tree_click_was_drag() {
+                        return;
+                    }
                     // The first click opened the session; a double click names
                     // it in place, as the title tab does.
                     if event.click_count() == 2 {
@@ -1029,6 +1053,7 @@ impl Shell {
                 }),
             ),
         )
+        .children(decor)
         .into_any_element()
     }
 

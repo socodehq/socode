@@ -93,10 +93,12 @@ pub(super) struct ProjectRailList {
     state: ListState,
     pub(super) rows: Vec<ProjectRailRow>,
     compact: bool,
-    bounds: HashMap<String, AnchorSlot>,
+    pub(super) bounds: HashMap<String, AnchorSlot>,
     group_bounds: HashMap<String, AnchorSlot>,
     /// Each expanded project's last child, to measure its whole block.
     pub(super) child_bounds: HashMap<String, AnchorSlot>,
+    /// Session and folder rows, for a drag in the tree to land on.
+    pub(super) row_bounds: HashMap<super::project_rail_drag::TreeRow, AnchorSlot>,
     shifts: HashMap<String, TabShift>,
     settling: Option<String>,
     skip_click: bool,
@@ -113,6 +115,7 @@ impl ProjectRailList {
                     .values()
                     .chain(this.project_rail_list.group_bounds.values())
                     .chain(this.project_rail_list.child_bounds.values())
+                    .chain(this.project_rail_list.row_bounds.values())
                 {
                     bounds.set(None);
                 }
@@ -126,12 +129,19 @@ impl ProjectRailList {
             bounds: HashMap::new(),
             group_bounds: HashMap::new(),
             child_bounds: HashMap::new(),
+            row_bounds: HashMap::new(),
             shifts: HashMap::new(),
             settling: None,
             skip_click: false,
         }
     }
     fn update(&mut self, rows: Vec<ProjectRailRow>, compact: bool) {
+        // Rows that moved or left are measured again where they are drawn.
+        if compact != self.compact || self.rows != rows {
+            for bounds in self.row_bounds.values() {
+                bounds.set(None);
+            }
+        }
         if compact != self.compact {
             self.compact = compact;
             self.rows = rows;
@@ -1609,6 +1619,12 @@ impl Shell {
                     })
                     .when(selected, |d| d.bg(content(0.1)))
                     .hover(|s| s.bg(content(0.08)).opacity(1.))
+                    // A session dragged onto the project lands in it.
+                    .when(self.tree_project_marked(&path), |d| {
+                        let mut wash = crate::theme::accent_color();
+                        wash.a = 0.18;
+                        d.bg(wash).opacity(1.)
+                    })
                     .when(tree, |d| {
                         d.child(
                             div()
@@ -2173,6 +2189,23 @@ impl Shell {
             self.project_rail_list.shifts.clear();
         }
         self.persist(cx);
+        self.projects_frame.update(cx, |_, cx| cx.notify());
+    }
+    /// The tree list's visible area, once it has been laid out.
+    pub(super) fn project_rail_viewport(&self) -> Option<Bounds<Pixels>> {
+        let bounds = self.project_rail_list.state.viewport_bounds();
+        (bounds.size.height > px(0.)).then_some(bounds)
+    }
+    /// Scrolls the tree; rows are measured again where they are drawn next.
+    pub(super) fn scroll_project_rail(&mut self, by: Pixels, cx: &mut Context<Self>) {
+        self.project_rail_list.state.scroll_by(by);
+        for bounds in (self.project_rail_list.bounds.values())
+            .chain(self.project_rail_list.group_bounds.values())
+            .chain(self.project_rail_list.child_bounds.values())
+            .chain(self.project_rail_list.row_bounds.values())
+        {
+            bounds.set(None);
+        }
         self.projects_frame.update(cx, |_, cx| cx.notify());
     }
     pub(super) fn cancel_project_rail_drag(&mut self, cx: &mut Context<Self>) -> bool {

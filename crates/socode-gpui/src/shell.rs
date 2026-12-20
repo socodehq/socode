@@ -80,6 +80,7 @@ mod plugin_usage;
 mod plugin_worktrees;
 mod pr_conflicts;
 mod project_rail;
+mod project_rail_drag;
 mod project_rail_subagents;
 mod project_rail_tree;
 mod project_rail_worktrees;
@@ -750,6 +751,12 @@ pub(crate) struct Shell {
     projects_frame: Entity<Chrome>,
     project_rail_list: project_rail::ProjectRailList,
     project_rail_drag: Option<project_rail::ProjectRailDrag>,
+    /// A session or folder dragged in the project tree.
+    tree_drag: Option<project_rail_drag::TreeDrag>,
+    /// The press that ended a tree drag must not click its row.
+    tree_skip_click: bool,
+    /// Scrolls the tree while a drag waits at its edge.
+    tree_scroll: Option<gpui::Task<()>>,
     space_reorder: space_reorder::SpaceReorder,
     project_resize: Option<(Pixels, f32)>,
     classic_sidebar_tab: classic_sidebar::ClassicSidebarTab,
@@ -1226,6 +1233,9 @@ impl Shell {
             projects_frame,
             project_rail_list: project_rail::ProjectRailList::new(cx),
             project_rail_drag: None,
+            tree_drag: None,
+            tree_skip_click: false,
+            tree_scroll: None,
             space_reorder: Default::default(),
             project_resize: None,
             classic_sidebar_tab,
@@ -8580,9 +8590,16 @@ impl Render for Shell {
                     this.shift_changed(&event.modifiers, window, cx)
                 },
             ))
-            .capture_key_down(
-                cx.listener(|this, _: &gpui::KeyDownEvent, _, _| this.shift_taps.reset()),
-            )
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                this.shift_taps.reset();
+                // Escape drops a tree drag wherever the focus is.
+                if event.keystroke.key == "escape"
+                    && this.tree_drag.as_ref().is_some_and(|d| d.active)
+                {
+                    this.cancel_tree_drag(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .capture_any_mouse_down(
                 cx.listener(|this, _: &MouseDownEvent, _, _| this.shift_taps.reset()),
             )
@@ -9005,6 +9022,7 @@ impl Render for Shell {
                 this.close_menu(cx);
                 this.strips.drag = None;
                 this.folder_drag = None;
+                this.cancel_tree_drag(cx);
                 this.cancel_pane_drag(cx);
                 this.pane_sash = None;
                 this.invalidate_chrome(cx);
@@ -9105,6 +9123,7 @@ impl Render for Shell {
                 this.move_pane_drag(event, cx);
                 this.move_folder_drag(event, cx);
                 this.move_project_rail_drag(event, cx);
+                this.move_tree_drag(event, cx);
                 this.move_space_drag(event, window, cx);
                 this.move_classic_sidebar_tab(event, cx);
                 this.drag_sash(event, cx);
@@ -9137,6 +9156,7 @@ impl Render for Shell {
                     this.finish_pane_drag(window, cx);
                     this.finish_folder_drag(cx);
                     this.finish_project_rail_drag(cx);
+                    this.finish_tree_drag(window, cx);
                     this.finish_space_drag(cx);
                     this.end_classic_sidebar_tab(cx);
                     if let Some(m) = this.monos.clone() {
@@ -9150,6 +9170,7 @@ impl Render for Shell {
             .children(self.layout_body(sidebar_width, right_shown, right_width, full, window, cx))
             .children(self.peek_watch(window, cx))
             .child(self.notices_overlay(cx))
+            .children(self.tree_drag_ghost())
             .children(self.code_overlays(cx))
             // In Browser mode the menu draws in the child window.
             .children(

@@ -65,10 +65,11 @@ impl Shell {
         };
         let mut rows = Vec::new();
         for folder in &groups.folders {
-            let sessions: Vec<i64> = (ids.iter().copied())
+            let mut sessions: Vec<i64> = (ids.iter().copied())
                 .filter(|id| folder.session_ids.contains(id))
                 .collect();
             ids.retain(|id| !sessions.contains(id));
+            folder.sort_shown(&mut sessions);
             rows.push(ProjectRailRow::Folder {
                 project: project.to_owned(),
                 id: folder.id.clone(),
@@ -113,7 +114,20 @@ impl Shell {
         let (menu_project, menu_id) = (project.clone(), id.clone());
         let (add_project, add_id) = (project.clone(), id.clone());
         let label = format!("Folder, {}", folder.name);
+        let tree_row = super::project_rail_drag::TreeRow::Folder {
+            project: project.clone(),
+            id: id.clone(),
+        };
+        let row_bounds = (self.project_rail_list.row_bounds)
+            .entry(tree_row.clone())
+            .or_default()
+            .clone();
+        let decor = self.tree_row_decor(&tree_row, 22.);
+        let dragged = self.tree_row_dragged(&tree_row);
+        let (drag_project, drag_id, drag_name) = (project.clone(), id.clone(), folder.name.clone());
         self.project_rail_child_frame(("rail-folder-row", n).into(), &project, last, None, cx)
+            .child(row_bounds.probe())
+            .when(dragged, |d| d.opacity(0.4))
             .child(
                 self.project_rail_child_button(&project, ("rail-folder", n), label, false)
                     .debug_selector(move || selector.clone())
@@ -194,7 +208,21 @@ impl Shell {
                                 this.new_session_in_folder(&add_project, &add_id, window, cx);
                             })),
                     )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                            this.press_tree_row(
+                                &drag_project,
+                                super::project_rail_drag::TreeDragItem::Folder(drag_id.clone()),
+                                drag_name.clone(),
+                                event,
+                            );
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.tree_click_was_drag() {
+                            return;
+                        }
                         let id = toggle_id.clone();
                         this.update_project_groups(&toggle_project, cx, |groups| {
                             groups.toggle_folder(&id)
@@ -217,6 +245,7 @@ impl Shell {
                         }),
                     ),
             )
+            .children(decor)
             .into_any_element()
     }
 
