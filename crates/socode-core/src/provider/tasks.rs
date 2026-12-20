@@ -586,7 +586,7 @@ impl Protocol {
     fn track_claude_task(&mut self, id: &str, subtype: &str, value: &Value, patch: &Value) {
         let tasks = &mut self.activities.claude_tasks;
         match subtype {
-            "task_started" if !tasks.iter().any(|task| task.id == id) => {
+            "task_started" => {
                 let tool_use_id = text(&value["tool_use_id"]).map(str::to_owned);
                 let parent = tool_use_id
                     .as_deref()
@@ -596,6 +596,20 @@ impl Protocol {
                     .filter(|tool| tool.name == "Bash")
                     .and_then(|tool| serde_json::from_str::<Value>(&tool.input).ok())
                     .and_then(|input| text(&input["command"]).map(str::to_owned));
+                // Claude lists a new task in background_tasks_changed before
+                // its task_started, without the tool call: this fills in
+                // what that list could not say.
+                if let Some(task) = tasks.iter_mut().find(|task| task.id == id) {
+                    if task.tool_use_id.is_none() {
+                        task.workflow = tool_use_id
+                            .as_deref()
+                            .and_then(|id| self.activities.workflow_dirs.get(id).cloned());
+                        task.tool_use_id = tool_use_id;
+                    }
+                    task.parent = task.parent.take().or(parent);
+                    task.command = task.command.take().or(command);
+                    return;
+                }
                 tasks.push(BackgroundTask {
                     id: id.into(),
                     description: text(&value["description"])
@@ -1074,6 +1088,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tick(&mut p), Some(Vec::new()));
+    }
+    #[test]
+    fn a_task_listed_before_it_started_still_knows_its_command() {
+        // Claude's real order: the list first, without the tool call, then
+        // task_started with it.
+        let mut p = protocol(Kind::Claude);
+        p.frame(json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"metro-call","name":"Bash","input":{"command":"npx expo start --port 8081","run_in_background":true}}]}}), &mut Vec::new()).unwrap();
+        p.frame(json!({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"metro","task_type":"local_bash","description":"Start Metro"}]}), &mut Vec::new()).unwrap();
+        p.frame(json!({"type":"system","subtype":"task_started","task_id":"metro","tool_use_id":"metro-call","description":"Start Metro","task_type":"local_bash"}), &mut Vec::new()).unwrap();
+        let tasks = &p.activities.claude_tasks;
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].tool_use_id.as_deref(), Some("metro-call"));
+        assert_eq!(
+            tasks[0].command.as_deref(),
+            Some("npx expo start --port 8081")
+        );
     }
     #[test]
     fn the_agent_calls_own_heartbeats_are_not_child_steps() {
