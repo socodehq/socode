@@ -196,8 +196,14 @@ page and the consent screen, like an iOS purpose string:
   **required** for catalog submissions (store lint).
 - It is not part of the consent fingerprint: rewording a reason never asks
   again.
-- `since` = the SOCode version that ships it; older apps refuse it, so the
-  release that adds it must ship before the first store release.
+- `since` = the SOCode version that ships it (`capabilities::REASON_SINCE`).
+  Older apps refuse a manifest with it, which never matters for the store:
+  apps older than the store cannot install from the catalog at all, and the
+  floor check (§12.1) makes every store plugin declare at least that
+  version. It may ship in the same release as the store. The value assumes
+  the next tag after v0.1.16 is the one that ships it; if this lands in a
+  later release, raise `REASON_SINCE` (and `NEXT_RELEASE` in the `compat`
+  tests) to that version before tagging.
 
 ## 5. Catalog
 
