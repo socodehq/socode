@@ -324,6 +324,28 @@ mod tests {
     }
 
     #[test]
+    fn reasons_are_not_part_of_the_fingerprint() {
+        let bare = script(
+            r#"{"kind":"storage:own"},{"kind":"net","hosts":["a.com"]}"#,
+            "",
+        );
+        let explained = script(
+            r#"{"kind":"storage:own","reason":"Keeps your drafts."},
+               {"kind":"net","hosts":["a.com"],"reason":"Reads your issues."}"#,
+            "",
+        );
+        let context = Context {
+            content_hash: Some("x"),
+            ..Default::default()
+        };
+        assert_eq!(
+            fingerprint(&bare, &context),
+            fingerprint(&explained, &context)
+        );
+        assert!(access_growth(&bare, &explained).is_empty());
+    }
+
+    #[test]
     fn growth_counts_additions_only() {
         let old = script(
             r#"{"kind":"storage:own"},{"kind":"net","hosts":["a.com"]}"#,

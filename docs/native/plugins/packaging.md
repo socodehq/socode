@@ -148,9 +148,9 @@ from. It holds no consent and no enabled state.
 
 | Field | Meaning |
 |---|---|
-| `source.kind` | `folder`, `git`, `catalog` (later), `bundled` |
+| `source.kind` | `folder`, `git`, `catalog`, `bundled` |
 | `source.path` (git) | a sub-folder for repositories that hold several plugins |
-| `source.catalog` (catalog) | `{ url, commit }` of the catalog the release came from |
+| `catalog`, `serial`, `publisher` (catalog) | the catalog's URL, the serial of the plugin entry installed from, and the publisher it gave ([marketplace.md](marketplace.md) §5.2) |
 | `artifacts` | SHA-256 of downloaded native binaries, per target |
 | `installedAt` | first install; kept across updates, used to order conflicts (first installed wins a keybinding) |
 

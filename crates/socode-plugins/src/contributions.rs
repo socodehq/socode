@@ -46,6 +46,10 @@ pub struct Policy {
     pub binds_content: bool,
     /// New entries on update count as access growth and ask again.
     pub authority: bool,
+    /// The SOCode version that first reads the point. Derived from the
+    /// release tags on 2026-12-20 (the first tag whose policy table had
+    /// it); a new point gets the version of the next release.
+    pub since: &'static str,
 }
 
 impl Point {
@@ -72,40 +76,41 @@ impl Point {
 
     pub fn policy(self) -> Policy {
         use Tier::*;
-        let p = |key, min_tier, max, binds_content, authority| Policy {
+        let p = |key, min_tier, max, binds_content, authority, since| Policy {
             key,
             min_tier,
             max,
             binds_content,
             authority,
+            since,
         };
         match self {
-            Point::Themes => p("themes", Data, 32, false, false),
-            Point::Keybindings => p("keybindings", Data, 256, true, true),
-            Point::Commands => p("commands", Data, 256, false, true),
+            Point::Themes => p("themes", Data, 32, false, false, "0.1.0"),
+            Point::Keybindings => p("keybindings", Data, 256, true, true, "0.1.0"),
+            Point::Commands => p("commands", Data, 256, false, true, "0.1.0"),
             // Skills are instructions agents follow.
-            Point::Skills => p("skills", Data, 32, true, true),
+            Point::Skills => p("skills", Data, 32, true, true, "0.1.0"),
             // Starting an MCP server runs a program with the user's access.
-            Point::McpServers => p("mcpServers", Native, 8, true, true),
-            Point::NewFiles => p("newFiles", Data, 16, false, false),
-            Point::CustomEditors => p("customEditors", Web, 16, false, true),
-            Point::Events => p("events", Script, 16, false, true),
-            Point::StatusItems => p("statusItems", Script, 8, false, false),
-            Point::Settings => p("settings", Script, 64, false, false),
-            Point::Modes => p("modes", Script, 2, false, true),
+            Point::McpServers => p("mcpServers", Native, 8, true, true, "0.1.0"),
+            Point::NewFiles => p("newFiles", Data, 16, false, false, "0.1.0"),
+            Point::CustomEditors => p("customEditors", Web, 16, false, true, "0.1.0"),
+            Point::Events => p("events", Script, 16, false, true, "0.1.0"),
+            Point::StatusItems => p("statusItems", Script, 8, false, false, "0.1.0"),
+            Point::Settings => p("settings", Script, 64, false, false, "0.1.0"),
+            Point::Modes => p("modes", Script, 2, false, true, "0.1.0"),
             // A panel with an HTML `entry` is a `web` page; others are drawn
             // from a worker's tree and need `script`.
-            Point::Panels => p("panels", Web, 16, false, true),
-            Point::AgentTools => p("agentTools", Script, 64, false, true),
-            Point::Hooks => p("hooks", Script, 8, false, true),
-            Point::EditorProviders => p("editorProviders", Script, 16, false, true),
+            Point::Panels => p("panels", Web, 16, false, true, "0.1.0"),
+            Point::AgentTools => p("agentTools", Script, 64, false, true, "0.1.0"),
+            Point::Hooks => p("hooks", Script, 8, false, true, "0.1.0"),
+            Point::EditorProviders => p("editorProviders", Script, 16, false, true, "0.1.0"),
             // A language server is a program with the user's access.
-            Point::LanguageServers => p("languageServers", Native, 8, true, true),
+            Point::LanguageServers => p("languageServers", Native, 8, true, true, "0.1.0"),
             // A button runs one of the plugin's commands from a place in the
             // app's own screens.
-            Point::Buttons => p("buttons", Script, 32, false, true),
+            Point::Buttons => p("buttons", Script, 32, false, true, "0.1.16"),
             // Services other plugins call (`plugins.call`).
-            Point::Services => p("services", Script, 16, false, true),
+            Point::Services => p("services", Script, 16, false, true, "0.1.16"),
         }
     }
 }
@@ -1054,6 +1059,15 @@ mod tests {
 
     fn contributes(json: &str) -> Contributes {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn every_point_since_is_a_version() {
+        for point in Point::ALL {
+            crate::version::Version::parse(point.policy().since).unwrap();
+        }
+        assert_eq!(Point::Buttons.policy().since, "0.1.16");
+        assert_eq!(Point::Themes.policy().since, "0.1.0");
     }
 
     #[test]

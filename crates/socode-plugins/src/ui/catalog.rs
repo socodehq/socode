@@ -51,6 +51,11 @@ pub struct Component {
     pub value_control: bool,
     /// Pressable: no interactive control may sit inside it.
     pub pressable: bool,
+    /// The SOCode version that first draws it. Derived from the release
+    /// tags on 2026-12-20 (the first tag whose catalog had it): `c` gives
+    /// the first release's 0.1.0, and a later component is wrapped in
+    /// `added` with its release; a new one gets the next release's version.
+    pub since: &'static str,
 }
 
 pub const TONES: &[&str] = &["neutral", "accent", "success", "warning", "danger", "muted"];
@@ -153,6 +158,7 @@ const fn c(
         props,
         value_control: false,
         pressable: false,
+        since: "0.1.0",
     }
 }
 
@@ -163,6 +169,12 @@ const fn value(mut component: Component) -> Component {
 
 const fn pressable(mut component: Component) -> Component {
     component.pressable = true;
+    component
+}
+
+/// A component added after the first release, in release `since`.
+const fn added(since: &'static str, mut component: Component) -> Component {
+    component.since = since;
     component
 }
 
@@ -618,17 +630,20 @@ static CATALOG: &[Component] = &[
     // A live agent conversation of the user's, drawn by the host (ui.md
     // §7.6): its status, its latest reply as it streams, the tool running
     // and any approval waiting, with the conversation's own controls.
-    c(
-        "AgentView",
-        Children::None,
-        &["session"],
-        &[
-            ("width", P::Length),
-            ("height", P::Length),
-            ("session", P::String),
-            ("composer", P::Bool),
-            ("onOpen", P::Callback),
-        ],
+    added(
+        "0.1.16",
+        c(
+            "AgentView",
+            Children::None,
+            &["session"],
+            &[
+                ("width", P::Length),
+                ("height", P::Length),
+                ("session", P::String),
+                ("composer", P::Bool),
+                ("onOpen", P::Callback),
+            ],
+        ),
     ),
     c(
         "CodeView",
@@ -655,4 +670,18 @@ pub fn all() -> &'static [Component] {
 
 pub fn find(name: &str) -> Option<&'static Component> {
     all().iter().find(|c| c.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_since_is_a_version() {
+        for component in all() {
+            crate::version::Version::parse(component.since).unwrap();
+        }
+        assert_eq!(find("AgentView").unwrap().since, "0.1.16");
+        assert_eq!(find("Stack").unwrap().since, "0.1.0");
+    }
 }

@@ -16,6 +16,9 @@ name = "socode_plugins"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
+# Catalog signatures (Ed25519) and their base64 envelope.
+ring = "0.17"
+base64 = "0.22"
 
 [dev-dependencies]
 tempfile = "3"

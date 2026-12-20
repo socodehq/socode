@@ -55,6 +55,17 @@ pub enum Source {
         path: Option<String>,
     },
     Bundled,
+    /// A signed catalog (docs/native/plugins/marketplace.md §5.2). The
+    /// serial is the catalog file's serial at install time, kept for support;
+    /// it stays out of the identity so an update from the same catalog is
+    /// not a "moved" source.
+    Catalog {
+        /// The catalog's base URL.
+        catalog: String,
+        serial: u64,
+        /// The publisher the catalog gave (a GitHub login, folded).
+        publisher: String,
+    },
 }
 
 impl Source {
@@ -67,6 +78,9 @@ impl Source {
                 None => format!("git:{url}"),
             },
             Source::Bundled => "bundled".into(),
+            Source::Catalog {
+                catalog, publisher, ..
+            } => format!("catalog:{catalog}#{publisher}"),
         }
     }
 }
@@ -163,6 +177,61 @@ pub fn format_rfc3339(seconds: i64) -> String {
     )
 }
 
+/// Parses the one timestamp form this crate writes and the catalog signs:
+/// `YYYY-MM-DDTHH:MM:SSZ` (UTC, no fractions, no offsets), to unix seconds.
+/// Strict on purpose: expiry checks must not depend on a lenient parser's
+/// guess.
+pub fn parse_rfc3339(text: &str) -> Result<i64> {
+    let bad = || {
+        Error::invalid(format!(
+            "\"{text}\" is not a time like 2026-12-20T10:00:00Z"
+        ))
+    };
+    let b = text.as_bytes();
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
+        return Err(bad());
+    }
+    let number = |from: usize, to: usize| -> Result<i64> {
+        let part = &b[from..to];
+        if !part.iter().all(u8::is_ascii_digit) {
+            return Err(bad());
+        }
+        Ok(part
+            .iter()
+            .fold(0i64, |n, digit| n * 10 + i64::from(digit - b'0')))
+    };
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return Err(bad()),
+    };
+    if day < 1 || day > month_days || hour > 23 || minute > 59 || second > 59 {
+        return Err(bad());
+    }
+    // Days since 1970-01-01 from a civil date (Howard Hinnant's algorithm,
+    // the inverse of `format_rfc3339`).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Ok(days * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +281,88 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(newer.write(dir.path()).unwrap_err().code, "lockfile_newer");
+    }
+
+    #[test]
+    fn parses_dates_strictly_and_round_trips() {
+        for seconds in [
+            0,
+            951_782_400,
+            1_795_888_931,
+            4_107_542_399,
+            -86_400,
+            1_798_761_600,
+        ] {
+            assert_eq!(parse_rfc3339(&format_rfc3339(seconds)).unwrap(), seconds);
+        }
+        assert_eq!(
+            parse_rfc3339("2026-11-28T18:02:11Z").unwrap(),
+            1_795_888_931
+        );
+        for bad in [
+            "",
+            "2026-11-28T18:02:11",
+            "2026-11-28T18:02:11+00:00",
+            "2026-11-28T18:02:11.5Z",
+            "2026-11-28 18:02:11Z",
+            "2026-13-01T00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2026-01-00T00:00:00Z",
+            "2026-01-01T24:00:00Z",
+            "2026-01-01T00:60:00Z",
+            "2026-01-01T00:00:60Z",
+            "2026-1-01T00:00:00Z",
+            "+026-01-01T00:00:00Z",
+            "2026-11-28t18:02:11z",
+        ] {
+            assert!(parse_rfc3339(bad).is_err(), "{bad}");
+        }
+        assert!(parse_rfc3339("2024-02-29T00:00:00Z").is_ok());
+        assert!(parse_rfc3339("2000-02-29T00:00:00Z").is_ok());
+        assert!(parse_rfc3339("1900-02-29T00:00:00Z").is_err());
+    }
+
+    #[test]
+    fn catalog_source_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = Source::Catalog {
+            catalog: "https://plugins.socode.dev/v1/".into(),
+            serial: 42,
+            publisher: "acme".into(),
+        };
+        assert_eq!(
+            source.identity(),
+            "catalog:https://plugins.socode.dev/v1/#acme"
+        );
+        let json = serde_json::to_value(&source).unwrap();
+        assert_eq!(json["kind"], "catalog");
+        assert_eq!(json["serial"], 42);
+        let mut lock = Lockfile::default();
+        lock.plugins.insert(
+            "acme.linear-issues".into(),
+            Entry {
+                version: "1.2.0".into(),
+                execution: Tier::Script,
+                content_hash: "ab".repeat(32),
+                source: source.clone(),
+                artifacts: BTreeMap::new(),
+                installed_at: "2026-12-20T10:00:00Z".into(),
+                updated_at: "2026-12-20T10:00:00Z".into(),
+                extra: BTreeMap::new(),
+            },
+        );
+        lock.write(dir.path()).unwrap();
+        let again = Lockfile::read(dir.path()).unwrap();
+        assert_eq!(again, lock);
+        assert_eq!(again.plugins["acme.linear-issues"].source, source);
+        // A newer serial from the same catalog is the same source.
+        let newer = Source::Catalog {
+            catalog: "https://plugins.socode.dev/v1/".into(),
+            serial: 43,
+            publisher: "acme".into(),
+        };
+        assert_eq!(newer.identity(), source.identity());
     }
 
     #[test]

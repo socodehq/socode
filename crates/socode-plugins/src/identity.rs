@@ -44,8 +44,13 @@ pub enum Origin {
     Git { url: String },
     /// Shipped inside SOCode.
     Bundled,
-    /// The official catalog (later).
+    /// The official catalog. Same as `Catalog { official: true }` for a
+    /// plugin the catalog lists under `socode`.
     Official,
+    /// A signed catalog entry: the publisher is the author's GitHub login
+    /// from the entry the review approved (marketplace.md §3), never the
+    /// manifest. Only the official catalog may give a reserved publisher.
+    Catalog { publisher: String, official: bool },
 }
 
 /// The publisher for a plugin from `origin`.
@@ -56,17 +61,33 @@ pub fn publisher_for(origin: &Origin) -> Result<String> {
         Origin::Git { url } => {
             let owner = git_owner(url)
                 .ok_or_else(|| Error::invalid(format!("cannot tell the owner of \"{url}\"")))?;
-            let publisher = fold_publisher(&owner);
-            check_slug("publisher", &publisher)?;
-            if is_reserved(&publisher) {
-                return Err(Error::new(
-                    "publisher_reserved",
-                    format!("the publisher \"{publisher}\" is reserved for official plugins"),
-                ));
+            unreserved(fold_publisher(&owner))
+        }
+        Origin::Catalog {
+            publisher,
+            official,
+        } => {
+            let publisher = fold_publisher(publisher);
+            if *official {
+                check_slug("publisher", &publisher)?;
+                Ok(publisher)
+            } else {
+                unreserved(publisher)
             }
-            Ok(publisher)
         }
     }
+}
+
+/// A checked publisher that is not reserved for official plugins.
+fn unreserved(publisher: String) -> Result<String> {
+    check_slug("publisher", &publisher)?;
+    if is_reserved(&publisher) {
+        return Err(Error::new(
+            "publisher_reserved",
+            format!("the publisher \"{publisher}\" is reserved for official plugins"),
+        ));
+    }
+    Ok(publisher)
 }
 
 pub fn is_reserved(publisher: &str) -> bool {
@@ -155,6 +176,29 @@ mod tests {
             "publisher_reserved"
         );
         assert!(git("file:///tmp/x").is_err());
+    }
+
+    #[test]
+    fn catalog_publisher_is_the_folded_login() {
+        let catalog = |publisher: &str, official: bool| {
+            publisher_for(&Origin::Catalog {
+                publisher: publisher.into(),
+                official,
+            })
+        };
+        assert_eq!(catalog("Acme_Inc", false).unwrap(), "acme-inc");
+        assert_eq!(catalog("socode", true).unwrap(), "socode");
+        // The official catalog lists community authors as well.
+        assert_eq!(catalog("acme", true).unwrap(), "acme");
+        for reserved in ["socode", "SOCode", "socode-labs", "github"] {
+            assert_eq!(
+                catalog(reserved, false).unwrap_err().code,
+                "publisher_reserved",
+                "{reserved}"
+            );
+        }
+        assert!(catalog("", true).is_err());
+        assert!(catalog("a/b", false).is_err());
     }
 
     #[test]

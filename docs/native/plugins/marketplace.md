@@ -1,4 +1,4 @@
-# Plugins: marketplace (proposal)
+# Plugins: the store (marketplace)
 
 Status: design decided 2026-12-20 (§16).
 Nothing here is built. It is phase P5 of
@@ -160,7 +160,6 @@ never changes the content hash or asks for consent again:
   "$schema": "https://socode.dev/schemas/socode-store-1.json",
   "tagline": "Your Linear issues beside the code.",
   "maintainers": ["acme", "jdoe"],
-  "categories": ["productivity"],
   "build": { "kind": "npm", "node": "22", "script": "build" },
   "video": { "path": "images/demo.mp4", "poster": "images/demo.png" },
   "support": "https://github.com/acme/linear-issues/issues",
@@ -168,9 +167,17 @@ never changes the content hash or asks for consent again:
 }
 ```
 
-- `build.kind`: `none` (data and web), `npm` (script bundle), `go`,
-  `rust`, `zig`, with pinned toolchain versions. CI images exist only for
-  these; anything else asks for a reviewer.
+- Categories and keywords stay in the manifest (manifest.md §13 extras);
+  `store.json` does not repeat them.
+- `build.kind`: `none` (shipped as written), `npm` (`web` or `script`
+  bundles: `npm ci --ignore-scripts`, then `npm run <script>`, default
+  `build`), `go`, `rust`, `zig` (`native` only), each with its pinned
+  toolchain version (`"node": "22"`, `"go": "1.23"`). CI images exist only
+  for these; anything else asks for a reviewer.
+- `maintainers` are GitHub logins; `support` is an `https` URL or a
+  `mailto:` address; `video` is MP4 or WebM up to 20 MiB with a poster.
+- Unknown fields are errors (the file is the author's, checked by
+  `socode_plugins::store`).
 - `pricing` is reserved (§14); only `free` is accepted now.
 
 ### 4.4 Capability reasons (manifest addition)
@@ -263,6 +270,37 @@ A TUF-style chain, small enough to do by hand:
 - Losing the catalog key means rotating it with the root key; losing the root
   key means a SOCode release.
 
+Wire format (`socode_plugins::catalog::{signed, trust}`):
+
+- Every signed file is an envelope `{ "payload": "<base64 of the JSON
+  payload>", "signatures": [{ "keyId", "sig" }] }` (at most 8 MiB and 8
+  signatures). Signing the payload's exact bytes means no JSON
+  canonicalization is needed.
+- A signature covers `socode-catalog-v1\0<type>\0<payload>`, where
+  `<type>` is the payload's `type` (`root`, `index`, `plugin`, `featured`,
+  `killlist`), so a signed file of one kind cannot pass for another.
+- Keys are 32-byte Ed25519 public keys in base64; a `keyId` is the first 16
+  hex characters of SHA-256 over the key bytes. It only picks which key to
+  try; verification always uses the full key.
+- `root` payload: `serial`, `expires`, `threshold`, `rootKeys`, and
+  `catalogKeys` each with its own `expires`. A new root needs `threshold`
+  signatures from the current root's keys **and** from its own, and a
+  higher serial. A fresh app starts from the pinned keys and walks every
+  root up to the current one, so the catalog serves them all as
+  `roots/<serial>.json`. Root expiry is checked when a file is verified, not
+  while walking, so an old app can still catch up.
+- The app remembers, per file (`index`, `plugin:<key>`, …), the last serial
+  and the SHA-256 of its payload: a lower serial is a rollback, and the
+  same serial with different bytes is refused too.
+- The shelf decides which publisher a key may have: `official` gives
+  `socode` (and is honored only from the built-in official catalog),
+  `community` the author's folded GitHub login, `private` any publisher that
+  is not reserved. An entry that breaks this is skipped.
+- Catalog payloads ignore unknown fields (they are signed and only grow);
+  a release with a capability kind this SOCode does not know is skipped,
+  since it could not be enforced; artifacts for unknown targets are dropped;
+  pricing other than `free` skips the entry.
+
 ### 5.2 How the app uses it
 
 - `CatalogService` in `socode-core` keeps the last good, verified catalog in
@@ -275,7 +313,9 @@ A TUF-style chain, small enough to do by hand:
   no symlinks, no absolute or `..` paths), then inspect, which refuses a
   hash, execution or capability list different from the signed release.
 - Lockfile: `source.kind: "catalog"` with `{ "catalog": "<url>", "serial",
-  "publisher" }`.
+  "publisher" }`; its identity for the access-growth rule is
+  `catalog:<url>#<publisher>` (the serial is left out, so an update from the
+  same catalog is not a moved source).
 - Several catalogs: the official one is built in; `plugins.catalogs` lists
   others as `{ url, rootKey }` (a company's private store, §10.3).
 
@@ -721,7 +761,8 @@ installs or loads it.
   capability, contribution point, host method, event, hook and UI component
   has a `since` version in the crate's tables. CI computes the highest
   `since` the plugin uses and **fails the PR** if `engines.socode` is lower
-  ("uses `agents.usage`, added in 0.1.14; set engines.socode to >=0.1.14").
+  ("uses host method `agents.usage`, added in SOCode 0.1.16; set
+  engines.socode to \">=0.1.16\"").
   `plugin validate --store` prints the same locally. For `script` plugins
   the host methods come from the bundle's static pass (§6.2); for `native`
   ones from the smoke test's recorded calls. A plugin therefore cannot claim
@@ -808,7 +849,7 @@ Not built now. What the design keeps open:
 
 | Step | Delivers | Proven by |
 |---|---|---|
-| M1 Catalog | `socode-plugins`: catalog and kill list types, signature chain, `reason`, `store.json`; `socode-core` `CatalogService` and the `catalog` source; R2 + Worker serving static signed files; `socodehq/official-plugins` with CI build and publish | Dracula, Excalidraw and agent-guard installed from the catalog in a release build |
+| M1 Catalog | `socode-plugins` (done 2026-12-20): catalog and kill list types, signature chain, release selection, risk level, `reason`, `store.json` and the store lint, real `since` tables and the SOCode floor check (`compat`). Still to do: `socode-core` `CatalogService` and the `catalog` source; R2 + Worker serving static signed files; `socodehq/official-plugins` with CI build and publish | Dracula, Excalidraw and agent-guard installed from the catalog in a release build |
 | M2 Store | the native store (§9), the website at `socode.dev/plugins`, deep links, download counts, update checks and auto-update | install from the website button |
 | M3 Community | `socodehq/community-plugins`, store lint, reproducible builds, smoke test runner, AI review note, `plugin publish`, reviewer guide, report button, kill list in use | a first outside author's plugin, reviewed and listed |
 | M4 Accounts | GitHub sign-in, ratings and reviews, verified authors, author page with install charts | — |

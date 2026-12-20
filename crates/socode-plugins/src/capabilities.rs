@@ -170,6 +170,48 @@ impl Kind {
         }
     }
 
+    /// The SOCode version that first grants the kind. Derived from the
+    /// release tags on 2026-12-20 (the first tag whose `Kind` had it); a new
+    /// kind gets the version of the next release.
+    pub fn since(self) -> &'static str {
+        match self {
+            Kind::BrowserControl
+            | Kind::DbWrite
+            | Kind::AppSettings
+            | Kind::AgentTranscripts
+            | Kind::AgentControl
+            | Kind::WorkspaceWorktrees
+            | Kind::PluginsCall => "0.1.16",
+            Kind::WorkspaceRead
+            | Kind::WorkspaceWrite
+            | Kind::FsRead
+            | Kind::FsWrite
+            | Kind::Net
+            | Kind::ProcessRun
+            | Kind::TerminalOpen
+            | Kind::TerminalRead
+            | Kind::TerminalSend
+            | Kind::RunRead
+            | Kind::RunControl
+            | Kind::CodeRead
+            | Kind::AgentRead
+            | Kind::AgentLaunch
+            | Kind::AgentTools
+            | Kind::AgentHooks
+            | Kind::EditorRead
+            | Kind::EditorWrite
+            | Kind::BrowserRead
+            | Kind::BrowserOpen
+            | Kind::DbRead
+            | Kind::NotificationsShow
+            | Kind::ClipboardRead
+            | Kind::ClipboardWrite
+            | Kind::Storage
+            | Kind::Secrets
+            | Kind::Settings => "0.1.0",
+        }
+    }
+
     pub fn scope(self) -> Scope {
         match self {
             Kind::FsRead | Kind::FsWrite => Scope::Paths,
@@ -245,6 +287,11 @@ pub struct Capability {
     pub programs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<String>,
+    /// Why the plugin needs it, shown under its line on the store page and
+    /// the consent screen (marketplace.md §4.4). Not part of `canonical()`,
+    /// so rewording it never asks for consent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl Capability {
@@ -255,6 +302,7 @@ impl Capability {
             hosts: Vec::new(),
             programs: Vec::new(),
             plugins: Vec::new(),
+            reason: None,
         }
     }
 
@@ -279,6 +327,11 @@ impl Capability {
 
 pub const MAX_CAPABILITIES: usize = 32;
 const MAX_SCOPES: usize = 32;
+/// Longest `reason`, in characters after trimming.
+pub const MAX_REASON_CHARS: usize = 160;
+/// The SOCode version that first reads a capability's `reason`; older ones
+/// refuse it as an unknown field.
+pub const REASON_SINCE: &str = "0.1.17";
 
 /// Path roots a `paths` scope may start with. A scope names a folder (or a
 /// file) and covers everything under it; there are no globs.
@@ -333,6 +386,9 @@ pub fn validate(capabilities: &[Capability], tier: Tier) -> Result<()> {
                 kind.name()
             )));
         }
+        if let Some(reason) = &capability.reason {
+            check_reason(kind, reason)?;
+        }
         if wanted {
             if values.is_empty() || values.len() > MAX_SCOPES {
                 return Err(Error::invalid(format!(
@@ -350,6 +406,25 @@ pub fn validate(capabilities: &[Capability], tier: Tier) -> Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// A reason is one line of 1–160 characters (after trimming) without
+/// control characters.
+fn check_reason(kind: Kind, reason: &str) -> Result<()> {
+    let count = reason.trim().chars().count();
+    if count == 0 || count > MAX_REASON_CHARS {
+        return Err(Error::invalid(format!(
+            "the reason for {} must be 1 to {MAX_REASON_CHARS} characters",
+            kind.name()
+        )));
+    }
+    if reason.chars().any(char::is_control) {
+        return Err(Error::invalid(format!(
+            "the reason for {} must be one line without control characters",
+            kind.name()
+        )));
     }
     Ok(())
 }
@@ -560,6 +635,47 @@ mod tests {
             cap(call).canonical(),
             "plugins:call[acme.base,local.formatter]"
         );
+    }
+
+    #[test]
+    fn reasons_are_one_short_line_and_stay_out_of_canonical() {
+        let ok = |json: &str| validate(&[cap(json)], Tier::Script).is_ok();
+        let with = cap(
+            r#"{"kind":"net","hosts":["api.linear.app"],"reason":"Reads your Linear issues."}"#,
+        );
+        assert_eq!(with.reason.as_deref(), Some("Reads your Linear issues."));
+        assert!(validate(std::slice::from_ref(&with), Tier::Script).is_ok());
+        let mut without = with.clone();
+        without.reason = None;
+        assert_eq!(with.canonical(), without.canonical());
+        assert!(!serde_json::to_string(&without).unwrap().contains("reason"));
+
+        assert!(ok(&format!(
+            r#"{{"kind":"storage:own","reason":"{}"}}"#,
+            "a".repeat(MAX_REASON_CHARS)
+        )));
+        assert!(ok(&format!(
+            r#"{{"kind":"storage:own","reason":"  {}  "}}"#,
+            "a".repeat(MAX_REASON_CHARS)
+        )));
+        assert!(!ok(&format!(
+            r#"{{"kind":"storage:own","reason":"{}"}}"#,
+            "a".repeat(MAX_REASON_CHARS + 1)
+        )));
+        assert!(!ok(r#"{"kind":"storage:own","reason":"   "}"#));
+        assert!(!ok(r#"{"kind":"storage:own","reason":""}"#));
+        assert!(!ok(r#"{"kind":"storage:own","reason":"two\nlines"}"#));
+        assert!(!ok(r#"{"kind":"storage:own","reason":"a\ttab"}"#));
+        assert!(!ok(r#"{"kind":"storage:own","reason":"bell\u0007"}"#));
+    }
+
+    #[test]
+    fn every_since_is_a_version() {
+        for kind in Kind::ALL {
+            crate::version::Version::parse(kind.since()).unwrap();
+        }
+        assert_eq!(Kind::AgentControl.since(), "0.1.16");
+        assert_eq!(Kind::Storage.since(), "0.1.0");
     }
 
     #[test]

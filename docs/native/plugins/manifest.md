@@ -34,7 +34,7 @@ not understand.
 | `env` | string[] | no | 0.1.0 | `native` only. See [§6](#6-env). |
 | `contributes` | object | no | 0.1.0 | See [contribution-points.md](contribution-points.md). |
 | `capabilities` | object[] | no | 0.1.0 | See [§7](#7-capabilities). At most 32. |
-| `requires` | string[] | no | 0.1.0 | Plugin keys (`<publisher>.<id>`) that must be on for this plugin to run; at most 16, not its own. See [§7.1](#71-requires). |
+| `requires` | string[] | no | 0.1.16 | Plugin keys (`<publisher>.<id>`) that must be on for this plugin to run; at most 16, not its own. See [§7.1](#71-requires). |
 | `limits` | object | no | 0.1.0 | `script`: `{ "memoryMiB": 16–256 }` (default 64), the QuickJS heap. `native`: `{ "memoryMiB": 128–16384, "cpuPercent": 25–800 }` (defaults 2048 and 100), the program and every process it starts; CPU is in percent of one core, averaged over a minute. Over memory on two samples in a row (2 s apart) stops the worker; over CPU lowers its priority, then stops it (see [security.md](security.md) §8). Refused on other tiers. |
 | `isolate` | boolean | no | 0.1.0 | `script` only: run this plugin in its own `plugin-host` process. |
 | `icon` | string | no | 0.1.0 | See [§8](#8-images). |
@@ -43,12 +43,21 @@ not understand.
 | `keywords` | string[] | no | 0.1.0 | At most 16, each 1–32 printable characters; used by search. |
 | `categories` | string[] | no | 0.1.0 | From a closed set: `themes`, `editors`, `languages`, `agents`, `cloud`, `data`, `productivity`, `other`. |
 
-Every field and every enum value carries a `since` version in the schema
-(`x-socode-since`). `socode-gpui plugin validate` computes the newest `since` the
-manifest actually uses and refuses an `engines.socode` lower than that, so an
-older SOCode can always answer "needs SOCode x.y" instead of failing to parse.
-At run time this floor is not enforced: a manifest the running host parses is
-loaded.
+Every field carries a `since` version: the SOCode release that first reads
+it. So do capability kinds, a capability's `reason`, contribution points,
+host methods, events, hooks and UI components, each in its table in the
+`socode-plugins` crate (`manifest::FIELD_SINCE`, `Kind::since`,
+`capabilities::REASON_SINCE`, `Policy::since`, `host_api::METHODS`,
+`host_api::EVENT_SINCE`, `hooks::HOOK_SINCE`, `ui::catalog`). The values up
+to 0.1.16 were derived from the release tags on 2026-12-20; anything added
+later carries the version of the release that ships it.
+`compat::check_engine` computes the newest `since` the plugin actually uses
+(for host methods and components, from the script bundle's static pass or a
+native smoke test) and refuses an `engines.socode` lower than that, e.g.
+``uses host method `agents.usage`, added in SOCode 0.1.16; set engines.socode to ">=0.1.16"``,
+so an older SOCode can always answer "needs
+SOCode x.y" instead of failing to parse (marketplace.md §12.1). At run time
+this floor is not enforced: a manifest the running host parses is loaded.
 
 ## 2. Identity
 
@@ -243,6 +252,22 @@ without it:
   { "kind": "notifications:show" }
 ]
 ```
+
+Every capability may carry a `reason` (since 0.1.17), shown under its line
+on the store page and the consent screen:
+
+```json
+"capabilities": [
+  { "kind": "net", "hosts": ["api.linear.app"], "reason": "Reads and updates your Linear issues." },
+  { "kind": "secrets:own", "reason": "Keeps your Linear API key in the keychain." }
+]
+```
+
+A reason is one line of 1–160 characters after trimming, with no control
+characters. It is optional for folders and Git; the store requires one per
+capability (marketplace.md §4.4). It is not part of the consent fingerprint:
+rewording or adding a reason never asks again. Using it raises the plugin's
+minimum SOCode to 0.1.17.
 
 Kinds scoped by `paths`, `hosts` or `programs` are `script`-only. A
 `native` plugin already reaches the file system, network and processes

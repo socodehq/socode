@@ -23,6 +23,28 @@ pub const TOOL_AFTER: &str = "agent.tool.after";
 pub const SAVE_BEFORE: &str = "editor.save.before";
 pub const TERMINAL_SEND: &str = "terminal.send";
 
+/// The SOCode version that first runs each hook. Derived from the release
+/// tags on 2026-12-20 (the first tag whose `HOOKS` had it); a new hook gets
+/// the version of the next release.
+pub const HOOK_SINCE: &[(&str, &str)] = &[
+    (LAUNCH_BEFORE, "0.1.16"),
+    (WORKTREE_CREATE_BEFORE, "0.1.16"),
+    (WORKTREE_CREATE_AFTER, "0.1.16"),
+    (PROMPT_BEFORE, "0.1.0"),
+    (TOOL_BEFORE, "0.1.0"),
+    (TOOL_AFTER, "0.1.0"),
+    (SAVE_BEFORE, "0.1.0"),
+    (TERMINAL_SEND, "0.1.0"),
+];
+
+/// The SOCode version that first runs `hook`, `None` for an unknown hook.
+pub fn since(hook: &str) -> Option<&'static str> {
+    HOOK_SINCE
+        .iter()
+        .find(|(name, _)| *name == hook)
+        .map(|(_, since)| *since)
+}
+
 /// Longest reason kept from a plugin's answer.
 const MAX_REASON_CHARS: usize = 500;
 
@@ -207,6 +229,16 @@ mod tests {
 
     fn plugins(list: &[(&str, HookFailure)]) -> Vec<(String, HookFailure)> {
         list.iter().map(|(k, f)| ((*k).to_owned(), *f)).collect()
+    }
+
+    #[test]
+    fn every_hook_has_its_since() {
+        for hook in crate::contributions::HOOKS {
+            assert!(since(hook).is_some(), "{hook}");
+        }
+        assert_eq!(HOOK_SINCE.len(), crate::contributions::HOOKS.len());
+        assert_eq!(since(LAUNCH_BEFORE), Some("0.1.16"));
+        assert_eq!(since("made.up"), None);
     }
 
     #[test]

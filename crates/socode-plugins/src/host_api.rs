@@ -21,130 +21,172 @@ pub struct Method {
     pub since: &'static str,
 }
 
-const fn method(name: &'static str, capability: Option<Kind>, mutation: bool) -> Method {
+const fn method(
+    name: &'static str,
+    capability: Option<Kind>,
+    mutation: bool,
+    since: &'static str,
+) -> Method {
     Method {
         name,
         capability,
         min_tier: Tier::Script,
         mutation,
-        since: "0.1.0",
+        since,
     }
 }
 
 /// API 1 as served today. Methods in host-api.md that are not here answer
 /// `unknown_method` until they land.
+///
+/// The `since` values were derived from the release tags on 2026-12-20 (the
+/// first tag whose table had the method). A new method gets the version of
+/// the next release.
 pub const METHODS: &[Method] = &[
-    method("workspace.readContext", Some(Kind::WorkspaceRead), false),
-    method("notifications.show", Some(Kind::NotificationsShow), false),
-    method("clipboard.write", Some(Kind::ClipboardWrite), true),
-    method("storage.get", Some(Kind::Storage), false),
-    method("storage.set", Some(Kind::Storage), true),
-    method("storage.delete", Some(Kind::Storage), true),
-    method("storage.keys", Some(Kind::Storage), false),
-    method("settings.get", Some(Kind::Settings), false),
-    method("statusItem.update", None, true),
-    method("fs.stat", Some(Kind::FsRead), false),
-    method("fs.readDir", Some(Kind::FsRead), false),
-    method("fs.readText", Some(Kind::FsRead), false),
-    method("fs.readBytes", Some(Kind::FsRead), false),
-    method("fs.writeText", Some(Kind::FsWrite), true),
-    method("fs.writeBytes", Some(Kind::FsWrite), true),
-    method("fs.rename", Some(Kind::FsWrite), true),
-    method("fs.delete", Some(Kind::FsWrite), true),
-    method("net.fetch", Some(Kind::Net), true),
-    method("process.run", Some(Kind::ProcessRun), true),
-    method("secrets.get", Some(Kind::Secrets), false),
-    method("secrets.set", Some(Kind::Secrets), true),
-    method("secrets.delete", Some(Kind::Secrets), true),
+    method(
+        "workspace.readContext",
+        Some(Kind::WorkspaceRead),
+        false,
+        "0.1.0",
+    ),
+    method(
+        "notifications.show",
+        Some(Kind::NotificationsShow),
+        false,
+        "0.1.0",
+    ),
+    method("clipboard.write", Some(Kind::ClipboardWrite), true, "0.1.0"),
+    method("storage.get", Some(Kind::Storage), false, "0.1.0"),
+    method("storage.set", Some(Kind::Storage), true, "0.1.0"),
+    method("storage.delete", Some(Kind::Storage), true, "0.1.0"),
+    method("storage.keys", Some(Kind::Storage), false, "0.1.0"),
+    method("settings.get", Some(Kind::Settings), false, "0.1.0"),
+    method("statusItem.update", None, true, "0.1.0"),
+    method("fs.stat", Some(Kind::FsRead), false, "0.1.0"),
+    method("fs.readDir", Some(Kind::FsRead), false, "0.1.0"),
+    method("fs.readText", Some(Kind::FsRead), false, "0.1.0"),
+    method("fs.readBytes", Some(Kind::FsRead), false, "0.1.0"),
+    method("fs.writeText", Some(Kind::FsWrite), true, "0.1.0"),
+    method("fs.writeBytes", Some(Kind::FsWrite), true, "0.1.0"),
+    method("fs.rename", Some(Kind::FsWrite), true, "0.1.0"),
+    method("fs.delete", Some(Kind::FsWrite), true, "0.1.0"),
+    method("net.fetch", Some(Kind::Net), true, "0.1.0"),
+    method("process.run", Some(Kind::ProcessRun), true, "0.1.0"),
+    method("secrets.get", Some(Kind::Secrets), false, "0.1.0"),
+    method("secrets.set", Some(Kind::Secrets), true, "0.1.0"),
+    method("secrets.delete", Some(Kind::Secrets), true, "0.1.0"),
     // Served by the app's UI side (`socode-gpui` `plugin_api`).
-    method("project.list", Some(Kind::WorkspaceRead), false),
-    method("workspace.openFile", Some(Kind::WorkspaceWrite), true),
-    method("workspace.reveal", Some(Kind::WorkspaceWrite), true),
-    method("workspace.openUrl", Some(Kind::BrowserOpen), true),
-    method("terminal.open", Some(Kind::TerminalOpen), true),
+    method("project.list", Some(Kind::WorkspaceRead), false, "0.1.0"),
+    method(
+        "workspace.openFile",
+        Some(Kind::WorkspaceWrite),
+        true,
+        "0.1.0",
+    ),
+    method(
+        "workspace.reveal",
+        Some(Kind::WorkspaceWrite),
+        true,
+        "0.1.0",
+    ),
+    method("workspace.openUrl", Some(Kind::BrowserOpen), true, "0.1.0"),
+    method("terminal.open", Some(Kind::TerminalOpen), true, "0.1.0"),
     // `terminal:open` (own terminals) or `terminal:read` (all): the
     // handler decides.
-    method("terminal.list", None, false),
+    method("terminal.list", None, false, "0.1.0"),
     // `terminal:open` for its own terminals, `terminal:send` for others.
-    method("terminal.send", None, true),
-    method("terminal.read", Some(Kind::TerminalRead), false),
-    method("terminal.focus", Some(Kind::TerminalOpen), true),
-    method("terminal.close", Some(Kind::TerminalOpen), true),
-    method("run.list", Some(Kind::RunRead), false),
-    method("run.output", Some(Kind::RunRead), false),
-    method("run.start", Some(Kind::RunControl), true),
-    method("run.stop", Some(Kind::RunControl), true),
-    method("code.diagnostics", Some(Kind::CodeRead), false),
-    method("code.symbols", Some(Kind::CodeRead), false),
-    method("code.definition", Some(Kind::CodeRead), false),
-    method("code.references", Some(Kind::CodeRead), false),
-    method("code.hover", Some(Kind::CodeRead), false),
-    method("editor.documents", Some(Kind::EditorRead), false),
-    method("editor.read", Some(Kind::EditorRead), false),
-    method("editor.edit", Some(Kind::EditorWrite), true),
-    method("editor.decorate", Some(Kind::EditorWrite), true),
-    method("agents.providers", Some(Kind::AgentRead), false),
-    method("agents.sessions", Some(Kind::AgentRead), false),
-    method("agents.launch", Some(Kind::AgentLaunch), true),
-    method("agents.send", Some(Kind::AgentLaunch), true),
+    method("terminal.send", None, true, "0.1.0"),
+    method("terminal.read", Some(Kind::TerminalRead), false, "0.1.0"),
+    method("terminal.focus", Some(Kind::TerminalOpen), true, "0.1.0"),
+    method("terminal.close", Some(Kind::TerminalOpen), true, "0.1.0"),
+    method("run.list", Some(Kind::RunRead), false, "0.1.0"),
+    method("run.output", Some(Kind::RunRead), false, "0.1.0"),
+    method("run.start", Some(Kind::RunControl), true, "0.1.0"),
+    method("run.stop", Some(Kind::RunControl), true, "0.1.0"),
+    method("code.diagnostics", Some(Kind::CodeRead), false, "0.1.0"),
+    method("code.symbols", Some(Kind::CodeRead), false, "0.1.0"),
+    method("code.definition", Some(Kind::CodeRead), false, "0.1.0"),
+    method("code.references", Some(Kind::CodeRead), false, "0.1.0"),
+    method("code.hover", Some(Kind::CodeRead), false, "0.1.0"),
+    method("editor.documents", Some(Kind::EditorRead), false, "0.1.0"),
+    method("editor.read", Some(Kind::EditorRead), false, "0.1.0"),
+    method("editor.edit", Some(Kind::EditorWrite), true, "0.1.0"),
+    method("editor.decorate", Some(Kind::EditorWrite), true, "0.1.0"),
+    method("agents.providers", Some(Kind::AgentRead), false, "0.1.0"),
+    method("agents.sessions", Some(Kind::AgentRead), false, "0.1.0"),
+    method("agents.launch", Some(Kind::AgentLaunch), true, "0.1.0"),
+    method("agents.send", Some(Kind::AgentLaunch), true, "0.1.0"),
     // Views (P3): streams feed `LogView`, `Table` and `Terminal`; dialogs
     // and confirms are modal over the view that asks.
-    method("stream.open", None, false),
-    method("ui.dialog", None, false),
-    method("ui.confirm", None, false),
+    method("stream.open", None, false, "0.1.0"),
+    method("ui.dialog", None, false, "0.1.0"),
+    method("ui.confirm", None, false, "0.1.0"),
     // The project's browser tabs (`browser:read` to look, `browser:control`
     // to act).
-    method("browser.tabs", Some(Kind::BrowserRead), false),
-    method("browser.read", Some(Kind::BrowserRead), false),
-    method("browser.snapshot", Some(Kind::BrowserRead), false),
-    method("browser.goto", Some(Kind::BrowserControl), true),
-    method("browser.click", Some(Kind::BrowserControl), true),
-    method("browser.fill", Some(Kind::BrowserControl), true),
-    method("browser.press", Some(Kind::BrowserControl), true),
-    method("browser.eval", Some(Kind::BrowserControl), true),
+    method("browser.tabs", Some(Kind::BrowserRead), false, "0.1.16"),
+    method("browser.read", Some(Kind::BrowserRead), false, "0.1.16"),
+    method("browser.snapshot", Some(Kind::BrowserRead), false, "0.1.16"),
+    method("browser.goto", Some(Kind::BrowserControl), true, "0.1.16"),
+    method("browser.click", Some(Kind::BrowserControl), true, "0.1.16"),
+    method("browser.fill", Some(Kind::BrowserControl), true, "0.1.16"),
+    method("browser.press", Some(Kind::BrowserControl), true, "0.1.16"),
+    method("browser.eval", Some(Kind::BrowserControl), true, "0.1.16"),
     // Database connections: reads, and writes the user approves.
-    method("db.sources", Some(Kind::DbRead), false),
-    method("db.query", Some(Kind::DbRead), false),
-    method("db.execute", Some(Kind::DbWrite), true),
+    method("db.sources", Some(Kind::DbRead), false, "0.1.16"),
+    method("db.query", Some(Kind::DbRead), false, "0.1.16"),
+    method("db.execute", Some(Kind::DbWrite), true, "0.1.16"),
     // The app's theme and appearance settings.
-    method("app.themes", None, false),
-    method("app.theme.get", None, false),
-    method("app.theme.set", Some(Kind::AppSettings), true),
-    method("app.settings.get", Some(Kind::AppSettings), false),
-    method("app.settings.set", Some(Kind::AppSettings), true),
+    method("app.themes", None, false, "0.1.16"),
+    method("app.theme.get", None, false, "0.1.16"),
+    method("app.theme.set", Some(Kind::AppSettings), true, "0.1.16"),
+    method("app.settings.get", Some(Kind::AppSettings), false, "0.1.16"),
+    method("app.settings.set", Some(Kind::AppSettings), true, "0.1.16"),
     // Agent conversations' contents.
-    method("agents.transcript", Some(Kind::AgentTranscripts), false),
+    method(
+        "agents.transcript",
+        Some(Kind::AgentTranscripts),
+        false,
+        "0.1.16",
+    ),
     // Steering conversations, and one-off questions to a model.
-    method("agents.stop", Some(Kind::AgentControl), true),
-    method("agents.archive", Some(Kind::AgentControl), true),
-    method("agents.focus", Some(Kind::AgentControl), true),
-    method("agents.ask", Some(Kind::AgentLaunch), true),
+    method("agents.stop", Some(Kind::AgentControl), true, "0.1.16"),
+    method("agents.archive", Some(Kind::AgentControl), true, "0.1.16"),
+    method("agents.focus", Some(Kind::AgentControl), true, "0.1.16"),
+    method("agents.ask", Some(Kind::AgentLaunch), true, "0.1.16"),
     // Token use per conversation, and the providers' plan limits.
-    method("agents.usage", Some(Kind::AgentRead), false),
-    method("agents.limits", Some(Kind::AgentRead), false),
+    method("agents.usage", Some(Kind::AgentRead), false, "0.1.16"),
+    method("agents.limits", Some(Kind::AgentRead), false, "0.1.16"),
     // Worktrees and what changed in a checkout.
-    method("workspace.worktrees", Some(Kind::WorkspaceRead), false),
+    method(
+        "workspace.worktrees",
+        Some(Kind::WorkspaceRead),
+        false,
+        "0.1.16",
+    ),
     method(
         "workspace.createWorktree",
         Some(Kind::WorkspaceWorktrees),
         true,
+        "0.1.16",
     ),
     method(
         "workspace.mergeWorktree",
         Some(Kind::WorkspaceWorktrees),
         true,
+        "0.1.16",
     ),
     method(
         "workspace.removeWorktree",
         Some(Kind::WorkspaceWorktrees),
         true,
+        "0.1.16",
     ),
-    method("git.diff", Some(Kind::WorkspaceRead), false),
+    method("git.diff", Some(Kind::WorkspaceRead), false, "0.1.16"),
     // Other plugins' services; the handler checks the `plugins` scope.
-    method("plugins.list", None, false),
-    method("plugins.call", Some(Kind::PluginsCall), true),
+    method("plugins.list", None, false, "0.1.16"),
+    method("plugins.call", Some(Kind::PluginsCall), true, "0.1.16"),
     // A message to one of the plugin's own HTML panels.
-    method("panel.post", None, false),
+    method("panel.post", None, false, "0.1.16"),
 ];
 
 /// Namespaces whose methods the app's UI side serves (on its main thread).
@@ -223,6 +265,35 @@ pub fn event_capability(event: &str) -> Option<Option<Kind>> {
     })
 }
 
+/// The SOCode version that first delivers each event. Derived from the
+/// release tags on 2026-12-20 (the first tag whose `EVENTS` had it); a new
+/// event gets the version of the next release.
+pub const EVENT_SINCE: &[(&str, &str)] = &[
+    ("workspace.changed", "0.1.0"),
+    ("project.added", "0.1.0"),
+    ("project.removed", "0.1.0"),
+    ("editor.opened", "0.1.0"),
+    ("editor.saved", "0.1.0"),
+    ("editor.closed", "0.1.0"),
+    ("code.diagnosticsChanged", "0.1.0"),
+    ("run.started", "0.1.0"),
+    ("run.finished", "0.1.0"),
+    ("agent.statusChanged", "0.1.0"),
+    ("agent.turnFinished", "0.1.16"),
+    ("worktree.created", "0.1.16"),
+    ("worktree.removed", "0.1.16"),
+    ("theme.changed", "0.1.0"),
+];
+
+/// The SOCode version that first delivers `event`, `None` for an event API 1
+/// does not have.
+pub fn event_since(event: &str) -> Option<&'static str> {
+    EVENT_SINCE
+        .iter()
+        .find(|(name, _)| *name == event)
+        .map(|(_, since)| *since)
+}
+
 /// Whether a plugin granted `granted` may receive `event`.
 pub fn may_receive(event: &str, granted: &[Capability]) -> bool {
     match event_capability(event) {
@@ -275,6 +346,16 @@ mod tests {
         assert!(!may_receive("editor.saved", &workspace));
         assert!(may_receive("theme.changed", &[]));
         assert!(!may_receive("made.up", &workspace));
+    }
+
+    #[test]
+    fn every_event_has_its_since() {
+        for event in crate::contributions::EVENTS {
+            assert!(event_since(event).is_some(), "{event}");
+        }
+        assert_eq!(EVENT_SINCE.len(), crate::contributions::EVENTS.len());
+        assert_eq!(event_since("agent.turnFinished"), Some("0.1.16"));
+        assert_eq!(event_since("made.up"), None);
     }
 
     #[test]
