@@ -622,6 +622,11 @@ impl Shell {
         }
         // Chats leads the rail, above every section of the user's projects.
         if let Some(chats) = &self.workspace.chats {
+            // A heading of its own, like Monos above it, so the Chats card
+            // does not read as one of the Monos.
+            if !compact {
+                rows.push(ProjectRailRow::Heading(crate::chats::NAME));
+            }
             rows.push(ProjectRailRow::Project {
                 path: chats.clone(),
                 grouped: false,
@@ -815,6 +820,16 @@ impl Shell {
                         .text_color(content(0.5))
                         .child(label),
                 )
+            })
+            .when(label == crate::chats::NAME, |d| {
+                d.children(self.workspace.chats.clone().map(|path| {
+                    icon_button("rail-new-chat", "New chat", "plus")
+                        .debug_selector(|| "rail-new-chat".into())
+                        .size(px(20.))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.new_chat_from_rail(&path, window, cx);
+                        }))
+                }))
             })
             .when(label == "Groups", |d| {
                 d.child(
