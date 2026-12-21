@@ -296,12 +296,13 @@ pub(crate) fn render(
         .child(
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .gap_2()
                 .text_size(px(13.))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .child(icon(glyph, 16.))
-                .child(title),
+                .child(div().flex_none().pt(px(1.)).child(icon(glyph, 16.)))
+                // A long title wraps inside the card instead of running past it.
+                .child(div().flex_1().min_w_0().child(title)),
         )
         .when_some(
             value["note"].as_str().or_else(|| value["summary"].as_str()),
