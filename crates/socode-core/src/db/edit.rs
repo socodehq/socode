@@ -127,12 +127,19 @@ impl EditTarget {
             .key
             .iter()
             .map(|&ix| format!("{} = {}", self.column(ix), original(ix)));
+        // The loaded value is what the type's output function wrote, as
+        // format() does; a cast to text differs for some types (it drops
+        // char(n)'s padding and adds inet's /32). A boolean is loaded as
+        // the cast writes it.
         let unchanged = edit.changes.iter().map(|(ix, _)| {
-            format!(
-                "{}::text IS NOT DISTINCT FROM {}",
-                self.column(*ix),
-                original(*ix)
-            )
+            let column = self.column(*ix);
+            match &edit.original[*ix] {
+                Some(_) => format!(
+                    "{} IN (format('%s', {column}), {column}::text)",
+                    original(*ix)
+                ),
+                None => format!("{column} IS NOT DISTINCT FROM NULL"),
+            }
         });
         let filter: Vec<String> = key.chain(unchanged).collect();
         let returning: Vec<String> = self
@@ -385,8 +392,8 @@ mod tests {
             target.update_sql(&edit),
             "UPDATE \"app\".\"Order \"\"Items\"\"\" SET \"note\" = E'a\\\\b', \"line\" = NULL \
              WHERE \"order_id\" = '7' AND \"line\" = 'o''k' \
-             AND \"note\"::text IS NOT DISTINCT FROM NULL \
-             AND \"line\"::text IS NOT DISTINCT FROM 'o''k' \
+             AND \"note\" IS NOT DISTINCT FROM NULL \
+             AND 'o''k' IN (format('%s', \"line\"), \"line\"::text) \
              RETURNING \"order_id\", \"line\", \"note\""
         );
         assert_eq!(target.describe(&edit), "Row 5 (order_id = 7, line = o'k)");
@@ -562,6 +569,41 @@ mod tests {
                 Some(r"it's \ new"),
                 "the user's rollback undoes it"
             );
+            // Types whose cast to text is not what a query shows, and ones
+            // without an equality operator.
+            conn.execute(
+                "create table socode_edit_probe.v (id int primary key, c char(5), i inet, \
+                 j json, a text[], n json, b bytea, f float8, ts timestamptz); \
+                 insert into socode_edit_probe.v values \
+                 (1, 'ab', '10.0.0.1', '{\"k\": 1}', '{x,NULL}', null, '\\x01', 0.1, now())",
+                0,
+            )
+            .await
+            .unwrap();
+            let select = "select * from socode_edit_probe.v";
+            let (_, typed) = conn.describe_result(select, true).await;
+            let original = conn.execute(select, 1).await.unwrap().rows.remove(0);
+            assert_eq!(original[1].as_deref(), Some("ab   "));
+            assert_eq!(original[2].as_deref(), Some("10.0.0.1"));
+            let new = ["cd   ", "10.0.0.2", "[]", "{y}", "{}", "\\x02", "0.5"];
+            let mut changes: Vec<(usize, Option<String>)> =
+                (1..).zip(new.map(|v| Some(v.into()))).collect();
+            changes.push((8, None));
+            let edit = RowEdit {
+                row: 0,
+                original,
+                changes,
+            };
+            let typed = typed.unwrap();
+            let written = conn
+                .write_edits(&typed, std::slice::from_ref(&edit))
+                .await
+                .unwrap();
+            assert_eq!(written.rows[0].1[1..8], new.map(|v| Some(v.to_owned())));
+            assert_eq!(written.rows[0].1[8], None);
+            let error = conn.write_edits(&typed, &[edit]).await.unwrap_err();
+            assert!(error.contains("matched no row"), "{error}");
+
             conn.execute("drop schema socode_edit_probe cascade", 0)
                 .await
                 .unwrap();
