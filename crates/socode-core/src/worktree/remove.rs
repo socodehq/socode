@@ -308,6 +308,7 @@ pub fn remove(
             .warnings
             .push(format!("Could not forget the worktree: {e}"));
     }
+    super::events::removed(&main, &pre.path, &pre.branch);
     Ok(removed)
 }
 

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Counter</title>
+    <!-- SOCode puts its bridge first in <head>: `window.socode` and the
+         --socode-* color tokens are there before this page's own files. -->
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <main>
+      <output id="count" aria-live="polite">0</output>
+      <div class="buttons">
+        <button id="less" type="button" aria-label="Count down">-</button>
+        <button id="more" type="button" aria-label="Count up">+</button>
+        <button id="reset" type="button">Reset</button>
+      </div>
+      <p class="note">Kept in this plugin's own storage. The page has no network.</p>
+    </main>
+    <script src="panel.js"></script>
+  </body>
+</html>

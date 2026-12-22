@@ -142,7 +142,7 @@ impl MarkdownParser {
         self.tree.blocks.retain(|block| block.range.end <= boundary);
         self.tree
             .blocks
-            .extend(parse_at(&text[boundary..], boundary, false).blocks);
+            .extend(parse_at(&text[boundary..], boundary, true).blocks);
         // Display repairs flush at blank lines, not Markdown block borders.
         // Adjacent blocks may therefore share one synthetic closer.
         self.display_full |= self.tree.blocks.windows(2).any(|pair| {
@@ -204,7 +204,7 @@ impl MarkdownParser {
                     blocks: vec![block.clone()],
                 }
             } else {
-                parse_full(&repaired)
+                parse_full_hard_breaks(&repaired)
             };
             self.display.push((block.clone(), display));
         }
@@ -254,7 +254,7 @@ impl DisplayCache {
         self.tree.blocks.retain(|block| block.range.end <= boundary);
         self.tree
             .blocks
-            .extend(parse_at(&text[boundary..], boundary, false).blocks);
+            .extend(parse_at(&text[boundary..], boundary, true).blocks);
         self.source = text;
     }
 }
@@ -435,7 +435,9 @@ pub(crate) fn parse_full(text: &str) -> BlockTree {
     parse_with_breaks(text, false)
 }
 
-/// Notes preserve prose line breaks, matching AgentMarkdown's hardBreaks flag.
+/// Notes and the transcript keep prose line breaks: agents end lines with a
+/// single newline and expect it drawn, as terminals and GitHub comments do.
+/// Documents keep CommonMark soft breaks, since they are often wrapped by hand.
 pub(crate) fn parse_full_hard_breaks(text: &str) -> BlockTree {
     parse_with_breaks(text, true)
 }
@@ -746,7 +748,7 @@ mod note_break_tests {
     use super::*;
 
     #[test]
-    fn notes_preserve_prose_breaks_without_changing_chat_or_code() {
+    fn notes_and_chat_preserve_prose_breaks_without_changing_documents_or_code() {
         fn prose(tree: &BlockTree) -> String {
             let Block::Paragraph { runs } = &tree.blocks[0].block else {
                 panic!("expected paragraph")
@@ -755,6 +757,10 @@ mod note_break_tests {
         }
         assert_eq!(prose(&parse_full("one\ntwo")), "one two");
         assert_eq!(prose(&parse_full_hard_breaks("one\ntwo")), "one\ntwo");
+        let mut chat = MarkdownParser::new();
+        chat.set_text("one\ntwo **open");
+        assert_eq!(prose(chat.tree()), "one\ntwo **open");
+        assert_eq!(prose(&chat.display_tree()), "one\ntwo open");
         let tree = parse_full_hard_breaks("```text\none\ntwo\n```");
         let Block::CodeBlock { code, .. } = &tree.blocks[0].block else {
             panic!("expected code")

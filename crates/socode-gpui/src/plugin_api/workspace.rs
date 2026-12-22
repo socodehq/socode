@@ -24,7 +24,27 @@ pub(super) fn call(request: Request, cx: &mut App) {
         "workspace.openFile" => open_file(request, cx),
         "workspace.reveal" => reveal(request, cx),
         "workspace.openUrl" => open_url(request, cx),
+        "workspace.worktrees"
+        | "workspace.createWorktree"
+        | "workspace.mergeWorktree"
+        | "workspace.removeWorktree" => worktrees_on_shell(request, cx),
         _ => request.unknown(),
+    }
+}
+
+/// Worktree calls need the shell (`shell/plugin_worktrees.rs`); before its
+/// window has drawn there is none.
+fn worktrees_on_shell(request: Request, cx: &mut App) {
+    let mut pending = Some(request);
+    crate::code_shell::in_window(cx, |window, cx| {
+        crate::code_shell::with_shell(window, cx, |shell, window, cx| {
+            if let Some(request) = pending.take() {
+                shell.plugin_worktrees_call(request, window, cx);
+            }
+        })
+    });
+    if let Some(request) = pending {
+        request.fail(ErrorCode::Unavailable, "SOCode's window is not open yet");
     }
 }
 

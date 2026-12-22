@@ -130,12 +130,39 @@ fn handle(call: Call, cx: &mut App) {
             };
             let _ = reply.send(status(&key, cx));
         }
+        "tool.call" => {
+            let target = input["plugin"].as_str().unwrap_or_default();
+            let Some(key) = resolve(target, cx) else {
+                return not_found(&reply, target);
+            };
+            crate::plugin_tools::call(key, &input, reply, cx);
+        }
         "watch" => {
             let Some(folder) = input["folder"].as_str().map(PathBuf::from) else {
                 let _ = reply.send(failure("usage", "watch needs a folder"));
                 return;
             };
             watch(folder, reply, cx);
+        }
+        // Claude Code's command hook (`plugin-hook`): runs the chain off
+        // the main thread and answers once.
+        "hook.run" => {
+            let hook = input["hook"].as_str().unwrap_or_default().to_owned();
+            if !socode_core::plugins::socode_plugins::contributions::HOOKS.contains(&hook.as_str())
+            {
+                let _ = reply.send(failure("usage", "not a hook of API 1"));
+                return;
+            }
+            let payload = input["payload"].clone();
+            // `plugin dev hook` names one plugin; Claude's hook runs them all.
+            let plugin = input["plugin"].as_str().map(str::to_owned);
+            let _ = std::thread::Builder::new()
+                .name("plugin-hook".into())
+                .spawn(move || {
+                    let decision =
+                        socode_core::plugin_hooks::run_for(&hook, payload, plugin.as_deref());
+                    let _ = reply.send(socode_core::plugin_hooks::door_answer(&decision));
+                });
         }
         _ => {
             let _ = reply.send(failure("usage", format!("unknown action \"{action}\"")));
@@ -166,6 +193,7 @@ fn status(key: &str, cx: &App) -> Value {
         "worker": worker,
         "running": plugin_workers::running(key, cx),
         "lastFailure": last_failure,
+        "usage": socode_core::plugin_limits::usage(key),
         "revision": loaded.map(|l| l.content_hash.clone()),
         "fingerprint": plugin.fingerprint(),
     })

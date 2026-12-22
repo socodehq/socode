@@ -20,6 +20,9 @@ impl Shell {
             .chain(
                 (ws.browser_panes.iter()).filter_map(|(p, b)| (b.owner == session).then_some(*p)),
             )
+            .chain(
+                (ws.emulator_panes.iter()).filter_map(|(p, e)| (e.owner == session).then_some(*p)),
+            )
             .collect();
         panes.sort_unstable();
         panes.dedup();
@@ -130,6 +133,9 @@ impl Shell {
             if let Some(page) = ws.browser_panes.get_mut(pane) {
                 page.owner = heir;
             }
+            if let Some(emulator) = ws.emulator_panes.get_mut(pane) {
+                emulator.owner = heir;
+            }
         }
     }
 
@@ -206,6 +212,9 @@ impl Shell {
                 ws.browser_panes.remove(&pane);
                 this.terminal_pane_views.remove(&pane);
                 this.browser_pages.remove(&pane);
+                if this.workspace.emulator_panes.contains_key(&pane) {
+                    this.drop_emulator_pane(pane, cx);
+                }
             }
             this.fit_sidebar(cx);
             this.persist(cx);

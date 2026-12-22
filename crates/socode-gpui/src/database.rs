@@ -397,7 +397,11 @@ struct Console {
     /// A PostgreSQL plan shown in place of the result, until the next run.
     plan: Option<plan::PlanView>,
     running: bool,
+    /// The grid's cursor cell.
     selected: Option<(usize, usize)>,
+    /// The other corner of the selected cells; `None` when only the cursor
+    /// cell is selected.
+    anchor: Option<(usize, usize)>,
     scroll_x: f32,
     scroll_y: f32,
     note: Option<String>,
@@ -469,6 +473,15 @@ enum Pending {
         /// On a production source: what has to be typed to run it.
         expect: Option<String>,
     },
+}
+
+/// What a drag that began in the result grid selects.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum GridDrag {
+    /// Began on a cell: the cells between it and the mouse.
+    Cells,
+    /// Began on a row number: the whole rows between it and the mouse.
+    Rows,
 }
 
 /// A console showing a table page by page, optionally sorted.
@@ -709,6 +722,8 @@ pub(crate) struct DatabaseView {
     notice: Option<String>,
     focus: FocusHandle,
     grid_focus: FocusHandle,
+    /// What dragging in the grid selects, from where the mouse went down.
+    grid_drag: Option<GridDrag>,
     /// Redis sources: databases and the keys scanned so far.
     redis: HashMap<String, redis::RedisTree>,
     redis_prompt: Option<redis::Prompt>,
@@ -778,6 +793,7 @@ impl Console {
         self.result = Some(result);
         self.edits.clear();
         self.selected = None;
+        self.anchor = None;
         self.scroll_x = 0.;
         self.scroll_y = 0.;
     }
@@ -962,6 +978,7 @@ impl DatabaseView {
             notice: None,
             focus: cx.focus_handle(),
             grid_focus: cx.focus_handle(),
+            grid_drag: None,
             redis: HashMap::new(),
             redis_prompt: None,
             redis_confirm: None,
@@ -1292,6 +1309,7 @@ impl DatabaseView {
             plan: None,
             running: false,
             selected: None,
+            anchor: None,
             scroll_x: 0.,
             scroll_y: 0.,
             note: None,
@@ -1349,7 +1367,8 @@ impl DatabaseView {
     }
 
     /// Closes the tab. The text stays saved and is listed under Consoles in
-    /// the tree; an empty console is not worth keeping.
+    /// the tree; an empty console is not worth keeping. One with pending
+    /// edits is shown instead of closed.
     fn close_console(
         &mut self,
         source: &str,
@@ -1360,6 +1379,10 @@ impl DatabaseView {
         let Some(ix) = self.console_index(source, id) else {
             return;
         };
+        if self.holds_edits(ix, cx) {
+            self.activate(source, id, window, cx);
+            return;
+        }
         let console = self.consoles.remove(ix);
         if let Some(conn) = &console.conn
             && console.running
@@ -2851,6 +2874,8 @@ impl DatabaseView {
         self.spawn_db(cx, work, move |this, out, cx| {
             match out {
                 Some(Ok((conn, schemas, catalog, redis_dbs))) => {
+                    // The user connected: agents need not ask to, either.
+                    socode_core::db_bridge::allow_connect(&key);
                     let is_redis = redis_dbs.is_some();
                     if let Some(dbs) = redis_dbs {
                         this.set_redis_dbs(&key, dbs);
@@ -3490,6 +3515,21 @@ impl DatabaseView {
         console.result.as_ref()?.rows.get(row)?.get(col)?.clone()
     }
 
+    /// The shown result with its pending edits in place.
+    fn shown_result(&self, ix: usize) -> Option<Arc<QueryResult>> {
+        let console = self.consoles.get(ix)?;
+        let mut result = console.result.clone()?;
+        if !console.edits.is_empty() {
+            let shown = Arc::make_mut(&mut result);
+            for (&(row, col), value) in &console.edits {
+                if let Some(cell) = shown.rows.get_mut(row).and_then(|r| r.get_mut(col)) {
+                    *cell = value.clone();
+                }
+            }
+        }
+        Some(result)
+    }
+
     /// Where the shown result writes its edits, or why it cannot.
     fn edit_target(&self, ix: usize) -> Option<Result<&EditTarget, &'static str>> {
         let console = self.consoles.get(ix)?;
@@ -3501,7 +3541,12 @@ impl DatabaseView {
     }
 
     /// Whether column `col` of the shown result can be edited, or why not.
+    /// Nothing can while the console runs: the end of a run or a submit
+    /// replaces the pending edits.
     fn column_editable(&self, ix: usize, col: usize) -> Option<Result<(), &'static str>> {
+        if self.edit_target(ix)?.is_ok() && self.consoles[ix].running {
+            return Some(Err("The console is running"));
+        }
         Some(
             self.edit_target(ix)?
                 .and_then(|target| match target.columns.get(col) {
@@ -3570,8 +3615,11 @@ impl DatabaseView {
         }
     }
 
-    /// Refuses what would drop console `ix`'s pending edits.
+    /// Refuses what would drop console `ix`'s pending edits, a value still
+    /// in an open editor included.
     fn holds_edits(&mut self, ix: usize, cx: &mut Context<Self>) -> bool {
+        self.commit_cell_edit(cx);
+        self.close_preview(true, cx);
         let pending = self.consoles[ix].edits.len();
         if pending > 0 {
             self.notice = Some(format!("Submit or revert {} first", changes(pending)));
@@ -3581,11 +3629,16 @@ impl DatabaseView {
     }
 
     fn revert_edits(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.active_index() else {
+            return;
+        };
+        // A submit under way is already writing them.
+        if self.consoles[ix].running {
+            return;
+        }
         self.cell_edit = None;
         self.cell_preview = None;
-        if let Some(ix) = self.active_index() {
-            self.consoles[ix].edits.clear();
-        }
+        self.consoles[ix].edits.clear();
         cx.notify();
     }
 
@@ -3700,11 +3753,15 @@ impl DatabaseView {
             return;
         };
         if event.keystroke.key == "escape" {
-            cx.emit(Event::Close);
+            if self.cell_preview.is_some() {
+                self.close_preview(false, cx);
+            } else {
+                cx.emit(Event::Close);
+            }
             cx.stop_propagation();
             return;
         }
-        let Some(result) = self.consoles[ix].result.clone() else {
+        let Some(result) = self.shown_result(ix) else {
             return;
         };
         let (rows, cols) = (result.rows.len(), result.columns.len());
@@ -3714,12 +3771,23 @@ impl DatabaseView {
         let key = event.keystroke.key.as_str();
         let command = event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
         let (row, col) = self.consoles[ix].selected.unwrap_or((0, 0));
+        let shift = event.keystroke.modifiers.shift;
         match key {
+            "a" if command => {
+                self.consoles[ix].anchor = Some((0, 0));
+                self.consoles[ix].selected = Some((rows - 1, cols - 1));
+            }
             "c" if command => {
-                let text = if event.keystroke.modifiers.shift {
-                    grid::row_tsv(&result.rows[row.min(rows - 1)])
-                } else {
+                let (span_rows, span_cols) =
+                    self.selected_span(ix).unwrap_or((row..=row, col..=col));
+                let text = if shift {
+                    grid::range_tsv(&result, span_rows, 0..=cols - 1)
+                } else if span_rows.start() == span_rows.end()
+                    && span_cols.start() == span_cols.end()
+                {
                     self.cell_value(ix, row, col).unwrap_or_default()
+                } else {
+                    grid::range_tsv(&result, span_rows, span_cols)
                 };
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
@@ -3736,21 +3804,107 @@ impl DatabaseView {
                     "home" => (0, col),
                     _ => (rows - 1, col),
                 };
-                self.consoles[ix].selected = Some(next);
                 self.close_preview(true, cx);
+                self.select_cell(ix, next, shift);
                 self.reveal_cell(ix, next);
             }
             "enter" => self.open_cell(ix, row, col, window, cx),
             "space" => self.open_preview(ix, row, col, window, cx),
-            "backspace" | "delete" if self.column_editable(ix, col) == Some(Ok(())) => {
-                self.set_cell(ix, row, col, None)
+            "backspace" | "delete" => {
+                let (span_rows, span_cols) =
+                    self.selected_span(ix).unwrap_or((row..=row, col..=col));
+                let editable: Vec<usize> = span_cols
+                    .filter(|col| self.column_editable(ix, *col) == Some(Ok(())))
+                    .collect();
+                if editable.is_empty() {
+                    return;
+                }
+                for row in span_rows {
+                    for &col in &editable {
+                        self.set_cell(ix, row, col, None);
+                    }
+                }
             }
-            "escape" if self.cell_preview.is_some() => self.close_preview(false, cx),
-            "escape" => cx.emit(Event::Close),
             _ => return,
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Moves the grid's cursor to `cell`; with `extend` the cells between
+    /// the anchor (the old cursor when there is none) and `cell` stay
+    /// selected.
+    fn select_cell(&mut self, ix: usize, cell: (usize, usize), extend: bool) {
+        let Some(console) = self.consoles.get_mut(ix) else {
+            return;
+        };
+        console.anchor = if extend {
+            console.anchor.or(console.selected).or(Some(cell))
+        } else {
+            None
+        };
+        console.selected = Some(cell);
+    }
+
+    /// Selects whole rows: `row` alone, or with `extend` every row from the
+    /// anchor's to `row`.
+    fn select_row(&mut self, ix: usize, row: usize, extend: bool) {
+        let Some(console) = self.consoles.get_mut(ix) else {
+            return;
+        };
+        let cols = console.result.as_ref().map_or(0, |r| r.columns.len());
+        if cols == 0 {
+            return;
+        }
+        let from = if extend {
+            console.anchor.or(console.selected).map_or(row, |(r, _)| r)
+        } else {
+            row
+        };
+        console.anchor = Some((from, 0));
+        console.selected = Some((row, cols - 1));
+    }
+
+    /// Extends the selection while the mouse drags over `row` (and `col`,
+    /// on a cell rather than a row number).
+    fn drag_to(
+        &mut self,
+        ix: usize,
+        row: usize,
+        col: Option<usize>,
+        event: &gpui::MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if event.pressed_button != Some(gpui::MouseButton::Left) {
+            self.grid_drag = None;
+            return;
+        }
+        let Some(console) = self.consoles.get(ix) else {
+            return;
+        };
+        let before = (console.anchor, console.selected);
+        match (self.grid_drag, col) {
+            (Some(GridDrag::Rows), _) => self.select_row(ix, row, true),
+            (Some(GridDrag::Cells), Some(col)) => self.select_cell(ix, (row, col), true),
+            _ => return,
+        }
+        let console = &self.consoles[ix];
+        if (console.anchor, console.selected) != before {
+            cx.notify();
+        }
+    }
+
+    /// The rows and columns of the selected cells, when more than the cursor
+    /// cell is selected.
+    fn selected_span(
+        &self,
+        ix: usize,
+    ) -> Option<(
+        std::ops::RangeInclusive<usize>,
+        std::ops::RangeInclusive<usize>,
+    )> {
+        let console = self.consoles.get(ix)?;
+        Some(grid::span(console.anchor?, console.selected?))
     }
 
     /// Closes the cell preview, keeping what its field holds as the cell's
@@ -3827,6 +3981,7 @@ impl DatabaseView {
         let console = &self.consoles[ix];
         let left: f32 = console.widths.iter().take(col).sum();
         let width = console.widths.get(col).copied().unwrap_or(0.);
+        let left = left + self.grid_gutter(ix);
         let origin = self.grid_slot.get().unwrap_or_default().origin;
         gpui::Bounds::new(
             origin
@@ -3851,6 +4006,21 @@ impl DatabaseView {
         }
         let (x, y) = (console.scroll_x, console.scroll_y);
         self.scroll_grid_to(ix, x, y);
+    }
+
+    /// The number the grid shows beside its first row, less one: a table's
+    /// later pages go on counting from the earlier ones.
+    fn first_row_number(&self, ix: usize) -> usize {
+        self.consoles[ix]
+            .paging
+            .as_ref()
+            .map_or(0, |p| p.page * self.limit)
+    }
+
+    /// The width of console `ix`'s row-number column.
+    fn grid_gutter(&self, ix: usize) -> f32 {
+        let (_, rows) = self.grid_size(ix);
+        grid::gutter_width(self.first_row_number(ix) + rows)
     }
 
     /// Total content width and row count of console `ix`'s grid.
@@ -3940,7 +4110,7 @@ impl DatabaseView {
     }
 
     fn copy_result(&mut self, format: socode_core::db::ExportFormat, cx: &mut Context<Self>) {
-        let Some(result) = self.active_console().and_then(|c| c.result.clone()) else {
+        let Some(result) = self.active_index().and_then(|ix| self.shown_result(ix)) else {
             return;
         };
         let options = self.export_options(cx);

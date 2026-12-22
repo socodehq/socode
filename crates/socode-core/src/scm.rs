@@ -1,6 +1,7 @@
 //! Source control for the Changes and History panes, ported from
 //! As in the earlier desktop app. Synchronous: callers run these on a background executor.
 mod blame;
+mod checkout_diff;
 mod clone;
 mod conflict;
 mod ignore;
@@ -27,6 +28,7 @@ pub use blame::{
     parse_line_log, remote_file_link, remote_url_in_config, remote_web, Blame, BlameCommit,
     BlameLine, LocalRepo, RemoteKind, RemoteWeb,
 };
+pub use checkout_diff::{checkout_diff, CheckoutDiff, CheckoutDiffFile, MAX_PATCH_BYTES};
 pub use clone::{
     clone_destination, clone_folder_name, clone_repository, clone_url_check, CloneProgress,
     CLONE_CANCELLED,
@@ -63,6 +65,11 @@ pub use update::{
 /// Finder-launched app inherits launchd's bare PATH.
 pub fn terminal_search_path() -> String {
     shell::gui_search_path()
+}
+/// The login shell's values of `keys` (PATH and the Android SDK variables
+/// are kept), for a Finder-launched app. Blocking on the first call.
+pub fn login_shell_vars(keys: &[&str]) -> std::collections::HashMap<String, String> {
+    shell::login_shell_vars_named(keys)
 }
 /// Resolve a CLI using the login-shell PATH available to Finder-launched apps.
 pub fn resolve_gui_binary(name: &str) -> Option<std::path::PathBuf> {

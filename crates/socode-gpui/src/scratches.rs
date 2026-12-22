@@ -317,7 +317,14 @@ impl ScratchesPane {
                 window,
                 |_, _, event: &explorer::OpenFile, window, cx| {
                     let (path, preview) = (event.path.clone(), event.preview);
-                    window.defer(cx, move |window, cx| open(path, preview, window, cx));
+                    window.defer(cx, move |window, cx| {
+                        let row = window.focused(cx);
+                        open(path, preview, window, cx);
+                        // A single click keeps the keyboard on the row.
+                        if preview && let Some(row) = row {
+                            window.focus(&row, cx);
+                        }
+                    });
                 },
             ),
             cx.subscribe_in(

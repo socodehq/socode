@@ -774,6 +774,9 @@ pub(crate) struct TranscriptView {
     document: bool,
     side_question: bool,
     pub(crate) file_link_base: Option<String>,
+    /// The conversation's session id, which plugin buttons under a
+    /// message pass as `args.session`.
+    pub(crate) plugin_session: Option<String>,
     expanded: HashSet<usize>,
     agent_panels: tasks::AgentPanels,
     /// User messages opened past their four-line clamp, by start.
@@ -2223,11 +2226,29 @@ impl TranscriptView {
         let pending = self.note_pending.contains(&turn);
         let info = self.turns.get(&turn).cloned().unwrap_or_default();
         let metrics = info.metrics.filter(|m| m.reported());
+        let plugin_buttons = if output.is_empty() || self.side_question {
+            Vec::new()
+        } else {
+            crate::plugin_buttons::buttons(
+                crate::plugin_buttons::Place::ChatMessage,
+                None,
+                false,
+                cx,
+            )
+        };
         // Reserve the full icon strip before the sibling clock is laid out.
         // Intrinsic flex measurement otherwise reports only its widest button.
         let strip_width = if output.is_empty() { 14. } else { 44. }
             + if self.side_question { 0. } else { 52. }
-            + if metrics.is_some() { 29. } else { 0. };
+            + if metrics.is_some() { 29. } else { 0. }
+            // Each plugin button is 22 wide with the strip's 4 gap.
+            + 26. * plugin_buttons.len() as f32;
+        // The copy and note actions take `output`; the plugin buttons' copy.
+        let plugin_text = if plugin_buttons.is_empty() {
+            String::new()
+        } else {
+            output.clone()
+        };
         let mut actions = div()
             .flex()
             .items_center()
@@ -2350,6 +2371,23 @@ impl TranscriptView {
                             kind,
                             anchor: click_anchor.clone(),
                         })
+                    })),
+            );
+        }
+        for button in plugin_buttons {
+            let text = plugin_text.clone();
+            actions = actions.child(
+                crate::plugin_buttons::icon_button(&button, 22.)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let args = serde_json::json!({
+                            "place": crate::plugin_buttons::Place::ChatMessage.as_str(),
+                            "session": this.plugin_session.clone().unwrap_or_default(),
+                            "message": turn,
+                            "role": "assistant",
+                            "text": text,
+                        });
+                        crate::plugin_buttons::run(&button, args, cx, |_, _| {});
                     })),
             );
         }
@@ -2563,6 +2601,7 @@ impl TranscriptView {
             document: false,
             side_question: false,
             file_link_base: None,
+            plugin_session: None,
             expanded: HashSet::new(),
             agent_panels: Default::default(),
             expanded_prompts: HashSet::new(),
@@ -2852,6 +2891,12 @@ impl TranscriptView {
         }
     }
     /// Latest assistant message, including its virtualized continuation rows.
+    /// The rows this view holds, oldest first (`agent.turnFinished` reads a
+    /// turn's last reply from them).
+    pub(crate) fn rows(&self) -> &[Row] {
+        &self.source
+    }
+
     pub(crate) fn notification_reply_body(&self) -> String {
         let Some(end) = self
             .source

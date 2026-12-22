@@ -1,0 +1,69 @@
+{
+  "error": {
+    "code": 12040,
+    "domain": "com.apple.dt.CoreDeviceError",
+    "userInfo": {
+      "DeviceIdentifier": {
+        "string": "11111111-2222-4333-8444-555555555555"
+      },
+      "NSLocalizedDescription": {
+        "string": "The developer disk image could not be mounted on this device."
+      },
+      "NSUnderlyingError": {
+        "error": {
+          "code": 12040,
+          "domain": "com.apple.dt.CoreDeviceError",
+          "userInfo": {
+            "DeviceIdentifier": {
+              "string": "11111111-2222-4333-8444-555555555555"
+            },
+            "NSLocalizedDescription": {
+              "string": "The developer disk image could not be mounted on this device."
+            },
+            "NSURL": {
+              "url": "file:///Library/Developer/DeveloperDiskImages/iOS_DDI/"
+            },
+            "NSUnderlyingError": {
+              "error": {
+                "code": 10003,
+                "domain": "com.apple.dt.CoreDeviceError",
+                "userInfo": {
+                  "NSLocalizedDescription": {
+                    "string": "The operation failed because the device was still locked."
+                  },
+                  "NSLocalizedFailureReason": {
+                    "string": "The device is currently locked."
+                  },
+                  "NSLocalizedRecoverySuggestion": {
+                    "string": "Unlock the device and try again."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "errorSignature": "(com.apple.dt.CoreDeviceError 12040 (com.apple.dt.CoreDeviceError 12040 (com.apple.dt.CoreDeviceError 10003)))",
+  "info": {
+    "arguments": [
+      "devicectl",
+      "device",
+      "info",
+      "apps",
+      "--device",
+      "00008140-0000000000000001",
+      "--json-output",
+      "/tmp/socode-devicectl/apps.json",
+      "--quiet",
+      "--timeout",
+      "30"
+    ],
+    "commandType": "devicectl.device.info.apps",
+    "environment": {},
+    "jsonVersion": 5,
+    "outcome": "failed",
+    "version": "651.32"
+  }
+}

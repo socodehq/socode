@@ -63,3 +63,4 @@ export const LogView = "LogView";
 export const DiffView = "DiffView";
 export const Terminal = "Terminal";
 export const CodeView = "CodeView";
+export const AgentView = "AgentView";

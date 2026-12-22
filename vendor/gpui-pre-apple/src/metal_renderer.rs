@@ -1,14 +1,17 @@
 // Copyright 2022 - 2025 Zed Industries, Inc.
 // SPDX-License-Identifier: Apache-2.0
 // Modified by Monocode for alpha blending, backdrop blur, edge fades, text
-// reveal, rounded clipping and project-background compositing. See NOTICE.
+// reveal, rounded clipping and project-background compositing, and by SOCode
+// for BGRA surfaces (video-range NV12, rounded corners, rotation, skipped
+// unsupported formats, CoreVideo textures kept until the GPU is done). See
+// NOTICE.
 use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
 use core_graphics::geometry::CGSize;
 use gpui::{
-    AtlasTextureId, Background, Bounds, ContentMask, DevicePixels, Hsla, PaintSurface, Path, Point,
-    PrimitiveBatch, Quad, ScaledPixels, Scene, Size, point, size,
+    AtlasTextureId, Background, Bounds, ContentMask, Corners, DevicePixels, Hsla, PaintSurface,
+    Path, Point, PrimitiveBatch, Quad, ScaledPixels, Scene, Size, point, size,
 };
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
 use image::RgbaImage;
@@ -31,7 +34,9 @@ use objc2_core_foundation::CFRetained;
 use objc2_core_video::{
     CVMetalTexture, CVMetalTextureCache, CVMetalTextureGetTexture, CVPixelBufferGetHeight,
     CVPixelBufferGetHeightOfPlane, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
-    CVPixelBufferGetWidthOfPlane, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVReturnSuccess,
+    CVPixelBufferGetWidthOfPlane, kCVPixelFormatType_32BGRA,
+    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVReturnSuccess,
 };
 use parking_lot::Mutex;
 
@@ -269,6 +274,14 @@ pub struct MetalRenderer {
     monochrome_sprites_pipeline_state: metal::RenderPipelineState,
     polychrome_sprites_pipeline_state: metal::RenderPipelineState,
     surfaces_pipeline_state: metal::RenderPipelineState,
+    /// SOCode: one-plane BGRA surfaces.
+    surfaces_bgra_pipeline_state: metal::RenderPipelineState,
+    /// SOCode: the CoreVideo textures the frame being encoded samples; they
+    /// move into the command buffer's completed handler, since the cache may
+    /// recycle a texture once its `CVMetalTexture` is released.
+    surface_textures: Vec<CFRetained<CVMetalTexture>>,
+    /// SOCode: pixel formats already reported as unsupported.
+    unsupported_surface_formats: Vec<u32>,
     backdrop_composite_pipeline_state: metal::RenderPipelineState,
     /// `MPSImageGaussianBlur` kernels by sigma, most recently used last.
     backdrop_kernels: Vec<(f32, Retained<AnyObject>)>,
@@ -529,6 +542,14 @@ impl MetalRenderer {
             "surface_fragment",
             MTLPixelFormat::BGRA8Unorm,
         );
+        let surfaces_bgra_pipeline_state = build_pipeline_state(
+            &device,
+            &library,
+            "surfaces_bgra",
+            "surface_vertex",
+            "surface_bgra_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+        );
 
         let backdrop_composite_pipeline_state = build_backdrop_pipeline_state(
             &device,
@@ -604,6 +625,9 @@ impl MetalRenderer {
             monochrome_sprites_pipeline_state,
             polychrome_sprites_pipeline_state,
             surfaces_pipeline_state,
+            surfaces_bgra_pipeline_state,
+            surface_textures: Vec::new(),
+            unsupported_surface_formats: Vec::new(),
             backdrop_composite_pipeline_state,
             backdrop_kernels: Vec::new(),
             backdrop_scratch: None,
@@ -822,7 +846,9 @@ impl MetalRenderer {
             &mut writer,
             texture,
             viewport_size,
-        )?;
+        );
+        let surface_textures = mem::take(&mut self.surface_textures);
+        let command_buffer = command_buffer?;
 
         let used = writer.used();
         let trim_generation = TRIM_GENERATION.load(Ordering::Relaxed);
@@ -837,10 +863,12 @@ impl MetalRenderer {
 
         let instance_buffer_pool = self.instance_buffer_pool.clone();
         let instance_buffer = Cell::new(Some(writer.finish()));
+        let surface_textures = Cell::new(surface_textures);
         let block = RcBlock::new(move |_: ptr::NonNull<AnyObject>| {
             if let Some(instance_buffer) = instance_buffer.take() {
                 instance_buffer_pool.lock().release(instance_buffer);
             }
+            drop(surface_textures.take());
         });
         // SAFETY: Both pointee types are opaque views of the same Objective-C block pointer ABI.
         unsafe {
@@ -1992,7 +2020,6 @@ impl MetalRenderer {
             return;
         }
 
-        command_encoder.set_render_pipeline_state(&self.surfaces_pipeline_state);
         command_encoder.set_vertex_buffer(
             SurfaceInputIndex::Vertices as u64,
             Some(&self.unit_vertices),
@@ -2003,67 +2030,88 @@ impl MetalRenderer {
             Some(&instance_bindings.surfaces.buffer),
             instance_bindings.surfaces.offset as u64,
         );
+        command_encoder.set_fragment_buffer(
+            SurfaceInputIndex::Surfaces as u64,
+            Some(&instance_bindings.surfaces.buffer),
+            instance_bindings.surfaces.offset as u64,
+        );
         command_encoder.set_vertex_bytes(
             SurfaceInputIndex::ViewportSize as u64,
             mem::size_of_val(&viewport_size) as u64,
             &viewport_size as *const Size<DevicePixels> as *const _,
         );
 
+        let mut current_kind = None;
         for (index, surface) in surfaces.iter().enumerate() {
             let image_buffer = &surface.image_buffer;
+            let format = CVPixelBufferGetPixelFormatType(image_buffer);
+            let kind = match format {
+                format
+                    if format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                        || format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange =>
+                {
+                    SurfaceKind::Nv12
+                }
+                format if format == kCVPixelFormatType_32BGRA => SurfaceKind::Bgra,
+                _ => {
+                    if !self.unsupported_surface_formats.contains(&format) {
+                        self.unsupported_surface_formats.push(format);
+                        log::error!(
+                            "skipping surfaces in the unsupported pixel format {:?} ({format:#010x})",
+                            String::from_utf8_lossy(&format.to_be_bytes())
+                        );
+                    }
+                    continue;
+                }
+            };
+
+            let planes: &[(usize, objc2_metal::MTLPixelFormat)] = match kind {
+                SurfaceKind::Nv12 => &[
+                    (0, objc2_metal::MTLPixelFormat::R8Unorm),
+                    (1, objc2_metal::MTLPixelFormat::RG8Unorm),
+                ],
+                SurfaceKind::Bgra => &[(0, objc2_metal::MTLPixelFormat::BGRA8Unorm)],
+            };
+            let mut textures = Vec::with_capacity(planes.len());
+            for &(plane, pixel_format) in planes {
+                match self.surface_texture(image_buffer, kind, plane, pixel_format) {
+                    Some(texture) => textures.push(texture),
+                    None => break,
+                }
+            }
+            if textures.len() != planes.len() {
+                continue;
+            }
+
+            if current_kind != Some(kind) {
+                command_encoder.set_render_pipeline_state(match kind {
+                    SurfaceKind::Nv12 => &self.surfaces_pipeline_state,
+                    SurfaceKind::Bgra => &self.surfaces_bgra_pipeline_state,
+                });
+                current_kind = Some(kind);
+            }
+
             let texture_size = size(
                 DevicePixels::from(CVPixelBufferGetWidth(image_buffer) as i32),
                 DevicePixels::from(CVPixelBufferGetHeight(image_buffer) as i32),
             );
-
-            assert_eq!(
-                CVPixelBufferGetPixelFormatType(image_buffer),
-                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-            );
-
-            let plane_texture = |plane, format| unsafe {
-                let mut texture = ptr::null_mut();
-                let status = CVMetalTextureCache::create_texture_from_image(
-                    None,
-                    &self.core_video_texture_cache,
-                    image_buffer,
-                    None,
-                    format,
-                    CVPixelBufferGetWidthOfPlane(image_buffer, plane),
-                    CVPixelBufferGetHeightOfPlane(image_buffer, plane),
-                    plane,
-                    ptr::NonNull::from(&mut texture),
-                );
-                assert_eq!(
-                    status, kCVReturnSuccess,
-                    "failed to create CoreVideo Metal texture"
-                );
-                CFRetained::<CVMetalTexture>::from_raw(
-                    ptr::NonNull::new(texture).expect("CoreVideo returned a null texture"),
-                )
-            };
-            let y_texture = plane_texture(0, objc2_metal::MTLPixelFormat::R8Unorm);
-            let cb_cr_texture = plane_texture(1, objc2_metal::MTLPixelFormat::RG8Unorm);
-
             command_encoder.set_vertex_bytes(
                 SurfaceInputIndex::TextureSize as u64,
                 mem::size_of_val(&texture_size) as u64,
                 &texture_size as *const Size<DevicePixels> as *const _,
             );
-            command_encoder.set_fragment_texture(SurfaceInputIndex::YTexture as u64, unsafe {
-                let texture = CVMetalTextureGetTexture(&y_texture)
-                    .expect("CoreVideo returned no Metal texture");
-                Some(metal::TextureRef::from_ptr(
-                    objc2::rc::Retained::as_ptr(&texture) as *mut _,
-                ))
-            });
-            command_encoder.set_fragment_texture(SurfaceInputIndex::CbCrTexture as u64, unsafe {
-                let texture = CVMetalTextureGetTexture(&cb_cr_texture)
-                    .expect("CoreVideo returned no Metal texture");
-                Some(metal::TextureRef::from_ptr(
-                    objc2::rc::Retained::as_ptr(&texture) as *mut _,
-                ))
-            });
+            let indices = [SurfaceInputIndex::YTexture, SurfaceInputIndex::CbCrTexture];
+            for ((texture, _), index) in textures.iter().zip(indices) {
+                // SAFETY: the Metal texture lives as long as its CVMetalTexture,
+                // which is kept until the command buffer completes.
+                command_encoder.set_fragment_texture(index as u64, unsafe {
+                    Some(metal::TextureRef::from_ptr(
+                        objc2::rc::Retained::as_ptr(texture) as *mut _,
+                    ))
+                });
+            }
+            self.surface_textures
+                .extend(textures.into_iter().map(|(_, cv_texture)| cv_texture));
 
             command_encoder.draw_primitives_instanced_base_instance(
                 metal::MTLPrimitiveType::Triangle,
@@ -2074,6 +2122,67 @@ impl MetalRenderer {
             );
         }
     }
+
+    /// SOCode: a Metal texture over one plane of a surface, or `None` (logged)
+    /// when CoreVideo cannot make one.
+    fn surface_texture(
+        &self,
+        image_buffer: &objc2_core_video::CVPixelBuffer,
+        kind: SurfaceKind,
+        plane: usize,
+        pixel_format: objc2_metal::MTLPixelFormat,
+    ) -> Option<(
+        objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLTexture>>,
+        CFRetained<CVMetalTexture>,
+    )> {
+        let (width, height) = match kind {
+            SurfaceKind::Nv12 => (
+                CVPixelBufferGetWidthOfPlane(image_buffer, plane),
+                CVPixelBufferGetHeightOfPlane(image_buffer, plane),
+            ),
+            SurfaceKind::Bgra => (
+                CVPixelBufferGetWidth(image_buffer),
+                CVPixelBufferGetHeight(image_buffer),
+            ),
+        };
+        let mut texture = ptr::null_mut();
+        // SAFETY: the cache and the image buffer are valid CoreVideo objects
+        // and `texture` is a local out pointer.
+        let status = unsafe {
+            CVMetalTextureCache::create_texture_from_image(
+                None,
+                &self.core_video_texture_cache,
+                image_buffer,
+                None,
+                pixel_format,
+                width,
+                height,
+                plane,
+                ptr::NonNull::from(&mut texture),
+            )
+        };
+        let Some(texture) = ptr::NonNull::new(texture).filter(|_| status == kCVReturnSuccess)
+        else {
+            log::error!("skipping a surface: no CoreVideo Metal texture (status {status})");
+            return None;
+        };
+        // SAFETY: the create call returned a +1 reference.
+        let cv_texture = unsafe { CFRetained::<CVMetalTexture>::from_raw(texture) };
+        let Some(metal_texture) = CVMetalTextureGetTexture(&cv_texture) else {
+            log::error!("skipping a surface: CoreVideo returned no Metal texture");
+            return None;
+        };
+        Some((metal_texture, cv_texture))
+    }
+}
+
+/// SOCode: how a surface's planes are sampled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SurfaceKind {
+    /// Two planes, Y and interleaved CbCr ('420f', '420v').
+    Nv12,
+    /// One BGRA plane ('BGRA').
+    Bgra,
 }
 
 fn new_command_encoder_for_texture<'a>(
@@ -2485,6 +2594,12 @@ fn write_instances(scene: &Scene, writer: &mut InstanceBufferWriter) -> Result<I
         surfaces: writer.write_iter(scene.surfaces.iter().map(|surface| SurfaceBounds {
             bounds: surface.bounds,
             content_mask: surface.content_mask,
+            corner_radii: surface.corner_radii,
+            quarter_turns: surface.rotation.quarter_turns(),
+            video_range: u32::from(
+                CVPixelBufferGetPixelFormatType(&surface.image_buffer)
+                    == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            ),
         }))?,
     })
 }
@@ -2685,6 +2800,12 @@ pub struct PathSprite {
 pub struct SurfaceBounds {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
+    /// SOCode: rounded corners of `bounds`.
+    pub corner_radii: Corners<ScaledPixels>,
+    /// SOCode: clockwise quarter turns of the image (`SurfaceRotation`).
+    pub quarter_turns: u32,
+    /// SOCode: 1 for video-range NV12 ('420v').
+    pub video_range: u32,
 }
 
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
@@ -2735,15 +2856,23 @@ fn texture_bytes(texture: &metal::TextureRef) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::SurfaceRotation;
     use objc2_core_foundation::{CFDictionary, CFType};
     use objc2_core_video::{
-        CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane,
+        CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane,
         CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
         CVPixelBufferUnlockBaseAddress, kCVPixelBufferIOSurfacePropertiesKey,
+        kCVPixelFormatType_32ARGB,
     };
 
-    #[test]
-    fn render_core_video_surface() {
+    /// An IOSurface-backed buffer whose planes `fill` writes: it gets the
+    /// plane index, its bytes per row and its bytes.
+    fn pixel_buffer(
+        width: usize,
+        height: usize,
+        format: u32,
+        fill: impl Fn(usize, usize, &mut [u8]),
+    ) -> CFRetained<CVPixelBuffer> {
         let attributes = CFDictionary::from_slices(
             &[unsafe { kCVPixelBufferIOSurfacePropertiesKey }],
             &[&*CFDictionary::<CFType, CFType>::empty()],
@@ -2753,9 +2882,9 @@ mod tests {
             unsafe {
                 CVPixelBufferCreate(
                     None,
-                    16,
-                    16,
-                    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                    width,
+                    height,
+                    format,
                     Some(attributes.as_opaque()),
                     ptr::NonNull::from(&mut image_buffer),
                 )
@@ -2769,41 +2898,307 @@ mod tests {
                 CVPixelBufferLockBaseAddress(&image_buffer, CVPixelBufferLockFlags::empty()),
                 kCVReturnSuccess
             );
-            for plane in 0..2 {
+            let planes = objc2_core_video::CVPixelBufferGetPlaneCount(&image_buffer).max(1);
+            for plane in 0..planes {
                 let bytes = CVPixelBufferGetBaseAddressOfPlane(&image_buffer, plane).cast::<u8>();
-                let length = CVPixelBufferGetBytesPerRowOfPlane(&image_buffer, plane)
-                    * CVPixelBufferGetHeightOfPlane(&image_buffer, plane);
-                slice::from_raw_parts_mut(bytes, length).fill(128);
+                let (bytes, stride, rows) = if bytes.is_null() {
+                    (
+                        objc2_core_video::CVPixelBufferGetBaseAddress(&image_buffer).cast::<u8>(),
+                        objc2_core_video::CVPixelBufferGetBytesPerRow(&image_buffer),
+                        height,
+                    )
+                } else {
+                    (
+                        bytes,
+                        CVPixelBufferGetBytesPerRowOfPlane(&image_buffer, plane),
+                        CVPixelBufferGetHeightOfPlane(&image_buffer, plane),
+                    )
+                };
+                fill(
+                    plane,
+                    stride,
+                    slice::from_raw_parts_mut(bytes, stride * rows),
+                );
             }
             assert_eq!(
                 CVPixelBufferUnlockBaseAddress(&image_buffer, CVPixelBufferLockFlags::empty()),
                 kCVReturnSuccess
             );
         }
+        image_buffer
+    }
 
-        let bounds = Bounds {
-            origin: Point::default(),
-            size: size(ScaledPixels(16.0), ScaledPixels(16.0)),
-        };
-        let mut scene = Scene::default();
-        scene.insert_primitive(PaintSurface {
-            order: 0,
+    /// NV12 with one luma and one chroma value everywhere.
+    fn nv12(format: u32, luma: u8, chroma: u8) -> CFRetained<CVPixelBuffer> {
+        pixel_buffer(16, 16, format, |plane, _, bytes| {
+            bytes.fill(if plane == 0 { luma } else { chroma })
+        })
+    }
+
+    const RED: [u8; 3] = [255, 0, 0];
+    const GREEN: [u8; 3] = [0, 255, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    const WHITE: [u8; 3] = [255, 255, 255];
+    const BLACK: [u8; 3] = [0, 0, 0];
+
+    /// 16x16 BGRA, quadrants red (top left), green (top right), blue (bottom
+    /// left) and white (bottom right), every alpha byte 0.
+    fn bgra_quadrants() -> CFRetained<CVPixelBuffer> {
+        pixel_buffer(16, 16, kCVPixelFormatType_32BGRA, |_, stride, bytes| {
+            for y in 0..16 {
+                for x in 0..16 {
+                    let [r, g, b] = match (x < 8, y < 8) {
+                        (true, true) => RED,
+                        (false, true) => GREEN,
+                        (true, false) => BLUE,
+                        (false, false) => WHITE,
+                    };
+                    bytes[y * stride + x * 4..][..4].copy_from_slice(&[b, g, r, 0]);
+                }
+            }
+        })
+    }
+
+    fn bgra_solid([r, g, b]: [u8; 3], width: usize, height: usize) -> CFRetained<CVPixelBuffer> {
+        pixel_buffer(
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            |_, stride, bytes| {
+                for row in bytes.chunks_mut(stride) {
+                    for pixel in row[..width * 4].chunks_mut(4) {
+                        pixel.copy_from_slice(&[b, g, r, 255]);
+                    }
+                }
+            },
+        )
+    }
+
+    fn square(x: f32, y: f32, side: f32) -> Bounds<ScaledPixels> {
+        Bounds {
+            origin: point(ScaledPixels(x), ScaledPixels(y)),
+            size: size(ScaledPixels(side), ScaledPixels(side)),
+        }
+    }
+
+    struct TestSurface {
+        bounds: Bounds<ScaledPixels>,
+        buffer: CFRetained<CVPixelBuffer>,
+        corner_radii: Corners<ScaledPixels>,
+        rotation: SurfaceRotation,
+    }
+
+    fn plain(bounds: Bounds<ScaledPixels>, buffer: CFRetained<CVPixelBuffer>) -> TestSurface {
+        TestSurface {
             bounds,
-            content_mask: ContentMask { bounds },
-            image_buffer: image_buffer.clone(),
-        });
-        drop(image_buffer);
-        scene.finish();
+            buffer,
+            corner_radii: Corners::default(),
+            rotation: SurfaceRotation::R0,
+        }
+    }
 
+    fn render(surfaces: Vec<TestSurface>, width: i32, height: i32) -> image::RgbaImage {
+        let mut scene = Scene::default();
+        for surface in surfaces {
+            scene.insert_primitive(PaintSurface {
+                order: 0,
+                bounds: surface.bounds,
+                content_mask: ContentMask {
+                    bounds: surface.bounds,
+                },
+                corner_radii: surface.corner_radii,
+                rotation: surface.rotation,
+                image_buffer: surface.buffer,
+            });
+        }
+        scene.finish();
         let mut renderer = MetalRenderer::new_headless(Arc::new(Mutex::new(Default::default())));
-        let image = renderer
-            .render_scene_to_image(&scene, size(DevicePixels(16), DevicePixels(16)))
-            .unwrap();
+        renderer
+            .render_scene_to_image(&scene, size(DevicePixels(width), DevicePixels(height)))
+            .unwrap()
+    }
+
+    fn rgb(image: &image::RgbaImage, x: u32, y: u32) -> [u8; 3] {
+        let image::Rgba([r, g, b, _]) = *image.get_pixel(x, y);
+        [r, g, b]
+    }
+
+    fn assert_near(actual: [u8; 3], expected: [u8; 3], what: &str) {
+        assert!(
+            actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 2),
+            "{what}: {actual:?} is not {expected:?}"
+        );
+    }
+
+    /// The quadrant colours as seen at the centres of the four quadrants of a
+    /// 16x16 image: top left, top right, bottom left, bottom right.
+    fn quadrants(image: &image::RgbaImage) -> [[u8; 3]; 4] {
+        [
+            rgb(image, 4, 4),
+            rgb(image, 12, 4),
+            rgb(image, 4, 12),
+            rgb(image, 12, 12),
+        ]
+    }
+
+    #[test]
+    fn render_core_video_surface() {
+        let image = render(
+            vec![plain(
+                square(0., 0., 16.),
+                nv12(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, 128, 128),
+            )],
+            16,
+            16,
+        );
         for image::Rgba([red, green, blue, alpha]) in image.pixels() {
             assert!(red.abs_diff(128) <= 2);
             assert!(green.abs_diff(128) <= 2);
             assert!(blue.abs_diff(128) <= 2);
             assert_eq!(*alpha, 255);
         }
+    }
+
+    #[test]
+    fn bgra_surface_keeps_exact_colours_and_ignores_alpha() {
+        let image = render(vec![plain(square(0., 0., 16.), bgra_quadrants())], 16, 16);
+        for (x, y, image::Rgba([r, g, b, a])) in image.enumerate_pixels() {
+            let expected = match (x < 8, y < 8) {
+                (true, true) => RED,
+                (false, true) => GREEN,
+                (true, false) => BLUE,
+                (false, false) => WHITE,
+            };
+            assert_eq!([*r, *g, *b], expected, "pixel {x},{y}");
+            assert_eq!(*a, 255, "alpha at {x},{y}");
+        }
+    }
+
+    #[test]
+    fn nv12_and_bgra_surfaces_share_a_scene() {
+        let full = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+        let image = render(
+            vec![
+                plain(square(0., 0., 16.), nv12(full, 128, 128)),
+                plain(square(16., 0., 16.), bgra_solid(RED, 16, 16)),
+                plain(square(32., 0., 16.), nv12(full, 128, 128)),
+                plain(square(48., 0., 16.), bgra_solid(BLUE, 16, 16)),
+            ],
+            64,
+            16,
+        );
+        assert_near(rgb(&image, 8, 8), [128, 128, 128], "first NV12");
+        assert_eq!(rgb(&image, 24, 8), RED, "first BGRA");
+        assert_near(rgb(&image, 40, 8), [128, 128, 128], "second NV12");
+        assert_eq!(rgb(&image, 56, 8), BLUE, "second BGRA");
+    }
+
+    #[test]
+    fn video_range_nv12_stretches_to_full_range() {
+        let video = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+        let image = render(
+            vec![
+                plain(square(0., 0., 16.), nv12(video, 16, 128)),
+                plain(square(16., 0., 16.), nv12(video, 235, 128)),
+                plain(square(32., 0., 16.), nv12(video, 126, 128)),
+            ],
+            48,
+            16,
+        );
+        assert_near(rgb(&image, 8, 8), BLACK, "video black");
+        assert_near(rgb(&image, 24, 8), WHITE, "video white");
+        assert_near(rgb(&image, 40, 8), [128, 128, 128], "video grey");
+    }
+
+    #[test]
+    fn unsupported_surface_format_is_skipped() {
+        let argb = pixel_buffer(16, 16, kCVPixelFormatType_32ARGB, |_, _, bytes| {
+            bytes.fill(255)
+        });
+        let image = render(
+            vec![
+                plain(square(0., 0., 16.), argb),
+                plain(square(16., 0., 16.), bgra_solid(GREEN, 16, 16)),
+            ],
+            32,
+            16,
+        );
+        assert_eq!(rgb(&image, 8, 8), BLACK, "unsupported surface drawn");
+        assert_eq!(rgb(&image, 24, 8), GREEN, "next surface missing");
+    }
+
+    #[test]
+    fn surface_corner_radii_clip_the_corners() {
+        let image = render(
+            vec![TestSurface {
+                corner_radii: Corners {
+                    top_left: ScaledPixels(12.),
+                    top_right: ScaledPixels(12.),
+                    bottom_right: ScaledPixels(12.),
+                    bottom_left: ScaledPixels(0.),
+                },
+                ..plain(square(0., 0., 32.), bgra_solid(WHITE, 32, 32))
+            }],
+            32,
+            32,
+        );
+        assert_eq!(rgb(&image, 0, 0), BLACK, "top left corner");
+        assert_eq!(rgb(&image, 31, 0), BLACK, "top right corner");
+        assert_eq!(rgb(&image, 31, 31), BLACK, "bottom right corner");
+        assert_eq!(rgb(&image, 0, 31), WHITE, "square bottom left corner");
+        assert_eq!(rgb(&image, 16, 16), WHITE, "centre");
+        assert_eq!(rgb(&image, 16, 0), WHITE, "top edge middle");
+        let image::Rgba([edge, _, _, alpha]) = *image.get_pixel(3, 3);
+        assert!(edge > 0 && edge < 255, "the arc is antialiased: {edge}");
+        assert_eq!(alpha, 255);
+    }
+
+    #[test]
+    fn surface_rotation_turns_the_image_clockwise() {
+        let cases = [
+            (SurfaceRotation::R0, [RED, GREEN, BLUE, WHITE]),
+            (SurfaceRotation::R90, [BLUE, RED, WHITE, GREEN]),
+            (SurfaceRotation::R180, [WHITE, BLUE, GREEN, RED]),
+            (SurfaceRotation::R270, [GREEN, WHITE, RED, BLUE]),
+        ];
+        for (rotation, expected) in cases {
+            let image = render(
+                vec![TestSurface {
+                    rotation,
+                    ..plain(square(0., 0., 16.), bgra_quadrants())
+                }],
+                16,
+                16,
+            );
+            assert_eq!(quadrants(&image), expected, "{rotation:?}");
+        }
+    }
+
+    #[test]
+    fn quarter_turn_draws_a_landscape_image_into_portrait_bounds() {
+        // A 16x8 landscape image (left half red, right half blue) turned a
+        // quarter clockwise fills 8x16 bounds: red on top, blue below.
+        let image_buffer = pixel_buffer(16, 8, kCVPixelFormatType_32BGRA, |_, stride, bytes| {
+            for y in 0..8 {
+                for x in 0..16 {
+                    let [r, g, b] = if x < 8 { RED } else { BLUE };
+                    bytes[y * stride + x * 4..][..4].copy_from_slice(&[b, g, r, 255]);
+                }
+            }
+        });
+        let bounds = Bounds {
+            origin: Point::default(),
+            size: size(ScaledPixels(8.), ScaledPixels(16.)),
+        };
+        let image = render(
+            vec![TestSurface {
+                rotation: SurfaceRotation::R90,
+                ..plain(bounds, image_buffer)
+            }],
+            8,
+            16,
+        );
+        assert_eq!(rgb(&image, 4, 4), RED);
+        assert_eq!(rgb(&image, 4, 12), BLUE);
     }
 }

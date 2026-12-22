@@ -34,12 +34,16 @@ impl Request {
         Ok(json!(blocks))
     }
     pub(super) fn acp_content(&self) -> Result<Value, String> {
+        self.acp_content_with(None)
+    }
+    /// [`Self::acp_content`] with what plugins' `agent.launch.before` added
+    /// to the instructions after the session's own.
+    pub(super) fn acp_content_with(&self, plugins: Option<&str>) -> Result<Value, String> {
         let mut blocks = Vec::new();
         // ACP has no system prompt: a session's extra instructions (the
         // browser Copilot's) lead every turn's message instead.
-        if let Some(text) = (self.settings.extra_instructions.as_deref())
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
+        if let Some(text) =
+            super::launch_hook::join(self.settings.extra_instructions.as_deref(), plugins)
         {
             blocks.push(json!({
                 "type": "text",
@@ -117,5 +121,10 @@ mod tests {
             "<instructions>\nYou are the Copilot.\n</instructions>"
         );
         assert_eq!(blocks[1]["text"], "Summarize this page");
+        let blocks = request.acp_content_with(Some("Cite sources.")).unwrap();
+        assert_eq!(
+            blocks[0]["text"],
+            "<instructions>\nYou are the Copilot.\n\nCite sources.\n</instructions>"
+        );
     }
 }

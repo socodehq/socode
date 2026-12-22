@@ -38,7 +38,7 @@ Security → Open Anyway. SOCode updates itself after that.
 
 SOCode counts its users with a random install ID, the app and macOS versions
 and the processor type; nothing about your projects, files or prompts. You can
-turn it off in Settings ([server code](https://github.com/socodehq/socode.dev)).
+turn it off in Settings ([what is sent](docs/native/privacy.md)).
 
 ## Build
 

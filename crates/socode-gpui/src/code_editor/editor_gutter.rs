@@ -312,7 +312,7 @@ impl Input {
         )
     }
     /// The middle of a row's annotation, in window coordinates.
-    #[cfg(any(test, feature = "selftest"))]
+    #[cfg(test)]
     pub(crate) fn annotation_center(&self, row: usize) -> Option<Point<Pixels>> {
         let code = self.code.as_ref()?;
         let bounds = self.bounds?;

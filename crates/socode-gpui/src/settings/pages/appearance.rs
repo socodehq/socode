@@ -320,6 +320,20 @@ impl SettingsView {
                     |this, on, cx| this.update(cx, |p| p.show_excluded_files = on),
                 )],
             ),
+            self.row(
+                Some("tool-windows"),
+                false,
+                "Tool windows",
+                Some("Where Explorer, History, Worktrees, Changes and the other project tools open from: tabs in the title bar, or a bar of icons along the window's right edge with the terminal at its foot. Right-click the bar to choose its icons.".into()),
+                vec![self.segmented(
+                    "tool-windows",
+                    "Tool windows",
+                    if p.tool_window_bar { "bar" } else { "title" },
+                    &[("title", "Title bar"), ("bar", "Right bar")],
+                    cx,
+                    |this, v, cx| this.update(cx, |p| p.tool_window_bar = v == "bar"),
+                )],
+            ),
         ];
         page.push(self.group(None, false, "Layout", None, None, layout));
         page.push(self.sidebar_group(cx));

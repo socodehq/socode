@@ -28,6 +28,8 @@ pub enum Point {
     Hooks,
     EditorProviders,
     LanguageServers,
+    Buttons,
+    Services,
 }
 
 /// The policy for one point.
@@ -64,6 +66,8 @@ impl Point {
         Point::Hooks,
         Point::EditorProviders,
         Point::LanguageServers,
+        Point::Buttons,
+        Point::Services,
     ];
 
     pub fn policy(self) -> Policy {
@@ -89,12 +93,19 @@ impl Point {
             Point::StatusItems => p("statusItems", Script, 8, false, false),
             Point::Settings => p("settings", Script, 64, false, false),
             Point::Modes => p("modes", Script, 2, false, true),
-            Point::Panels => p("panels", Script, 16, false, true),
+            // A panel with an HTML `entry` is a `web` page; others are drawn
+            // from a worker's tree and need `script`.
+            Point::Panels => p("panels", Web, 16, false, true),
             Point::AgentTools => p("agentTools", Script, 64, false, true),
             Point::Hooks => p("hooks", Script, 8, false, true),
             Point::EditorProviders => p("editorProviders", Script, 16, false, true),
             // A language server is a program with the user's access.
             Point::LanguageServers => p("languageServers", Native, 8, true, true),
+            // A button runs one of the plugin's commands from a place in the
+            // app's own screens.
+            Point::Buttons => p("buttons", Script, 32, false, true),
+            // Services other plugins call (`plugins.call`).
+            Point::Services => p("services", Script, 16, false, true),
         }
     }
 }
@@ -310,6 +321,101 @@ pub struct PanelEntry {
     pub title: String,
     pub icon: String,
     pub area: PanelArea,
+    /// An HTML page of the plugin drawn in a Chromium view instead of a
+    /// declarative tree (ui.md §10). Without a worker the page has no host
+    /// methods; with one it talks to the worker (`panel.message`,
+    /// `panel.post`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+}
+
+/// Where a plugin button shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ButtonPlace {
+    /// The file editor's toolbar, beside the view toggle.
+    #[serde(rename = "editor.toolbar")]
+    EditorToolbar,
+    /// The file editor's right-click menu.
+    #[serde(rename = "editor.context")]
+    EditorContext,
+    /// The file tree's right-click menu, on a file or a folder.
+    #[serde(rename = "files.context")]
+    FilesContext,
+    /// The actions under an agent's message in a conversation.
+    #[serde(rename = "chat.message")]
+    ChatMessage,
+    /// The terminal's toolbar.
+    #[serde(rename = "terminal.toolbar")]
+    TerminalToolbar,
+    /// The prompt box's toolbar.
+    #[serde(rename = "composer.toolbar")]
+    ComposerToolbar,
+}
+
+impl ButtonPlace {
+    pub const ALL: &'static [ButtonPlace] = &[
+        ButtonPlace::EditorToolbar,
+        ButtonPlace::EditorContext,
+        ButtonPlace::FilesContext,
+        ButtonPlace::ChatMessage,
+        ButtonPlace::TerminalToolbar,
+        ButtonPlace::ComposerToolbar,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ButtonPlace::EditorToolbar => "editor.toolbar",
+            ButtonPlace::EditorContext => "editor.context",
+            ButtonPlace::FilesContext => "files.context",
+            ButtonPlace::ChatMessage => "chat.message",
+            ButtonPlace::TerminalToolbar => "terminal.toolbar",
+            ButtonPlace::ComposerToolbar => "composer.toolbar",
+        }
+    }
+
+    /// Whether the button is an entry in a menu (a title is enough) rather
+    /// than an icon in a toolbar (it needs an icon).
+    pub fn is_menu(self) -> bool {
+        matches!(self, ButtonPlace::EditorContext | ButtonPlace::FilesContext)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ButtonEntry {
+    pub id: String,
+    /// The menu entry's text, or the toolbar button's tooltip.
+    pub title: String,
+    /// A command of this plugin's; the click runs it with the place's
+    /// context as `args` (contribution-points.md §19).
+    pub command: String,
+    pub place: ButtonPlace,
+    /// A Material icon name; toolbar places need one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Editor and file places: show only for these extensions (with the
+    /// dot). Empty: every file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<String>,
+    /// `files.context`: `file` (default), `folder` or `any`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ButtonTarget>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ButtonTarget {
+    File,
+    Folder,
+    Any,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ServiceEntry {
+    /// The name other plugins call it by.
+    pub id: String,
+    pub description: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -380,9 +486,15 @@ pub const EVENTS: &[&str] = &[
     "run.started",
     "run.finished",
     "agent.statusChanged",
+    "agent.turnFinished",
+    "worktree.created",
+    "worktree.removed",
     "theme.changed",
 ];
 pub const HOOKS: &[&str] = &[
+    "agent.launch.before",
+    "worktree.create.before",
+    "worktree.create.after",
     "agent.prompt.before",
     "agent.tool.before",
     "agent.tool.after",
@@ -436,6 +548,10 @@ pub struct Contributes {
     pub editor_providers: Vec<EditorProviderEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub language_servers: Vec<LanguageServerEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<ButtonEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<ServiceEntry>,
 
     // Reserved keys: accepted only when empty.
     #[serde(default, skip_serializing)]
@@ -471,6 +587,8 @@ impl Contributes {
             Point::Hooks => self.hooks.len(),
             Point::EditorProviders => self.editor_providers.len(),
             Point::LanguageServers => self.language_servers.len(),
+            Point::Buttons => self.buttons.len(),
+            Point::Services => self.services.len(),
         }
     }
 
@@ -483,7 +601,9 @@ impl Contributes {
                 tier = tier.max(point.policy().min_tier);
             }
         }
-        if self.commands.iter().any(|c| c.action.is_none()) {
+        if self.commands.iter().any(|c| c.action.is_none())
+            || self.panels.iter().any(|p| p.entry.is_none())
+        {
             tier = tier.max(Tier::Script);
         }
         tier
@@ -493,15 +613,17 @@ impl Contributes {
     /// that only adds MCP or language servers has no worker of its own.
     pub fn needs_worker(&self) -> bool {
         self.commands.iter().any(|c| c.action.is_none())
+            || self.panels.iter().any(|p| p.entry.is_none())
             || [
                 Point::Events,
                 Point::StatusItems,
                 Point::Settings,
                 Point::Modes,
-                Point::Panels,
                 Point::AgentTools,
                 Point::Hooks,
                 Point::EditorProviders,
+                Point::Buttons,
+                Point::Services,
             ]
             .into_iter()
             .any(|point| self.count(point) > 0)
@@ -522,6 +644,11 @@ impl Contributes {
             self.custom_editors
                 .iter()
                 .map(|e| (Point::CustomEditors, e.entry.as_str())),
+        );
+        files.extend(
+            self.panels
+                .iter()
+                .filter_map(|p| p.entry.as_deref().map(|entry| (Point::Panels, entry))),
         );
         files
     }
@@ -568,7 +695,18 @@ impl Contributes {
             )));
         }
 
+        if let Some(panel) = self.panels.iter().find(|p| p.entry.is_none())
+            && !tier.has_worker()
+        {
+            return Err(Error::invalid(format!(
+                "panel \"{}\" has no HTML entry, so its tree needs a worker (execution \"script\" or \"native\")",
+                panel.id
+            )));
+        }
+
         unique("themes", self.themes.iter().map(|t| t.id.as_str()))?;
+        unique("buttons", self.buttons.iter().map(|b| b.id.as_str()))?;
+        unique("services", self.services.iter().map(|s| s.id.as_str()))?;
         unique("commands", self.commands.iter().map(|c| c.id.as_str()))?;
         unique("newFiles", self.new_files.iter().map(|n| n.id.as_str()))?;
         unique(
@@ -611,6 +749,8 @@ impl Contributes {
             .chain(self.status_items.iter().map(|s| &s.id))
             .chain(self.modes.iter().map(|m| &m.id))
             .chain(self.panels.iter().map(|p| &p.id))
+            .chain(self.buttons.iter().map(|b| &b.id))
+            .chain(self.services.iter().map(|s| &s.id))
         {
             check_entry_id(id)?;
         }
@@ -624,6 +764,7 @@ impl Contributes {
             .chain(self.modes.iter().map(|m| &m.title))
             .chain(self.panels.iter().map(|p| &p.title))
             .chain(self.agent_tools.iter().map(|t| &t.title))
+            .chain(self.buttons.iter().map(|b| &b.title))
         {
             check_text("title", title, 80)?;
         }
@@ -675,6 +816,53 @@ impl Contributes {
                 return Err(Error::invalid(format!(
                     "status item \"{}\" runs command \"{command}\", which this plugin does not declare",
                     item.id
+                )));
+            }
+        }
+        for button in &self.buttons {
+            if !command_ids.contains(button.command.as_str()) {
+                return Err(Error::invalid(format!(
+                    "button \"{}\" runs command \"{}\", which this plugin does not declare",
+                    button.id, button.command
+                )));
+            }
+            if !button.place.is_menu() && button.icon.is_none() {
+                return Err(Error::invalid(format!(
+                    "button \"{}\" shows in {}, which needs an icon",
+                    button.id,
+                    button.place.as_str()
+                )));
+            }
+            let on_files = matches!(
+                button.place,
+                ButtonPlace::EditorToolbar | ButtonPlace::EditorContext | ButtonPlace::FilesContext
+            );
+            if !button.extensions.is_empty() && !on_files {
+                return Err(Error::invalid(format!(
+                    "button \"{}\" filters by extension, which only editor and file places do",
+                    button.id
+                )));
+            }
+            if button.target.is_some() && button.place != ButtonPlace::FilesContext {
+                return Err(Error::invalid(format!(
+                    "button \"{}\" has a target, which only files.context takes",
+                    button.id
+                )));
+            }
+            for extension in &button.extensions {
+                check_extension(extension)?;
+            }
+        }
+        for service in &self.services {
+            check_text("service description", &service.description, 1024)?;
+        }
+        for panel in &self.panels {
+            if let Some(entry) = &panel.entry
+                && !(entry.ends_with(".html") || entry.ends_with(".htm"))
+            {
+                return Err(Error::invalid(format!(
+                    "panel \"{}\" entry must be an HTML file",
+                    panel.id
                 )));
             }
         }

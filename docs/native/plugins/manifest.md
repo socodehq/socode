@@ -34,7 +34,8 @@ not understand.
 | `env` | string[] | no | 0.1.0 | `native` only. See [§6](#6-env). |
 | `contributes` | object | no | 0.1.0 | See [contribution-points.md](contribution-points.md). |
 | `capabilities` | object[] | no | 0.1.0 | See [§7](#7-capabilities). At most 32. |
-| `limits` | object | no | 0.1.0 | `script` only: `{ "memoryMiB": 16–256 }` (default 64), the QuickJS heap. |
+| `requires` | string[] | no | 0.1.0 | Plugin keys (`<publisher>.<id>`) that must be on for this plugin to run; at most 16, not its own. See [§7.1](#71-requires). |
+| `limits` | object | no | 0.1.0 | `script`: `{ "memoryMiB": 16–256 }` (default 64), the QuickJS heap. `native`: `{ "memoryMiB": 128–16384, "cpuPercent": 25–800 }` (defaults 2048 and 100), the program and every process it starts; CPU is in percent of one core, averaged over a minute. Over memory on two samples in a row (2 s apart) stops the worker; over CPU lowers its priority, then stops it (see [security.md](security.md) §8). Refused on other tiers. |
 | `isolate` | boolean | no | 0.1.0 | `script` only: run this plugin in its own `plugin-host` process. |
 | `icon` | string | no | 0.1.0 | See [§8](#8-images). |
 | `cover` | object | no | 0.1.0 | See [§8](#8-images). |
@@ -194,6 +195,9 @@ any kind later without a format change. A kind may appear once. `data` and
 | `browser:read` | — | tabs, URLs, page text of the project's browser | script, native |
 | `browser:open` | — | open pages in the project's browser | script, native |
 | `db:read` | — | read-only queries on the user's database sources | script, native |
+| `app:settings` | — | change the theme; read and change the appearance settings `app.settings` lists | script, native |
+| `agent:transcripts` | — | read agent conversations (`agents.transcript`) | script, native |
+| `plugins:call` | `plugins` | call the services of the plugins listed | script, native |
 | `notifications:show` | — | toasts and desktop notifications | script, native |
 | `clipboard:read` | — | read the clipboard (gesture required) | script, native |
 | `clipboard:write` | — | write the clipboard (gesture required) | script, native |
@@ -216,6 +220,8 @@ Scopes (1–32 entries each):
   `_`, `.`), or an absolute path without `..`. Shells and interpreters
   (`sh`, `bash`, `env`, `sudo`, `osascript`, `python3`, `node`, …) are refused:
   listing one would allow running anything.
+- **`plugins`**: plugin keys, `<publisher>.<id>` (lowercase letters, digits,
+  `-`, `_`, one dot), whose services the plugin may call.
 
 Some contributions require a capability; the validator refuses the manifest
 without it:
@@ -238,9 +244,27 @@ without it:
 ]
 ```
 
-Scoped kinds are `script`-only. A `native` plugin already reaches the file
-system, network and processes directly, so listing them is refused rather
-than shown as if it limited anything; its consent screen says "Full access".
+Kinds scoped by `paths`, `hosts` or `programs` are `script`-only. A
+`native` plugin already reaches the file system, network and processes
+directly, so listing them is refused rather than shown as if it limited
+anything; its consent screen says "Full access". `plugins:call` limits what
+the host does for the plugin, so both worker tiers may list it.
+
+### 7.1 `requires`
+
+```json
+"requires": ["acme.base"]
+```
+
+A plugin that builds on another (calls its services, extends its views)
+names it in `requires`. It runs only while every plugin it requires is on:
+until then it stays off, and its card in Settings → Plugins says "Needs
+Base; turn it on first." (the required plugin's name, or its key when it is
+not installed). Turning a required plugin off turns its dependents off with
+it, and turning it back on brings them back. Chains resolve (C requires B
+requires A); plugins that require each other, directly or through others,
+never run. `requires` does not install anything and grants nothing: calling
+another plugin's services still needs `plugins:call`.
 
 ## 8. Images
 

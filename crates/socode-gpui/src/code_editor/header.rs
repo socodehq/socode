@@ -3,7 +3,7 @@
 //! the back/forward arrows and the problem count itself.
 use super::{DocumentInfo, symbols::SymbolKind};
 use crate::popover::MenuItem;
-use gpui::{App, Pixels, Point, SharedString, Window};
+use gpui::{App, Hsla, Pixels, Point, SharedString, Window};
 use std::rc::Rc;
 
 /// Where and on what a header button was pressed.
@@ -27,6 +27,8 @@ pub(crate) struct HeaderAction {
     pub id: SharedString,
     /// An icon name from the application's assets, such as "play".
     pub icon: &'static str,
+    /// The icon's colour, for a button that is not drawn in the header's ink.
+    pub tint: Option<Hsla>,
     pub tooltip: SharedString,
     pub enabled: bool,
     /// Draws the button as switched on (a running program, an open panel).
@@ -47,6 +49,7 @@ impl HeaderAction {
         Self {
             id: id.into(),
             icon,
+            tint: None,
             tooltip: tooltip.into(),
             enabled: true,
             active: false,
@@ -54,6 +57,10 @@ impl HeaderAction {
             menu: None,
             on_pick: None,
         }
+    }
+    pub(crate) fn tinted(mut self, tint: Hsla) -> Self {
+        self.tint = Some(tint);
+        self
     }
     pub(crate) fn with_menu(
         mut self,

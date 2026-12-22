@@ -427,9 +427,9 @@ impl Inbox {
                     .when(connected.len() < 2, |d| {
                         d.child(div().truncate().child("Add connection"))
                     })
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.connections_open = !this.connections_open;
-                        this.filters_open = false;
+                        this.close_filters(window, cx);
                         cx.notify();
                     })),
             );
@@ -461,8 +461,12 @@ impl Inbox {
                     .when(self.filters_open || self.filters_active(), |d| {
                         d.bg(content(0.1))
                     })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.filters_open = !this.filters_open;
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.filters_open {
+                            this.close_filters(window, cx);
+                        } else {
+                            this.filters_open = true;
+                        }
                         this.connections_open = false;
                         cx.notify();
                     })),
@@ -1060,7 +1064,21 @@ impl Inbox {
                                         }
                                     }
                                 }),
-                            ),
+                            )
+                            .when(is_pr && self.pr_monday_card().is_some(), |d| {
+                                d.child(
+                                    icon_action(
+                                        "inbox-check-on-monday",
+                                        "Check on monday.com",
+                                        "external-link",
+                                    )
+                                    .debug_selector(|| "inbox-check-on-monday".into())
+                                    .when(self.opening_card.is_some(), |d| d.opacity(0.4))
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| this.check_on_monday(window, cx),
+                                    )),
+                                )
+                            }),
                     )
                     .children(
                         (is_pr && item.provider == "github")
@@ -2246,6 +2264,7 @@ impl Inbox {
             .py(px(6.))
             .children(rows.into_iter().enumerate().map(|(ix, row)| {
                 let path = row.path.clone();
+                let row_selector = row.path.clone();
                 let selected = !row.dir && self.diff_selected.as_deref() == Some(row.path.as_str());
                 let folded = row.dir && self.diff_collapsed.contains(&row.path);
                 let name = row
@@ -2256,6 +2275,7 @@ impl Inbox {
                     .to_owned();
                 div()
                     .id(("inbox-diff-tree-row", ix))
+                    .debug_selector(move || format!("inbox-diff-tree-row-{row_selector}"))
                     .role(Role::TreeItem)
                     .aria_label(SharedString::from(row.label.clone()))
                     .h(px(26.))
@@ -2292,6 +2312,16 @@ impl Inbox {
                         row.additions.max(0) as u32,
                         row.deletions.max(0) as u32,
                     ))
+                    .when(!row.dir, |d| {
+                        let path = path.clone();
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                                this.open_diff_menu(path.clone(), event.position, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if row.dir {
                             if !this.diff_collapsed.remove(&path) {
@@ -2480,6 +2510,7 @@ impl Inbox {
     /// "Whole file": shows the selected file in full instead of its hunks.
     fn full_file_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
         let on = self.full_file;
+        let can_open = self.can_open_diff_window();
         div()
             .flex_shrink_0()
             .h(px(34.))
@@ -2487,6 +2518,7 @@ impl Inbox {
             .flex()
             .items_center()
             .justify_end()
+            .gap(px(4.))
             .border_b_1()
             .border_color(content(0.07))
             .child(
@@ -2522,6 +2554,23 @@ impl Inbox {
                         this.show_diff_file(cx);
                         cx.notify();
                     })),
+            )
+            .child(
+                icon_button_enabled(
+                    "inbox-open-diff-window",
+                    "Open in New Window",
+                    "external-link",
+                    can_open,
+                )
+                .debug_selector(|| "inbox-open-diff-window".into())
+                .when(!can_open, |d| d.cursor_default())
+                .when(can_open, |d| {
+                    d.on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(path) = this.diff_selected.clone() {
+                            this.open_diff_window(&path, window, cx);
+                        }
+                    }))
+                }),
             )
             .into_any_element()
     }
@@ -2661,6 +2710,16 @@ impl Inbox {
             || (self.state.source == "linear" && !self.state.hidden_linear_teams.is_empty())
             || (self.state.source == "jira" && !self.state.hidden_jira_projects.is_empty())
     }
+    /// Closes the filter menu. Its people search starts empty next time, and
+    /// typing in it goes back to the Inbox rather than to nothing.
+    fn close_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filters_open = false;
+        if self.author_search.focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        self.author_search
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+    }
     fn filters_changed(&mut self, refetch: bool, cx: &mut Context<Self>) {
         self.save();
         if let Some(item) = self.visible_items(cx).first() {
@@ -2784,16 +2843,30 @@ impl Inbox {
             }
         }
         // Authors of the loaded items, plus any still selected so they can be cleared.
-        let mut authors: std::collections::BTreeSet<String> = self
+        let mut choices: std::collections::BTreeSet<String> = self
             .snapshot
             .items
             .iter()
             .filter(|i| i.provider == self.state.source && !i.author.login.is_empty())
             .map(|i| i.author.login.clone())
             .collect();
-        authors.extend(f.authors.iter().cloned());
-        if !authors.is_empty() {
+        choices.extend(f.authors.iter().cloned());
+        let pinned = self.state.pinned_authors(&self.state.source);
+        if !choices.is_empty() || !pinned.is_empty() {
+            let query = self.author_search.read(cx).content.to_string();
+            let authors = model::author_rows(choices, pinned, &query);
             rows.push(caption("AUTHOR").into_any_element());
+            rows.push(
+                div()
+                    .h(px(28.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("search", 12.).text_color(content(0.4)))
+                    .child(div().flex_1().min_w_0().child(self.author_search.clone()))
+                    .into_any_element(),
+            );
             rows.push(
                 menu_row("inbox-author-any", "Anyone", f.authors.is_empty())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2802,10 +2875,54 @@ impl Inbox {
                     }))
                     .into_any_element(),
             );
-            for (ix, login) in authors.into_iter().enumerate() {
-                let checked = f.authors.contains(&login);
+            if authors.is_empty() {
                 rows.push(
-                    menu_row(format!("inbox-author-{ix}"), login.clone(), checked)
+                    div()
+                        .h(px(28.))
+                        .px(px(30.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .text_color(content(0.4))
+                        .child("No matches")
+                        .into_any_element(),
+                );
+            }
+            for (login, pin) in authors {
+                let checked = f.authors.contains(&login);
+                let group = SharedString::from(format!("inbox-author-{login}"));
+                let pin_login = login.clone();
+                let tooltip = if pin { "Unpin" } else { "Pin to top" };
+                rows.push(
+                    menu_row(group.clone(), login.clone(), checked)
+                        .group(group.clone())
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("inbox-author-pin-{login}")))
+                                .role(Role::Button)
+                                .aria_label(tooltip)
+                                .tooltip(tip(tooltip))
+                                .size(px(20.))
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.))
+                                .text_color(content(if pin { 0.6 } else { 0.4 }))
+                                .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                                .when(!pin, |d| {
+                                    d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.))
+                                })
+                                .child(icon("pin", 12.))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let source = this.state.source.clone();
+                                    this.state.toggle_pinned_author(&source, &pin_login);
+                                    // Pins only order the list; nothing to fetch.
+                                    this.save();
+                                    cx.notify();
+                                })),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             toggle(&mut this.state.filters.authors, login.clone());
                             this.filters_changed(false, cx);
@@ -2913,9 +3030,9 @@ impl Inbox {
         .width(252.)
         .max_height(620.)
         .padding(4.)
-        .on_dismiss(move |_, cx| {
+        .on_dismiss(move |window, cx| {
             let _ = weak.update(cx, |this, cx| {
-                this.filters_open = false;
+                this.close_filters(window, cx);
                 cx.notify();
             });
         })
@@ -3457,11 +3574,24 @@ impl gpui::Render for Inbox {
             .role(Role::Group)
             .aria_label("Inbox")
             .track_focus(&self.focus)
+            .when(self.tab == Tab::Code && self.diff.is_some(), |d| {
+                d.key_context(DIFF_KEY_CONTEXT)
+            })
+            .on_action(
+                cx.listener(|this, _: &crate::commit_form::ShowDiff, window, cx| {
+                    if this.tab == Tab::Code
+                        && this.can_open_diff_window()
+                        && let Some(path) = this.diff_selected.clone()
+                    {
+                        this.open_diff_window(&path, window, cx);
+                    }
+                }),
+            )
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     if this.connect_provider.is_some() && !this.connecting {
                         this.connect_provider = None;
@@ -3471,11 +3601,13 @@ impl gpui::Render for Inbox {
                         || this.connections_open
                         || this.project_picker
                         || this.action_menu
+                        || this.diff_menu.is_some()
                     {
-                        this.filters_open = false;
+                        this.close_filters(window, cx);
                         this.connections_open = false;
                         this.project_picker = false;
                         this.action_menu = false;
+                        this.diff_menu = None;
                     } else {
                         cx.emit(Event::Close);
                     }
@@ -3535,6 +3667,7 @@ impl gpui::Render for Inbox {
                 d.child(self.commit_menu_view(cx))
             })
             .when(self.action_menu, |d| d.child(self.action_menu_view(cx)))
+            .when_some(self.diff_menu_overlay(cx), |d, menu| d.child(menu))
             .when(self.connect_provider.is_some(), |d| {
                 d.child(crate::modal::window_overlay(
                     window,
@@ -3563,14 +3696,26 @@ mod tests {
         detail: bool,
         /// Draw the list pane instead.
         list: bool,
+        /// Draw the Code tab's diff view and menu overlay instead.
+        diff: bool,
     }
     impl Render for Fixture {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let detail = self.detail;
             let list = self.list;
+            let diff = self.diff;
             self.inbox.update(cx, |inbox, cx| {
                 if list {
                     return div().size_full().flex().child(inbox.list_view(window, cx));
+                }
+                if diff {
+                    return div()
+                        .relative()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .child(inbox.diff_view(cx))
+                        .when_some(inbox.diff_menu_overlay(cx), |d, menu| d.child(menu));
                 }
                 if detail {
                     return div()
@@ -3607,7 +3752,7 @@ mod tests {
                 view.thread = Some(Thread { comments, ..Default::default() });
                 view.rebuild_activity(); view
             });
-            Fixture { inbox, item, detail: false, list: false }
+            Fixture { inbox, item, detail: false, list: false, diff: false }
         })).unwrap());
         draw(window, cx);
         window
@@ -4219,5 +4364,426 @@ mod tests {
             let bytes = crate::assets::Assets.load(name).unwrap().unwrap();
             assert!(std::str::from_utf8(&bytes).unwrap().contains("<svg"));
         }
+    }
+
+    fn sample_pr_diff(paths: &[&str]) -> Diff {
+        let mut patch = String::new();
+        let files = paths
+            .iter()
+            .map(|path| {
+                patch.push_str(&format!(
+                    "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n+line in {path}\n"
+                ));
+                socode_core::inbox::DiffFile {
+                    path: (*path).into(),
+                    additions: 1,
+                    deletions: 0,
+                }
+            })
+            .collect();
+        Diff {
+            files,
+            patch,
+            additions: paths.len() as i64,
+            deletions: 0,
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn ordered_diff_files_follows_tree_order_files_only() {
+        let diff = sample_pr_diff(&[
+            "README.md",
+            "src/app/b.rs",
+            "Cargo.toml",
+            "src/app/a.rs",
+            "crates/z.rs",
+        ]);
+        let files = diff::models(&diff);
+        let ordered = ordered_diff_files(&diff, &files);
+        let paths: Vec<&str> = ordered.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "crates/z.rs",
+                "src/app/a.rs",
+                "src/app/b.rs",
+                "Cargo.toml",
+                "README.md"
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn show_diff_menu_and_toolbar_button_open_pr_diff_windows(cx: &mut TestAppContext) {
+        use crate::diff_window::DiffWindow;
+        use gpui::VisualTestContext;
+
+        let window = fixture(cx);
+        let diff = sample_pr_diff(&["README.md", "src/b.rs", "src/a.rs"]);
+        let models = diff::models(&diff);
+        let commit_diff = sample_pr_diff(&["only.rs"]);
+        let commit_models = diff::models(&commit_diff);
+
+        let inbox = window
+            .update(cx, |fixture, _, cx| {
+                fixture.diff = true;
+                fixture.item.project_path = "/work/app".into();
+                let item = fixture.item.clone();
+                fixture.inbox.update(cx, |inbox, cx| {
+                    inbox.snapshot.items = vec![item.clone()];
+                    inbox.selected = Some(item.key());
+                    inbox.tab = Tab::Code;
+                    inbox.diff = Some(diff.clone());
+                    inbox.diff_files = models.clone();
+                    inbox.diff_selected = Some("README.md".into());
+                    inbox.commit_diffs.insert(
+                        "abc123".into(),
+                        (commit_diff.clone(), commit_models.clone()),
+                    );
+                    inbox.show_diff_file(cx);
+                    // Folded folders must still be included in window navigation order.
+                    inbox.diff_collapsed.insert("src".into());
+                    let folded_order: Vec<String> = inbox
+                        .diff_window_files()
+                        .into_iter()
+                        .map(|f| f.path)
+                        .collect();
+                    assert_eq!(folded_order, ["src/a.rs", "src/b.rs", "README.md"]);
+                    inbox.diff_collapsed.clear();
+                });
+                fixture.inbox.clone()
+            })
+            .unwrap();
+        draw(window, cx);
+
+        let diff_windows = |cx: &mut VisualTestContext| -> Vec<WindowHandle<DiffWindow>> {
+            cx.update(|_, cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<DiffWindow>())
+                    .collect()
+            })
+        };
+
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+
+        // Right-clicking a folder opens no menu and keeps the selection.
+        let folder = visual
+            .debug_bounds("inbox-diff-tree-row-src")
+            .expect("folder row");
+        visual.simulate_mouse_down(folder.center(), MouseButton::Right, Default::default());
+        visual.simulate_mouse_up(folder.center(), MouseButton::Right, Default::default());
+        visual.run_until_parked();
+        inbox.read_with(visual, |inbox, _| {
+            assert!(inbox.diff_menu.is_none());
+            assert_eq!(inbox.diff_selected.as_deref(), Some("README.md"));
+        });
+
+        // Right-clicking a file opens a single-item "Show Diff" menu without selecting.
+        let file_row = visual
+            .debug_bounds("inbox-diff-tree-row-src/b.rs")
+            .expect("file row");
+        visual.simulate_mouse_down(file_row.center(), MouseButton::Right, Default::default());
+        visual.simulate_mouse_up(file_row.center(), MouseButton::Right, Default::default());
+        visual.run_until_parked();
+        inbox.read_with(visual, |inbox, cx| {
+            assert_eq!(inbox.diff_selected.as_deref(), Some("README.md"));
+            let open = inbox.diff_menu.as_ref().expect("diff menu opened");
+            let items = open.menu.read(cx).items();
+            assert_eq!(items.len(), 1);
+            match &items[0] {
+                crate::popover::MenuItem::Action(action) => {
+                    assert_eq!(action.id.as_ref(), "diff");
+                    assert_eq!(action.label.as_ref(), "Show Diff");
+                }
+                _ => panic!("expected Show Diff action item"),
+            }
+        });
+
+        // Picking "Show Diff" opens a DiffWindow at src/b.rs (2/3 files).
+        let menu_entity = inbox.read_with(visual, |inbox, _| {
+            inbox.diff_menu.as_ref().unwrap().menu.clone()
+        });
+        window
+            .update(visual, |_, window, cx| {
+                menu_entity.update(cx, |menu, cx| {
+                    menu.finish(
+                        crate::popover::MenuEvent::Picked("diff".into(), None),
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        let windows = diff_windows(visual);
+        assert_eq!(windows.len(), 1);
+        let first = windows[0];
+        first
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.counter(), "2/3 files");
+                let view = win.diff_view().read(cx);
+                assert_eq!(view.files()[0].path, "src/b.rs");
+                assert!(!view.files()[0].can_stage);
+                assert!(!view.files()[0].can_discard);
+                assert!(!view.files()[0].can_stage_hunk);
+                assert!(view.source_target(0).is_some());
+            })
+            .unwrap();
+
+        // Clicking the toolbar button opens a second DiffWindow for the selected file (README.md, 3/3).
+        let button = visual
+            .debug_bounds("inbox-open-diff-window")
+            .expect("open in new window button");
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+
+        let windows = diff_windows(visual);
+        assert_eq!(windows.len(), 2);
+        let second = windows.into_iter().find(|w| *w != first).unwrap();
+        second
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.counter(), "3/3 files");
+                assert_eq!(win.diff_view().read(cx).files()[0].path, "README.md");
+            })
+            .unwrap();
+
+        // Mutating Inbox state afterwards (whole file, scope switch, clearing diff) leaves open windows intact.
+        inbox.update(visual, |inbox, cx| {
+            inbox.full_file = true;
+            inbox.full_cache.insert(
+                (None, "README.md".into()),
+                diff::full_file_model("README.md", "old", "new"),
+            );
+            inbox.commit_scope = Some("abc123".into());
+            inbox.diff_selected = Some("only.rs".into());
+            inbox.show_diff_file(cx);
+            inbox.diff_files.clear();
+            cx.notify();
+        });
+        visual.run_until_parked();
+
+        first
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.counter(), "2/3 files");
+                assert_eq!(win.diff_view().read(cx).files()[0].path, "src/b.rs");
+            })
+            .unwrap();
+        second
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.counter(), "3/3 files");
+                assert_eq!(win.diff_view().read(cx).files()[0].path, "README.md");
+            })
+            .unwrap();
+
+        // Opening in the single-commit scope uses that commit's files (1/1 files).
+        let button = visual
+            .debug_bounds("inbox-open-diff-window")
+            .expect("open in new window button");
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+        let windows = diff_windows(visual);
+        assert_eq!(windows.len(), 3);
+        let third = windows
+            .into_iter()
+            .find(|w| *w != first && *w != second)
+            .unwrap();
+        third
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.counter(), "1/1 files");
+                assert_eq!(win.diff_view().read(cx).files()[0].path, "only.rs");
+            })
+            .unwrap();
+
+        // When no single file is shown (no selection or loading), the button is disabled.
+        inbox.update(visual, |inbox, cx| {
+            inbox.diff_selected = None;
+            assert!(!inbox.can_open_diff_window());
+            inbox.diff_selected = Some("only.rs".into());
+            inbox.commit_loading = true;
+            assert!(!inbox.can_open_diff_window());
+            cx.notify();
+        });
+        visual.run_until_parked();
+        let button = visual
+            .debug_bounds("inbox-open-diff-window")
+            .expect("disabled open button");
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+        assert_eq!(diff_windows(visual).len(), 3);
+    }
+
+    #[gpui::test]
+    fn cmd_d_in_code_tab_opens_diff_window_instead_of_splitting(cx: &mut TestAppContext) {
+        use crate::diff_window::DiffWindow;
+        use gpui::VisualTestContext;
+
+        struct WorkspaceHost {
+            inbox: Entity<Inbox>,
+            splits: usize,
+        }
+        impl Render for WorkspaceHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .key_context("Workspace")
+                    .on_action(cx.listener(|this, _: &crate::shell::SplitRight, _, _| {
+                        this.splits += 1;
+                    }))
+                    .child(self.inbox.clone())
+            }
+        }
+
+        cx.update(|cx| {
+            crate::inbox::bind(cx);
+            crate::shell::bind_keys(cx);
+        });
+        let diff = sample_pr_diff(&["README.md", "src/b.rs", "src/a.rs"]);
+        let models = diff::models(&diff);
+        let item = Item {
+            provider: "github".into(),
+            kind: "pr".into(),
+            state: "open".into(),
+            number: 7,
+            project_path: "/work/app".into(),
+            ..Default::default()
+        };
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1100.), px(700.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    let inbox = cx.new(|cx| {
+                        let store = Arc::new(Mutex::new(
+                            socode_core::store::Store::open(std::path::Path::new(":memory:"))
+                                .unwrap(),
+                        ));
+                        let mut view = Inbox::new_inner(
+                            store,
+                            vec![],
+                            PathBuf::from("/private/tmp/inbox-cmd-d"),
+                            false,
+                            cx,
+                        );
+                        view.snapshot.items = vec![item.clone()];
+                        view.selected = Some(item.key());
+                        view.tab = Tab::Code;
+                        view.diff = Some(diff.clone());
+                        view.diff_files = models.clone();
+                        view.diff_selected = Some("src/b.rs".into());
+                        view.show_diff_file(cx);
+                        view
+                    });
+                    cx.new(|_| WorkspaceHost { inbox, splits: 0 })
+                },
+            )
+            .unwrap()
+        });
+        let inbox = window.update(cx, |host, _, _| host.inbox.clone()).unwrap();
+        let diff_windows = |visual: &mut VisualTestContext| -> Vec<WindowHandle<DiffWindow>> {
+            visual.update(|_, cx| {
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<DiffWindow>())
+                    .collect()
+            })
+        };
+        let shortcut = if cfg!(target_os = "macos") {
+            "cmd-d"
+        } else {
+            "ctrl-d"
+        };
+
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+
+        // Focused on the Inbox itself (e.g. after clicking a file row in the tree).
+        window
+            .update(visual, |host, window, cx| {
+                window.focus(&host.inbox.read(cx).focus_handle(cx), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes(shortcut);
+        visual.run_until_parked();
+
+        let windows = diff_windows(visual);
+        assert_eq!(windows.len(), 1, "Cmd+D must open one DiffWindow");
+        windows[0]
+            .update(visual, |win, _, cx| {
+                assert_eq!(win.counter(), "2/3 files");
+                assert_eq!(win.diff_view().read(cx).files()[0].path, "src/b.rs");
+            })
+            .unwrap();
+        window
+            .update(visual, |host, _, _| {
+                assert_eq!(host.splits, 0, "Cmd+D must not fall through to SplitRight");
+            })
+            .unwrap();
+
+        // Focused inside the DiffView itself still hits the Inbox binding.
+        window
+            .update(visual, |host, window, cx| {
+                let focus = host.inbox.read(cx).diff_view.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes(shortcut);
+        visual.run_until_parked();
+        assert_eq!(diff_windows(visual).len(), 2);
+        window
+            .update(visual, |host, _, _| {
+                assert_eq!(host.splits, 0);
+            })
+            .unwrap();
+
+        // When no single file is shown, Cmd+D does nothing and does not split.
+        inbox.update(visual, |inbox, cx| {
+            inbox.diff_selected = None;
+            cx.notify();
+        });
+        window
+            .update(visual, |host, window, cx| {
+                window.focus(&host.inbox.read(cx).focus_handle(cx), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes(shortcut);
+        visual.run_until_parked();
+        assert_eq!(diff_windows(visual).len(), 2);
+        window
+            .update(visual, |host, _, _| {
+                assert_eq!(host.splits, 0);
+            })
+            .unwrap();
+
+        // On another tab (Summary), InboxDiff is not active, so SplitRight receives Cmd+D.
+        inbox.update(visual, |inbox, cx| {
+            inbox.tab = Tab::Summary;
+            inbox.diff_selected = Some("src/b.rs".into());
+            cx.notify();
+        });
+        window
+            .update(visual, |host, window, cx| {
+                window.focus(&host.inbox.read(cx).focus_handle(cx), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes(shortcut);
+        visual.run_until_parked();
+        assert_eq!(diff_windows(visual).len(), 2);
+        window
+            .update(visual, |host, _, _| {
+                assert_eq!(host.splits, 1);
+            })
+            .unwrap();
     }
 }

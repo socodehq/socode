@@ -5291,16 +5291,39 @@ impl Window {
         bounds: Bounds<Pixels>,
         image_buffer: CFRetained<CVPixelBuffer>,
     ) {
+        self.paint_surface_with(
+            bounds,
+            image_buffer,
+            Corners::default(),
+            crate::SurfaceRotation::R0,
+        );
+    }
+
+    /// SOCode: paint a surface with rounded corners, its image turned by
+    /// `rotation` (clockwise) inside `bounds`.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn paint_surface_with(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_buffer: CFRetained<CVPixelBuffer>,
+        corner_radii: Corners<Pixels>,
+        rotation: crate::SurfaceRotation,
+    ) {
         use crate::PaintSurface;
 
         self.invalidator.debug_assert_paint();
 
+        let scale_factor = self.scale_factor();
         let bounds = self.snap_bounds(bounds);
         let content_mask = self.snapped_content_mask();
         self.next_frame.scene.insert_primitive(PaintSurface {
             order: 0,
             bounds,
             content_mask,
+            corner_radii: corner_radii.scale(scale_factor),
+            rotation,
             image_buffer,
         });
     }

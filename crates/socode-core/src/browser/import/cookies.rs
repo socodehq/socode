@@ -203,30 +203,60 @@ pub fn read_cookies(db: &Path, key: &SafeStorageKey, now: i64) -> Result<CookieR
         pick("top_frame_site_key", "''"),
     );
     let mut stmt = conn.prepare(&sql).map_err(unreadable)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok(Row {
-                host_key: row.get(0)?,
-                name: row.get(1)?,
-                value: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                encrypted: row.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default(),
-                path: row.get(4)?,
-                expires: row.get(5)?,
-                secure: row.get::<_, i64>(6)? != 0,
-                http_only: row.get::<_, i64>(7)? != 0,
-                same_site: row.get(8)?,
-                creation: row.get(9)?,
-                last_access: row.get(10)?,
-                partition: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
-            })
-        })
-        .map_err(unreadable)?;
+    let mut rows = stmt.query([]).map_err(unreadable)?;
     let mut read = CookieRead::default();
-    for row in rows {
-        let row = row.map_err(unreadable)?;
-        read.take(row, version, key, now);
+    while let Some(row) = rows.next().map_err(unreadable)? {
+        read.take(
+            Row {
+                host_key: text(row, 0),
+                name: text(row, 1),
+                value: text(row, 2),
+                encrypted: bytes(row, 3),
+                path: text(row, 4),
+                expires: integer(row, 5),
+                secure: integer(row, 6) != 0,
+                http_only: integer(row, 7) != 0,
+                same_site: integer(row, 8),
+                creation: integer(row, 9),
+                last_access: integer(row, 10),
+                partition: text(row, 11),
+            },
+            version,
+            key,
+            now,
+        );
     }
     Ok(read)
+}
+
+/// A column's bytes, whatever SQLite stored it as: a column declared BLOB
+/// can hold TEXT in some rows (Arc's `encrypted_value` does), and one odd
+/// row must not end the import. NULL and numbers read as empty.
+pub(super) fn bytes(row: &rusqlite::Row, column: usize) -> Vec<u8> {
+    use rusqlite::types::ValueRef;
+    match row.get_ref(column) {
+        Ok(ValueRef::Blob(bytes) | ValueRef::Text(bytes)) => bytes.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+/// A column as text, by [`bytes`]' rule; bytes that are not UTF-8 are
+/// replaced.
+pub(super) fn text(row: &rusqlite::Row, column: usize) -> String {
+    String::from_utf8_lossy(&bytes(row, column)).into_owned()
+}
+
+/// A column as an integer; zero for NULL and for anything that is not one.
+pub(super) fn integer(row: &rusqlite::Row, column: usize) -> i64 {
+    use rusqlite::types::ValueRef;
+    match row.get_ref(column) {
+        Ok(ValueRef::Integer(n)) => n,
+        Ok(ValueRef::Real(n)) => n as i64,
+        Ok(ValueRef::Text(text)) => (std::str::from_utf8(text).ok())
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or_default(),
+        _ => 0,
+    }
 }
 
 struct Row {

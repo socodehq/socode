@@ -14,8 +14,10 @@ pub(crate) enum Section {
     Terminal,
     Keybindings,
     Browser,
+    MobileEmulator,
     Chat,
     Providers,
+    Performance,
     Mcp,
     Skills,
     Monos,
@@ -34,6 +36,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Terminal,
             Section::Keybindings,
             Section::Browser,
+            Section::MobileEmulator,
             Section::Plugins,
         ],
     ),
@@ -42,6 +45,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
         &[
             Section::Chat,
             Section::Providers,
+            Section::Performance,
             Section::Mcp,
             Section::Skills,
             Section::Monos,
@@ -51,15 +55,17 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 14] = [
+    pub(crate) const ALL: [Section; 16] = [
         Section::General,
         Section::Integrations,
         Section::Appearance,
         Section::Terminal,
         Section::Keybindings,
         Section::Browser,
+        Section::MobileEmulator,
         Section::Chat,
         Section::Providers,
+        Section::Performance,
         Section::Mcp,
         Section::Skills,
         Section::Monos,
@@ -75,8 +81,10 @@ impl Section {
             Section::Terminal => "terminal",
             Section::Keybindings => "keybindings",
             Section::Browser => "browser",
+            Section::MobileEmulator => "mobileemulator",
             Section::Chat => "chat",
             Section::Providers => "providers",
+            Section::Performance => "performance",
             Section::Mcp => "mcp",
             Section::Skills => "skills",
             Section::Monos => "monos",
@@ -93,8 +101,10 @@ impl Section {
             Section::Terminal => "Terminal",
             Section::Keybindings => "Keybindings",
             Section::Browser => "Browser",
+            Section::MobileEmulator => "Mobile Emulator",
             Section::Chat => "Chat",
             Section::Providers => "Providers",
+            Section::Performance => "Performance",
             Section::Mcp => "MCP",
             Section::Skills => "Skills",
             Section::Monos => "Monos",
@@ -123,12 +133,16 @@ impl Section {
             Section::Browser => {
                 "Links, power and memory, users, site permissions, importing, saved passwords, and Chrome Web Store extensions."
             }
+            Section::MobileEmulator => {
+                "iOS Simulators and Android emulators in a tab beside the conversation, for you and for coding agents."
+            }
             Section::Chat => {
                 "How transcripts read, what the composer does with a follow-up, how files save, and how diffs open."
             }
             Section::Providers => {
                 "Provider accounts, agent CLIs SOCode can drive, and the model new sessions start with."
             }
+            Section::Performance => "How many agents stay ready between turns, and for how long.",
             Section::Mcp => "Find MCP servers across providers and manage their connections.",
             Section::Skills => {
                 "Discover and manage file skills from project, personal, and harness folders."
@@ -145,7 +159,7 @@ impl Section {
         match self {
             Section::General => "version update sounds notifications notes rail",
             Section::Integrations => {
-                "monday tracker board item github gitlab linear jira atlassian azure devops connect token integration"
+                "monday tracker board item github gitlab linear jira atlassian azure devops connect token integration sprint kanban"
             }
             Section::Appearance => {
                 "theme dark light color accent glass blur zoom scale wallpaper rail sidebar"
@@ -155,11 +169,17 @@ impl Section {
             Section::Browser => {
                 "web chromium links cdp battery memory users profiles site permissions import password login sign in credentials vault keychain touch id autofill saved never extension add-on plugin chrome web store proton pass install update"
             }
+            Section::MobileEmulator => {
+                "mobile emulator ios simulator simulator emulator iphone ipad xcode default device udid availability simctl runtime agent android avd adb sdk"
+            }
             Section::Chat => {
                 "transcript composer prompt message diff review layout format save editor"
             }
             Section::Providers => {
                 "account sign in login model harness claude codex gemini cli default hooks"
+            }
+            Section::Performance => {
+                "speed fast slow faster follow-up warm idle agents process memory ram cpu keep ready timeout stop minutes hours never"
             }
             Section::Mcp => {
                 "tools servers connections oauth authenticate login claude codex cursor opencode"
@@ -182,8 +202,10 @@ impl Section {
             Section::Terminal => "terminal",
             Section::Keybindings => "keyboard",
             Section::Browser => "app-window",
+            Section::MobileEmulator => "smart-phone",
             Section::Chat => "message-square",
             Section::Providers => "bot",
+            Section::Performance => "gauge",
             Section::Mcp => "globe",
             Section::Skills => "sparkles",
             Section::Monos => "ghost",
@@ -642,10 +664,46 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "entrypoint sdk-cli label usage limit 5-hour window rate experimental",
     ),
     (
+        "mobile-emulator-enabled",
+        Section::MobileEmulator,
+        "Enable mobile emulator",
+        "ios simulator android emulator iphone ipad avd agent tools turn on off",
+    ),
+    (
+        "mobile-emulator-availability",
+        Section::MobileEmulator,
+        "Emulator availability",
+        "xcode simctl adb sdk setup devices detected refresh ready",
+    ),
+    (
+        "android-sdk",
+        Section::MobileEmulator,
+        "Android SDK",
+        "android studio sdk folder adb emulator avd locate path",
+    ),
+    (
+        "mobile-emulator-opening",
+        Section::MobileEmulator,
+        "When opening an emulator",
+        "last used ask every time specific default device udid simulator",
+    ),
+    (
+        "mobile-emulator-placement",
+        Section::MobileEmulator,
+        "Open emulator in",
+        "pane split right window separate placement",
+    ),
+    (
         "idle-agents",
-        Section::Providers,
+        Section::Performance,
         "Keep idle agents ready",
-        "memory ram cpu performance process warm park background",
+        "memory ram cpu performance speed faster follow-up process warm park background",
+    ),
+    (
+        "idle-agent-timeout",
+        Section::Performance,
+        "Stop idle agents after",
+        "timeout minutes hours never memory performance speed slow first reply warm process restart",
     ),
     (
         "project-notifications",
@@ -669,7 +727,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "monday-project",
         Section::Integrations,
         "Project board",
-        "monday bind board status column people column map write back pull request integrations.json team",
+        "monday bind board status column people column map write back pull request integrations.json team sprint kanban mode",
     ),
     (
         "github",
@@ -771,6 +829,21 @@ pub(crate) fn search(query: &str, compositor: &str) -> Vec<SearchResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_mobile_emulator_page_is_found_by_its_platforms() {
+        for query in ["simulator", "android sdk", "avd", "mobile emulator"] {
+            assert!(
+                search(query, "")
+                    .iter()
+                    .any(|r| r.section == Section::MobileEmulator),
+                "{query}"
+            );
+        }
+        let saved = serde_json::to_string(&Section::MobileEmulator).unwrap();
+        assert_eq!(saved, "\"mobileemulator\"");
+        assert_eq!(Section::MobileEmulator.id(), "mobileemulator");
+    }
+
     #[test]
     fn wayland_decorations_are_searchable_only_on_wayland() {
         for query in ["Wayland", "window decorations", "compositor", "title bar"] {

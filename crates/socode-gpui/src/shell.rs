@@ -40,9 +40,15 @@ mod code_shell;
 mod code_shell_tests;
 mod command_bar;
 mod connect_session;
+mod database_ask;
 mod database_footer;
 mod database_send;
 mod empty_workspace;
+// The mobile emulator's hub and tool jobs (P2), and its panes (P5).
+pub(crate) mod emulator_agent;
+mod emulator_panes;
+#[cfg(feature = "selftest")]
+mod emulator_selftest;
 mod everywhere;
 mod file_panes;
 mod group_strip;
@@ -59,6 +65,7 @@ mod modes_ui;
 mod mono_panes;
 pub(crate) mod monos;
 mod new_chat_choice;
+pub(crate) use new_chat_choice::resolve as resolve_new_chat_choice;
 #[cfg(test)]
 mod new_chat_choice_tests;
 mod notifications;
@@ -69,6 +76,8 @@ mod picker_preferences;
 mod pinned_tabs;
 mod plugin_agents;
 mod plugin_terminals;
+mod plugin_usage;
+mod plugin_worktrees;
 mod pr_conflicts;
 mod project_rail;
 mod project_rail_subagents;
@@ -99,6 +108,7 @@ mod space_reorder;
 mod sprint_mode;
 mod start_card;
 mod tab_router;
+mod tool_bar;
 use tab_router::OpenIn;
 mod terminal_dock;
 mod terminal_panes;
@@ -108,7 +118,7 @@ mod title_tabs;
 mod usage_counts;
 mod view_panes;
 mod whats_new;
-pub(crate) use whats_new::WhatsNew;
+pub(crate) use whats_new::{FeatureTour, WhatsNew};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod window_chrome;
 mod worktree_create;
@@ -203,6 +213,7 @@ actions!(
         ToggleTerminal,
         NewTerminal,
         NewBrowser,
+        NewMobileEmulator,
         SplitTerminal,
         OpenSettings,
         GoToFile,
@@ -284,6 +295,7 @@ pub(crate) struct ActivateTab(pub isize);
 pub(crate) fn bind_keys(cx: &mut App) {
     session_groups::bind(cx);
     crate::sprint_board::bind(cx);
+    crate::settings::bind(cx);
     session_folders::bind(cx);
     crate::browser::bind(cx);
     let modifier = if cfg!(target_os = "macos") {
@@ -355,6 +367,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(&format!("{modifier}-shift-j"), SplitTerminal, context),
         KeyBinding::new(&format!("{modifier}-`"), NewTerminal, context),
         KeyBinding::new(&format!("{modifier}-alt-n"), NewBrowser, context),
+        KeyBinding::new(&format!("{modifier}-alt-shift-e"), NewMobileEmulator, context),
         KeyBinding::new(&format!("{modifier}-shift-d"), SplitDown, context),
         KeyBinding::new(&format!("{modifier}-="), ZoomIn, context),
         KeyBinding::new(&format!("{modifier}-+"), ZoomIn, context),
@@ -375,6 +388,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, context),
         KeyBinding::new("shift-tab", FocusPrevious, context),
     ]);
+    // The emulator screen's own keys (open question 24).
+    crate::emulator::bind_keys(cx);
     // Last: Browser mode's keys outrank these at the same depth.
     modes::bind(cx);
     browse_split::bind(cx);
@@ -508,6 +523,8 @@ pub(crate) enum MenuTarget {
     KeepAwake,
     /// The footer harness updates chip's list of waiting updates.
     HarnessUpdates,
+    /// The tool window bar's icons, to add and take off.
+    ToolBar,
     /// Connections found elsewhere, offered for import.
     DatabaseImport,
     /// A tab in a group's strip.
@@ -824,6 +841,9 @@ pub(crate) struct Shell {
     keep_awake_anchor: AnchorSlot,
     harness_updates_anchor: AnchorSlot,
     db_footer: database_footer::DbFooter,
+    /// Agents' database calls waiting on the user, the first one shown.
+    db_asks: Vec<database_ask::PendingAsk>,
+    db_ask_focus: Option<FocusHandle>,
     git_anchor: AnchorSlot,
     deleting: HashSet<i64>,
     group_writes: Option<gpui::Task<()>>,
@@ -847,6 +867,9 @@ pub(crate) struct Shell {
     inbox: Option<Entity<crate::inbox::Inbox>>,
     /// Sprint mode's board (`crate::sprint_board`), made when first shown.
     sprint_board: Option<sprint_mode::SprintMode>,
+    /// Project path → whether its settings file binds a tracker board, read
+    /// once per project ([`Shell::project_has_sprint_board`]).
+    sprint_bindings: std::cell::RefCell<HashMap<String, bool>>,
     /// The My sprint panel (`crate::sprint_board::my_sprint`), a right
     /// panel tab, made when first shown.
     my_sprint: Option<sprint_mode::MySprintPanel>,
@@ -870,6 +893,9 @@ pub(crate) struct Shell {
     search_panes: HashMap<i64, search::Open>,
     /// The What's New tab's page, made when it is first drawn.
     whats_new_page: Option<whats_new::Page>,
+    /// The open feature tour, and whether its images are being fetched.
+    feature_tour: Option<whats_new::OpenTour>,
+    feature_tour_loading: bool,
     saved_search: Option<(String, socode_core::search::Scope)>,
     order: Vec<i64>,
     pub(crate) workspace: Workspace,
@@ -976,6 +1002,11 @@ pub(crate) struct Shell {
     terminal_pane_views: HashMap<i64, Entity<Terminal>>,
     /// Pages of `workspace.browser_panes`, made when first shown.
     browser_pages: HashMap<i64, (Entity<crate::browser::BrowserPage>, Subscription)>,
+    /// Views of `workspace.emulator_panes`, made when first shown; a view
+    /// moves with its pane, into a window of its own too (B15).
+    emulator_views: HashMap<i64, emulator_panes::EmulatorViewSlot>,
+    /// The emulator panes shown in a window of their own.
+    emulator_windows: HashMap<i64, gpui::WindowHandle<crate::emulator::window::EmulatorWindow>>,
     /// A two-finger swipe over the rail, from touch to lift, and the rail's
     /// width it moves over; when its last event came.
     mode_swipe: Option<crate::modes::Swipe>,
@@ -1258,6 +1289,8 @@ impl Shell {
             keep_awake_anchor: AnchorSlot::default(),
             harness_updates_anchor: AnchorSlot::default(),
             db_footer: Default::default(),
+            db_asks: Vec::new(),
+            db_ask_focus: None,
             git_anchor: AnchorSlot::default(),
             deleting: HashSet::new(),
             group_writes: None,
@@ -1279,6 +1312,7 @@ impl Shell {
             note_count: None,
             inbox: None,
             sprint_board: None,
+            sprint_bindings: Default::default(),
             my_sprint: None,
             start_card: None,
             send_kanban: None,
@@ -1295,6 +1329,8 @@ impl Shell {
             app_search: None,
             search_panes: HashMap::new(),
             whats_new_page: None,
+            feature_tour: None,
+            feature_tour_loading: false,
             saved_search: None,
             order: Vec::new(),
             workspace,
@@ -1371,6 +1407,8 @@ impl Shell {
             terminals: HashMap::new(),
             terminal_pane_views: HashMap::new(),
             browser_pages: HashMap::new(),
+            emulator_views: HashMap::new(),
+            emulator_windows: HashMap::new(),
             mode_swipe: None,
             mode_swipe_width: 220.,
             mode_swipe_at: None,
@@ -2282,6 +2320,7 @@ impl Shell {
             &explorer,
             window,
             |this, _, event: &crate::explorer::OpenFile, window, cx| {
+                let row = window.focused(cx);
                 this.open_review_tab(
                     crate::review::ReviewTab::File {
                         cwd: this.git.read(cx).project().into(),
@@ -2291,6 +2330,14 @@ impl Shell {
                     window,
                     cx,
                 );
+                // A single click only previews: the keyboard stays on the
+                // row, so Delete, Copy and the arrows act on the file and
+                // not on its text. A double click or Enter moves into it.
+                if event.preview
+                    && let Some(row) = row
+                {
+                    window.focus(&row, cx);
+                }
             },
         ));
         self.observations.push(cx.subscribe(
@@ -2412,6 +2459,10 @@ impl Shell {
                     }
                 }
                 crate::changes::ChangesEvent::OpenDiff { cwd, path, staged } => {
+                    // Clicking a file in the Commit panel opens its preview tab
+                    // without taking keyboard focus away from the file list, so
+                    // list shortcuts (Git: Show Diff, ⌘⌥A, ⌘⌥Z) keep targeting it.
+                    let list_focus = window.focused(cx);
                     this.open_review_tab(
                         crate::review::ReviewTab::Changes {
                             cwd: cwd.clone(),
@@ -2422,6 +2473,9 @@ impl Shell {
                         window,
                         cx,
                     );
+                    if let Some(focus) = list_focus {
+                        window.focus(&focus, cx);
+                    }
                 }
             },
         ));
@@ -2525,7 +2579,7 @@ impl Shell {
         })
         .detach();
     }
-    fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.unsaved_files(cx) {
             crate::quit(cx);
             return;
@@ -2551,6 +2605,35 @@ impl Shell {
             });
         })
         .detach();
+    }
+    pub(crate) fn open_path(&mut self, raw: String, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.git.read(cx).project().to_owned();
+        let (path, location) = crate::file_editor::file_location(&raw, &cwd);
+        // A reference like `utils.py` names a file somewhere below the
+        // project, not in its root: look for it before giving up.
+        // Chips in a reply arrive already joined to the project
+        // root, so what counts is a missing path inside it.
+        let loose =
+            std::path::Path::new(&path).starts_with(&cwd) && !std::path::Path::new(&path).exists();
+        // In Browser mode a page (HTML, PDF, an image) opens as a
+        // tab there; any other file in Dev mode's editor, shown.
+        if self.browser_mode() && !loose {
+            // A file a plugin editor opens (a drawing in an
+            // .excalidraw.svg) goes to that editor, not a page.
+            let plugin_edits = cx
+                .try_global::<crate::plugins::Plugins>()
+                .is_some_and(|p| p.editor_for(&path).is_some());
+            if !plugin_edits && let Some(url) = browse_copilot::browsable_file_url(&path) {
+                self.browse_new_tab(Some(url), None, true, window, cx);
+                return;
+            }
+            self.set_mode(crate::modes::AppMode::Dev, window, cx);
+        }
+        if loose {
+            self.open_loose_reference(raw, cwd, window, cx);
+        } else {
+            self.open_file_at(cwd, path, location, window, cx);
+        }
     }
     fn active_review(
         &mut self,
@@ -3105,6 +3188,9 @@ impl Shell {
         if self.workspace.browser_panes.contains_key(&id) {
             return self.browser_pane_surface(id, cx);
         }
+        if self.workspace.emulator_panes.contains_key(&id) {
+            return self.emulator_pane_surface(id, cx);
+        }
         if self.workspace.review_owners.contains_key(&id) {
             return self.file_pane_surface(id, cx);
         }
@@ -3172,6 +3258,7 @@ impl Shell {
         if self.right_panel_shown(cx) {
             main -= self.right_panel_width();
         }
+        main -= self.tool_bar_width(cx);
         if let Some(dock) = self.workspace.docks.get(&self.workspace.project)
             && dock.open
             && !dock.side.vertical()
@@ -3768,6 +3855,13 @@ impl Shell {
             }
             return;
         }
+        if self.workspace.emulator_panes.contains_key(&id) {
+            // A press on the screen keeps the focus it gave the screen.
+            if self.workspace.active != Some(id) {
+                self.open_emulator_pane(id, window, cx);
+            }
+            return;
+        }
         if self.workspace.active == Some(id) {
             return;
         }
@@ -3878,6 +3972,12 @@ impl Shell {
         let store = self.store.clone();
         let cwd = self.workspace.project.clone();
         let worktree = target.and_then(|id| {
+            let session_id = self.workspace.session_for_pane(id);
+            if !self.sessions.contains_key(&session_id)
+                && !self.session_summaries.contains_key(&session_id)
+            {
+                return None;
+            }
             let path = self.session_working_copy(id, cx);
             (socode_core::files::path_key(path) != socode_core::files::path_key(&cwd)).then(|| {
                 crate::worktree_switcher::WorktreeFocus {
@@ -4283,6 +4383,9 @@ impl Shell {
         for pane in self.workspace.prune_browser_panes() {
             self.browser_pages.remove(&pane);
         }
+        // An emulator pane closed with its tab or pane lets its device go
+        // after the close delay (B8).
+        self.forget_closed_emulator_panes(cx);
         // A closed view pane's view lets go of it; the Monos page follows
         // the focused Mono tab.
         self.forget_closed_view_panes(cx);
@@ -4449,6 +4552,9 @@ impl Shell {
             window.focus(&search.view.focus_handle(cx), cx);
             return;
         }
+        if self.focus_sprint_board(window, cx) {
+            return;
+        }
         if self.focus_app_view(window, cx) {
             return;
         }
@@ -4601,6 +4707,10 @@ impl Shell {
             self.open_browser_pane(id, window, cx);
             return;
         }
+        if self.workspace.emulator_panes.contains_key(&id) {
+            self.open_emulator_pane(id, window, cx);
+            return;
+        }
         if !self.session_summaries.contains_key(&id) || self.deleting.contains(&id) {
             return;
         }
@@ -4665,6 +4775,10 @@ impl Shell {
         }
         if self.workspace.browser_panes.contains_key(&id) {
             self.open_browser_pane(id, window, cx);
+            return;
+        }
+        if self.workspace.emulator_panes.contains_key(&id) {
+            self.open_emulator_pane(id, window, cx);
             return;
         }
         if let Some(monos) = &self.monos {
@@ -4772,6 +4886,9 @@ impl Shell {
     fn focus_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(settings) = &self.settings {
             window.focus(&settings.focus_handle(cx), cx);
+            return;
+        }
+        if self.focus_sprint_board(window, cx) {
             return;
         }
         window.focus(&self.focus, cx);
@@ -5500,7 +5617,7 @@ impl Shell {
         if self.workspace.boxy_layout() && !mono {
             return self.classic_corner(window, cx);
         }
-        let toggle = mono || self.git.read(cx).available();
+        let toggle = (mono || self.git.read(cx).available()) && !self.tool_bar_shown(cx);
         let dot = !mono && self.git.read(cx).has_changes();
         let panel_active = self.workspace.right_panel_open;
         let tabs = if mono && panel_active {
@@ -5516,7 +5633,7 @@ impl Shell {
         } else {
             self.right_panel
                 .as_ref()
-                .filter(|_| panel_active && !mono)
+                .filter(|_| panel_active && !mono && toggle)
                 .map(|panel| {
                     panel
                         .read(cx)
@@ -5539,6 +5656,12 @@ impl Shell {
             .flex()
             .items_center()
             .map(|d| {
+                if self.tool_bar_shown(cx) {
+                    return d
+                        .justify_center()
+                        .pr(px(self.window_controls))
+                        .child(self.file_search_button(cx));
+                }
                 if !toggle {
                     return d
                         .pl_1p5()
@@ -5718,7 +5841,11 @@ impl Shell {
             )
     }
     fn diff_stat_room(&self, cx: &App) -> f32 {
-        if self.mono_active(cx) || self.workspace.in_chats() || !self.git.read(cx).available() {
+        if self.mono_active(cx)
+            || self.workspace.in_chats()
+            || !self.git.read(cx).available()
+            || self.tool_bar_shown(cx)
+        {
             return 0.;
         }
         let natural = crate::right_panel::diff_stat_width(self.git.read(cx).stats.as_ref());
@@ -5778,6 +5905,9 @@ impl Shell {
         }
         // Client-drawn window controls hold the corner's right end.
         let controls = self.window_controls;
+        if self.tool_bar_shown(cx) {
+            return tool_bar::WIDTH + controls;
+        }
         if self.mono_active(cx) || self.git.read(cx).available() {
             if self.workspace.right_panel_open {
                 if self.mono_active(cx) {
@@ -5808,7 +5938,7 @@ impl Shell {
     /// Classic: the strip's room after its tabs, wherever the toggle
     /// overhangs an open right panel.
     fn strip_trail(&self, cx: &App) -> f32 {
-        (self.toggle_room(cx) - self.right_drawn).max(0.)
+        (self.toggle_room(cx) - self.right_drawn - self.tool_bar_width(cx)).max(0.)
     }
     fn menu_open(&self, target: &MenuTarget) -> bool {
         self.menu
@@ -5889,9 +6019,16 @@ impl Shell {
         let mut events = Vec::new();
         let (label, items, width, style) = self.menu_items(&target, &mut events, window, cx);
         let menu = cx.new(|cx| {
-            Menu::new(label, items, window, cx)
+            let menu = Menu::new(label, items, window, cx)
                 .width(width)
-                .style(style)
+                .style(style);
+            // A source's submenu names the agents' access levels in full
+            // ("Agents: Read & write, never ask").
+            if target == MenuTarget::Databases {
+                menu.submenu_width(280.)
+            } else {
+                menu
+            }
         });
         events.push(
             cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {
@@ -5989,6 +6126,12 @@ impl Shell {
             MenuTarget::TerminalTab(_)
             | MenuTarget::RunningTerminals
             | MenuTarget::FooterChip(_) => ("".into(), Vec::new(), 160., MenuStyle::Explorer),
+            MenuTarget::ToolBar => (
+                "Tool window bar".into(),
+                self.tool_bar_menu(cx),
+                200.,
+                MenuStyle::Explorer,
+            ),
             MenuTarget::Actions => (
                 "Actions".into(),
                 self.actions_menu(cx),
@@ -6435,6 +6578,7 @@ impl Shell {
             MenuTarget::Actions => self.run_actions_menu(action, window, cx),
             MenuTarget::Databases => self.run_databases_menu(action, window, cx),
             MenuTarget::KeepAwake => self.run_keep_awake_menu(action, cx),
+            MenuTarget::ToolBar => self.run_tool_bar_menu(action, cx),
             MenuTarget::HarnessUpdates => self.run_harness_updates_menu(action, cx),
             MenuTarget::DatabaseImport => self.run_database_import_menu(action, window, cx),
             MenuTarget::GroupTab(id) => self.run_group_tab_menu(id, action, window, cx),
@@ -7414,8 +7558,15 @@ impl Shell {
             return crate::settings::nav(
                 section,
                 search,
-                move |section, _, cx| {
-                    let _ = select.update(cx, |this, cx| this.select_settings(section, cx));
+                move |section, window, cx| {
+                    let _ = select.update(cx, |this, cx| {
+                        this.select_settings(section, cx);
+                        // The nav sits outside Settings: its keys (⌘F) stay
+                        // with it.
+                        if let Some(settings) = &this.settings {
+                            window.focus(&settings.focus_handle(cx), cx);
+                        }
+                    });
                 },
                 move |window, cx| {
                     let _ = back.update(cx, |this, cx| this.close_settings(window, cx));
@@ -8061,6 +8212,7 @@ impl Render for Shell {
         self.sync_ui_scale(window, cx);
         crate::code_shell::frame(self, window, cx);
         self.sync_my_sprint(window, cx);
+        self.sync_sprint_mode(window, cx);
         if !self.pending_database_sends.is_empty() {
             let this = cx.entity();
             window.defer(cx, move |window, cx| {
@@ -8138,6 +8290,8 @@ impl Render for Shell {
             self.start_database_footer(window, cx);
             #[cfg(feature = "selftest")]
             self.start_code_selftest(window, cx);
+            #[cfg(feature = "selftest")]
+            self.start_emulator_selftest(window, cx);
             // For measuring the browser: a page at this address on launch,
             // with its docked DevTools if `SOCODE_BROWSER_OPEN_DEVTOOLS=1`.
             if let Some(url) = std::env::var("SOCODE_BROWSER_OPEN")
@@ -8379,7 +8533,8 @@ impl Render for Shell {
             git.set_polling(poll_git && git.available(), cx)
         });
         if let Some(panel) = &self.right_panel {
-            let classic = self.workspace.boxy_layout();
+            // The bar's tools leave the panel's top no tabs to make room for.
+            let classic = self.workspace.boxy_layout() && !self.tool_bar_shown(cx);
             let tab_width = self.project_tabs_width(cx);
             panel.update(cx, |p, cx| {
                 p.set_top_inset(if classic { TITLE_BAR_HEIGHT } else { 0. }, cx);
@@ -8502,35 +8657,7 @@ impl Render for Shell {
             )
             .on_action(
                 cx.listener(|this, event: &crate::file_editor::OpenPath, window, cx| {
-                    let cwd = this.git.read(cx).project().to_owned();
-                    let (path, location) = crate::file_editor::file_location(&event.0, &cwd);
-                    // A reference like `utils.py` names a file somewhere below the
-                    // project, not in its root: look for it before giving up.
-                    // Chips in a reply arrive already joined to the project
-                    // root, so what counts is a missing path inside it.
-                    let loose = std::path::Path::new(&path).starts_with(&cwd)
-                        && !std::path::Path::new(&path).exists();
-                    // In Browser mode a page (HTML, PDF, an image) opens as a
-                    // tab there; any other file in Dev mode's editor, shown.
-                    if this.browser_mode() && !loose {
-                        // A file a plugin editor opens (a drawing in an
-                        // .excalidraw.svg) goes to that editor, not a page.
-                        let plugin_edits = cx
-                            .try_global::<crate::plugins::Plugins>()
-                            .is_some_and(|p| p.editor_for(&path).is_some());
-                        if !plugin_edits
-                            && let Some(url) = browse_copilot::browsable_file_url(&path)
-                        {
-                            this.browse_new_tab(Some(url), None, true, window, cx);
-                            return;
-                        }
-                        this.set_mode(crate::modes::AppMode::Dev, window, cx);
-                    }
-                    if loose {
-                        this.open_loose_reference(event.0.clone(), cwd, window, cx);
-                    } else {
-                        this.open_file_at(cwd, path, location, window, cx);
-                    }
+                    this.open_path(event.0.clone(), window, cx);
                 }),
             )
             .on_action(
@@ -8660,6 +8787,9 @@ impl Render for Shell {
             }))
             .on_action(
                 cx.listener(|this, _: &WhatsNew, window, cx| this.open_whats_new(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FeatureTour, window, cx| this.open_feature_tour(window, cx)),
             )
             .on_action(|_: &About, window, cx| {
                 let detail = format!("Version {}", crate::version());
@@ -8954,6 +9084,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &NewBrowser, window, cx| {
                 this.new_browser_pane(None, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &NewMobileEmulator, window, cx| {
+                this.new_emulator_pane(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &SplitTerminal, window, cx| {
                 // Title bar terminals split beside the focused pane; the dock
                 // and panel placements have no pane to split, so add a tab.
@@ -9068,8 +9201,11 @@ impl Render for Shell {
             .children(self.pr_conflict_overlay(window))
             .children(self.search_modal(window, cx))
             .children(self.close_session_modal(window, cx))
+            // An agent's call waits on it: over every other dialog.
+            .children(self.database_ask_modal(window, cx))
             .children(self.worktree_modals(window, cx))
             .children(self.clone_modal(window, cx))
+            .children(self.feature_tour_modal(window, cx))
             .children(self.start_card_modal(window, cx))
             .children(self.send_kanban_overlay(cx))
             .children(self.folder_picker_popover(window, cx))

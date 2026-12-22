@@ -643,9 +643,57 @@ impl Terminal {
         }
     }
     fn type_line(&mut self, command: &str, cx: &mut Context<Self>) {
-        let mut line = command.trim().replace("\r\n", "\r").replace('\n', "\r");
-        line.push('\r');
-        self.input(line.into_bytes(), cx);
+        self.send_programmatic(command.to_owned(), "run", cx, |this, command, cx| {
+            let mut line = command.trim().replace("\r\n", "\r").replace('\n', "\r");
+            line.push('\r');
+            this.input(line.into_bytes(), cx);
+        });
+    }
+    /// Text the app types for someone, not keys: a run command (`run`), a
+    /// paste (`paste`) or a plugin's `terminal.send` (`plugin`). When a
+    /// plugin listens to the `terminal.send` hook it sees the text first;
+    /// `send` then types the text as it stands, or nothing when a plugin
+    /// denied it (with a notice). Without a listener `send` runs at once.
+    pub(crate) fn send_programmatic(
+        &mut self,
+        text: String,
+        source: &'static str,
+        cx: &mut Context<Self>,
+        send: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+    ) {
+        use socode_core::plugins::socode_plugins::hooks::{Decision, TERMINAL_SEND};
+        if text.is_empty() || !socode_core::plugin_hooks::subscribed(TERMINAL_SEND) {
+            return send(self, text, cx);
+        }
+        let mut payload = serde_json::json!({
+            "terminal": cx.entity_id().as_u64().to_string(),
+            "text": text.clone(),
+            "source": source,
+        });
+        if !self.cwd.is_empty() {
+            payload["cwd"] = self.cwd.clone().into();
+        }
+        let check = cx
+            .background_executor()
+            .spawn(async move { socode_core::plugin_hooks::run(TERMINAL_SEND, payload) });
+        cx.spawn(async move |this, cx| {
+            let decision = check.await;
+            let _ = this.update(cx, |this, cx| match decision {
+                Decision::Continue { payload, .. } => {
+                    let text = payload["text"].as_str().map(str::to_owned).unwrap_or(text);
+                    send(this, text, cx);
+                }
+                Decision::Deny { by, reason } => {
+                    crate::plugin_workers::hook_denied(
+                        &by,
+                        "typing into the terminal",
+                        &reason,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
     /// The setup's commands wait for the shell: typed while it is still
     /// reading its start-up files they are echoed twice, and a prompt
@@ -718,15 +766,17 @@ impl Terminal {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
-        let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
-        let bytes = if bracketed {
-            // A pasted end marker must not end the paste early.
-            let text = text.replace("\x1b[201~", "");
-            format!("\x1b[200~{text}\x1b[201~").into_bytes()
-        } else {
-            text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
-        };
-        self.input(bytes, cx);
+        self.send_programmatic(text, "paste", cx, |this, text, cx| {
+            let bracketed = this.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+            let bytes = if bracketed {
+                // A pasted end marker must not end the paste early.
+                let text = text.replace("\x1b[201~", "");
+                format!("\x1b[200~{text}\x1b[201~").into_bytes()
+            } else {
+                text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+            };
+            this.input(bytes, cx);
+        });
     }
     fn select_all(&mut self, cx: &mut Context<Self>) {
         let mut term = self.term.lock();
@@ -1899,8 +1949,8 @@ impl Terminal {
         self.startup.clone().unwrap_or_default()
     }
 
-    /// What the grid shows, for tests to read.
-    #[cfg(test)]
+    /// What the grid shows, for tests (and the emulator self-test) to read.
+    #[cfg(any(test, feature = "selftest"))]
     pub(crate) fn text(&self) -> String {
         use alacritty_terminal::index::Line;
         let term = self.term.lock();

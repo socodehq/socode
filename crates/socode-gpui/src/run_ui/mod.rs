@@ -28,11 +28,10 @@ use gpui::{App, Entity, Global};
 use gutter::Marks;
 use std::rc::Rc;
 
-// What other features start runs through. The agents' tools are to call
-// `start_for_agent`; nothing outside this module calls any of it yet.
+// What other features start runs through.
 #[allow(unused_imports)]
 pub(crate) use start::{
-    Outcome, debug, rerun_last, start, start_for_agent, start_for_plugin, stop,
+    Outcome, debug, rerun_last, start, start_agent_command, start_for_plugin, stop,
 };
 
 /// The gutter's run markers, which the action dialog refreshes when the

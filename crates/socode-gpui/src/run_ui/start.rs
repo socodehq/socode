@@ -155,6 +155,71 @@ pub(super) fn init(cx: &mut App) {
         }
     })
     .detach();
+    // The agents' `run_start` opens its runs here, in the user's dock.
+    let (launcher, starts) = async_channel::unbounded();
+    services().runs().set_launcher(launcher);
+    cx.spawn(async move |cx| {
+        while let Ok(request) = starts.recv().await {
+            cx.update(|cx| start_tab_for_agent(request, cx));
+        }
+    })
+    .detach();
+}
+
+/// Starts what an agent's `run_start` handed over in a dock tab, shown
+/// without taking the keyboard, and answers with the run's id.
+pub(super) fn start_tab_for_agent(request: run::TabStart, cx: &mut App) {
+    // The agent stopped waiting and started it without a tab.
+    if request.reply.is_closed() {
+        return;
+    }
+    let folder = request.checkout.to_string_lossy().into_owned();
+    let checkout = context::checkout_for_path(&folder, cx).unwrap_or(Checkout {
+        project: folder.clone(),
+        folder,
+    });
+    let outcome = begin(
+        Request {
+            target: Target::Spawn(request.spawn),
+            checkout,
+            by: request.started_by,
+            debug: false,
+            reveal: true,
+        },
+        cx,
+    );
+    let reply = request.reply;
+    cx.spawn(async move |_| {
+        let result = (outcome.recv().await)
+            .unwrap_or_else(|_| Err("The terminal tab could not be opened.".to_owned()));
+        let _ = reply.try_send(result);
+    })
+    .detach();
+}
+
+/// Runs an agent's backgrounded shell command again in a dock tab, as the
+/// agent's: what the chat's background tasks hand over to the user.
+pub(crate) fn start_agent_command(
+    session: i64,
+    label: String,
+    command: &str,
+    cwd: &str,
+    cx: &mut App,
+) -> Outcome {
+    let checkout = context::checkout_for_path(cwd, cx).unwrap_or(Checkout {
+        project: cwd.to_owned(),
+        folder: cwd.to_owned(),
+    });
+    begin(
+        Request {
+            target: Target::Spawn(run::shell_spawn(label, command, cwd)),
+            checkout,
+            by: StartedBy::Agent(session),
+            debug: false,
+            reveal: true,
+        },
+        cx,
+    )
 }
 
 /// Runs `config` in `context` as the user: in a dock tab, remembered as the
@@ -213,29 +278,6 @@ pub(crate) fn debug(
             checkout,
             by: StartedBy::User,
             debug: true,
-            reveal: true,
-        },
-        cx,
-    )
-}
-
-/// Runs `config` in a dock tab on behalf of an agent session: the tab and
-/// the lists say who started it, and the project's last run is left alone.
-// For the agents' `run_start` tool, which starts its runs headless today.
-#[allow(dead_code)]
-pub(crate) fn start_for_agent(
-    session: i64,
-    config: RunConfig,
-    context: RunContext,
-    checkout: Checkout,
-    cx: &mut App,
-) -> Outcome {
-    begin(
-        Request {
-            target: Target::Config { config, context },
-            checkout,
-            by: StartedBy::Agent(session),
-            debug: false,
             reveal: true,
         },
         cx,
@@ -452,8 +494,12 @@ pub(super) fn begin_in(request: Request, tab: Option<GroupTab>, cx: &mut App) ->
         // Not read here, before the spawn: a gutter menu's click runs inside
         // an update of the file's editor, and the save reads that editor.
         let project = request.checkout.project.clone();
-        let (saving, setup) =
-            cx.update(|cx| (save_focused(cx), context::terminal_setup(&project, cx)));
+        // An agent's start leaves the user's unsaved edits alone.
+        let user = request.by == StartedBy::User;
+        let (saving, setup) = cx.update(|cx| {
+            let saving = if user { save_focused(cx) } else { None };
+            (saving, context::terminal_setup(&project, cx))
+        });
         if let Some((saved, _watch)) = saving {
             let _ = saved.recv().await;
         }

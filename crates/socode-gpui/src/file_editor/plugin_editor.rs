@@ -5,7 +5,7 @@
 //! the source and the close prompt work as for any file). Changes made
 //! elsewhere (on disk, or in Source) reach the page as a new version.
 use super::FileEditor;
-use crate::plugin_editors::{self, Call};
+use crate::plugin_editors::{self, Call, ensure_engine};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use gpui::{AnyElement, Context, Role, Task, div, prelude::*, px};
 use serde_json::{Value, json};
@@ -72,7 +72,7 @@ impl FileEditor {
         };
         let config = json!({
             "theme": plugin_editors::theme(),
-            "locale": sys_locale(),
+            "locale": plugin_editors::locale(),
         });
         let (token, calls) = plugin_editors::open_session(&choice.key, config);
         let task = cx.spawn(async move |this, cx| {
@@ -587,22 +587,6 @@ impl FileEditor {
         }
         cx.notify();
     }
-}
-
-/// Starts Chromium for a plugin page, if it is not running yet.
-fn ensure_engine(engine: &gpui::Entity<crate::browser::Engine>, cx: &mut gpui::App) {
-    if let Some(profiles) = crate::plugins::browser_profiles(cx) {
-        engine.update(cx, |engine, cx| engine.ensure(profiles, cx));
-    }
-}
-
-/// The user's language for the page, as `en-US`.
-fn sys_locale() -> String {
-    std::env::var("LANG")
-        .ok()
-        .and_then(|lang| lang.split('.').next().map(|l| l.replace('_', "-")))
-        .filter(|l| !l.is_empty() && l != "C" && l != "POSIX")
-        .unwrap_or_else(|| "en-US".into())
 }
 
 #[cfg(test)]

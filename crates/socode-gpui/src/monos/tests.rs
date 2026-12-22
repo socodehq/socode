@@ -37,7 +37,9 @@ fn missing_document_uses_error_cards_without_moving_content(cx: &mut TestAppCont
         .window
         .update(visual, |_, w, _| w.viewport_size())
         .unwrap();
-    assert_eq!(error.top(), px(12.));
+    // The stack's corner is bottom right, its minimize toggle under the card.
+    let toggle = visual.debug_bounds("notifications-minimize-row").unwrap();
+    assert_eq!(toggle.top(), error.bottom() + px(8.));
     assert_eq!(error.right(), viewport.width - px(12.));
     assert_eq!(error.size.width, px(360.));
     assert_eq!(visual.debug_bounds("main-pane-frame").unwrap(), body);
@@ -2124,4 +2126,78 @@ fn habits_and_documents_search_like_sessions(cx: &mut TestAppContext) {
     search(visual, "mono-document-search", "release");
     assert!(visual.debug_bounds("mono-document-plan").is_none());
     assert!(visual.debug_bounds("mono-document-summary").is_some());
+}
+
+#[gpui::test]
+fn picking_a_project_keeps_mono_settings_open(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    // Enough projects that the list reaches past the settings dialog.
+    s.window
+        .update(cx, |shell, _, cx| {
+            for ix in 0..30 {
+                shell.workspace.add_project(&format!("/work/project-{ix}"));
+            }
+            s.manager.update(cx, |m, cx| {
+                m.roster.get_mut(&s.id).unwrap().projects.clear();
+                cx.notify();
+            })
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let add = visual.debug_bounds("mono-add-project").unwrap();
+    visual.simulate_click(add.center(), Default::default());
+    visual.run_until_parked();
+    let dialog = visual.debug_bounds("mono-settings-dialog").unwrap();
+    let paths = visual.read(|cx| {
+        let shell = s.window.read(cx).unwrap();
+        shell.workspace.projects.clone()
+    });
+    let (ix, row) = (0..paths.len())
+        .filter_map(|ix| {
+            Some((
+                ix,
+                visual.debug_bounds(format!("menu-action-project:{ix}").leak())?,
+            ))
+        })
+        .find(|(_, row)| !dialog.contains(&row.center()))
+        .expect("a project row outside the settings dialog");
+    visual.simulate_click(row.center(), Default::default());
+    visual.run_until_parked();
+    s.manager.read_with(visual, |m, _| {
+        assert!(m.picker.is_none());
+        assert_eq!(
+            m.roster.get(&s.id).unwrap().projects,
+            vec![paths[ix].clone()]
+        );
+        assert!(
+            m.settings.is_some(),
+            "picking a project keeps settings open"
+        );
+    });
+}
+
+#[gpui::test]
+fn options_menu_opens_mono_settings(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    s.window
+        .update(cx, |_, w, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.dismiss_settings(w, cx);
+                assert!(m.settings.is_none());
+                m.open_options(&s.id, None, w, cx);
+            })
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let row = visual.debug_bounds("menu-action-settings").unwrap();
+    visual.simulate_click(row.center(), Default::default());
+    visual.run_until_parked();
+    s.manager.read_with(visual, |m, _| {
+        assert!(m.menu.is_none());
+        assert_eq!(m.active.as_deref(), Some(s.id.as_str()));
+        assert!(m.settings.is_some(), "the menu opens the Mono's settings");
+    });
+    assert!(visual.debug_bounds("mono-settings-dialog").is_some());
 }

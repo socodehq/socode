@@ -92,6 +92,59 @@ pub const METHODS: &[Method] = &[
     method("stream.open", None, false),
     method("ui.dialog", None, false),
     method("ui.confirm", None, false),
+    // The project's browser tabs (`browser:read` to look, `browser:control`
+    // to act).
+    method("browser.tabs", Some(Kind::BrowserRead), false),
+    method("browser.read", Some(Kind::BrowserRead), false),
+    method("browser.snapshot", Some(Kind::BrowserRead), false),
+    method("browser.goto", Some(Kind::BrowserControl), true),
+    method("browser.click", Some(Kind::BrowserControl), true),
+    method("browser.fill", Some(Kind::BrowserControl), true),
+    method("browser.press", Some(Kind::BrowserControl), true),
+    method("browser.eval", Some(Kind::BrowserControl), true),
+    // Database connections: reads, and writes the user approves.
+    method("db.sources", Some(Kind::DbRead), false),
+    method("db.query", Some(Kind::DbRead), false),
+    method("db.execute", Some(Kind::DbWrite), true),
+    // The app's theme and appearance settings.
+    method("app.themes", None, false),
+    method("app.theme.get", None, false),
+    method("app.theme.set", Some(Kind::AppSettings), true),
+    method("app.settings.get", Some(Kind::AppSettings), false),
+    method("app.settings.set", Some(Kind::AppSettings), true),
+    // Agent conversations' contents.
+    method("agents.transcript", Some(Kind::AgentTranscripts), false),
+    // Steering conversations, and one-off questions to a model.
+    method("agents.stop", Some(Kind::AgentControl), true),
+    method("agents.archive", Some(Kind::AgentControl), true),
+    method("agents.focus", Some(Kind::AgentControl), true),
+    method("agents.ask", Some(Kind::AgentLaunch), true),
+    // Token use per conversation, and the providers' plan limits.
+    method("agents.usage", Some(Kind::AgentRead), false),
+    method("agents.limits", Some(Kind::AgentRead), false),
+    // Worktrees and what changed in a checkout.
+    method("workspace.worktrees", Some(Kind::WorkspaceRead), false),
+    method(
+        "workspace.createWorktree",
+        Some(Kind::WorkspaceWorktrees),
+        true,
+    ),
+    method(
+        "workspace.mergeWorktree",
+        Some(Kind::WorkspaceWorktrees),
+        true,
+    ),
+    method(
+        "workspace.removeWorktree",
+        Some(Kind::WorkspaceWorktrees),
+        true,
+    ),
+    method("git.diff", Some(Kind::WorkspaceRead), false),
+    // Other plugins' services; the handler checks the `plugins` scope.
+    method("plugins.list", None, false),
+    method("plugins.call", Some(Kind::PluginsCall), true),
+    // A message to one of the plugin's own HTML panels.
+    method("panel.post", None, false),
 ];
 
 /// Namespaces whose methods the app's UI side serves (on its main thread).
@@ -105,6 +158,12 @@ pub const UI_NAMESPACES: &[&str] = &[
     "code.",
     "editor.",
     "agents.",
+    "browser.",
+    "db.",
+    "app.",
+    "plugins.",
+    "panel.",
+    "git.",
 ];
 
 /// Whether the app's UI side serves `method` (everything else is served
@@ -157,7 +216,8 @@ pub fn event_capability(event: &str) -> Option<Option<Kind>> {
         "editor.opened" | "editor.saved" | "editor.closed" => Some(Kind::EditorRead),
         "code.diagnosticsChanged" => Some(Kind::CodeRead),
         "run.started" | "run.finished" => Some(Kind::RunRead),
-        "agent.statusChanged" => Some(Kind::AgentRead),
+        "agent.statusChanged" | "agent.turnFinished" => Some(Kind::AgentRead),
+        "worktree.created" | "worktree.removed" => Some(Kind::WorkspaceRead),
         "theme.changed" => None,
         _ => return None,
     })

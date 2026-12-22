@@ -109,7 +109,14 @@ export type CapabilityKind =
   | "agent:hooks"
   | "browser:read"
   | "browser:open"
+  | "browser:control"
   | "db:read"
+  | "db:write"
+  | "app:settings"
+  | "agent:transcripts"
+  | "agent:control"
+  | "workspace:worktrees"
+  | "plugins:call"
   | "notifications:show"
   | "clipboard:read"
   | "clipboard:write"
@@ -126,6 +133,8 @@ export interface Capability {
   hosts?: string[];
   /** `process:run`: program names on `PATH`, or absolute paths. */
   programs?: string[];
+  /** `plugins:call`: plugin keys whose services it may call. */
+  plugins?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -173,6 +182,40 @@ export interface WorkspaceContext {
 
 /** The second argument of a command handler. */
 export type CommandContext = WorkspaceContext;
+
+/**
+ * What a button passes as a command's `args` (`contributes.buttons`): the
+ * place it was clicked in and what it was clicked on.
+ */
+export type ButtonArgs =
+  | { place: "editor.toolbar"; path: string; language: string }
+  | {
+      place: "editor.context";
+      path: string;
+      language: string;
+      /** The selected text; empty when nothing is selected. */
+      selection: string;
+      /** 1-based lines and columns of the selection (or the caret). */
+      start: { line: number; column: number };
+      end: { line: number; column: number };
+    }
+  | { place: "files.context"; path: string; isDir: boolean; project?: string }
+  | {
+      place: "chat.message";
+      session: string;
+      /** The message's index in the conversation. */
+      message: number;
+      role: "assistant" | "user";
+      text: string;
+    }
+  | { place: "terminal.toolbar"; terminal: string; title: string; cwd?: string }
+  | {
+      place: "composer.toolbar";
+      /** The conversation, when the prompt box belongs to one. */
+      session?: string;
+      /** What the prompt box holds. */
+      text: string;
+    };
 
 export type WorkspaceReadContextParams = Empty;
 export type WorkspaceReadContextResult = WorkspaceContext;
@@ -747,12 +790,160 @@ export interface AgentsLaunchParams {
   prompt: string;
   provider?: string;
   project?: string;
+  /** An existing checkout of the project (`workspace.worktrees`). */
   checkout?: string;
+  /** Work in a new worktree made for this conversation instead (`workspace:worktrees`). */
+  newWorktree?: { base?: string };
   background?: boolean;
+  /** A model id the provider offers; the user's default when left out. */
+  model?: string;
+  /**
+   * `readOnly`, or the user's own default for the project. A plugin cannot
+   * give an agent more access than the user's default.
+   */
+  access?: "readOnly" | "default";
+  /** Start in plan mode: the agent plans and changes nothing. */
+  plan?: boolean;
+  /** The conversation's title; the prompt's start when left out. */
+  title?: string;
 }
 
 export interface AgentsLaunchResult {
   session: string;
+}
+
+export interface AgentSessionParams {
+  session: string;
+}
+
+export interface AgentsUsageParams {
+  session: string;
+}
+
+/** Tokens a conversation used, as its agent reported them. */
+export interface AgentsUsageResult {
+  session: string;
+  provider: string;
+  model?: string;
+  /** Messages in the conversation (yours and the agent's). */
+  messages: number;
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** In US dollars, when the provider reports a cost. */
+  costUsd?: number;
+  /** The context window's use at the last turn, when known. */
+  contextUsed?: number;
+  contextWindow?: number;
+}
+
+export interface AgentsLimitsParams {
+  /** One provider; all signed-in ones when left out. */
+  provider?: string;
+}
+
+export interface UsageWindow {
+  /** Such as `5 hours`, `Weekly` or `Weekly (Opus)`. */
+  label: string;
+  usedPercent: number;
+  /** Unix seconds. */
+  resetsAt?: number;
+}
+
+export interface ProviderLimits {
+  provider: string;
+  windows: UsageWindow[];
+  /** Credits or spend left, as the provider words it. */
+  credits?: string;
+  /** Why nothing could be read (not signed in, the provider does not say). */
+  error?: string;
+}
+
+export interface AgentsLimitsResult {
+  providers: ProviderLimits[];
+}
+
+export interface AgentsAskParams {
+  prompt: string;
+  /** Instructions given before the prompt. */
+  system?: string;
+  provider?: string;
+  model?: string;
+}
+
+export interface AgentsAskResult {
+  text: string;
+  provider: string;
+  model?: string;
+}
+
+export interface Worktree {
+  path: string;
+  branch?: string;
+  /** The project's own checkout. */
+  main: boolean;
+}
+
+export interface WorkspaceWorktreesParams {
+  project?: string;
+}
+
+export interface WorkspaceWorktreesResult {
+  worktrees: Worktree[];
+}
+
+export interface WorkspaceCreateWorktreeParams {
+  project?: string;
+  branch: string;
+  /** The branch or commit it starts from; the project's current branch when left out. */
+  base?: string;
+}
+
+/** One of `path` or `branch` names the worktree. */
+export interface WorkspaceWorktreeTarget {
+  project?: string;
+  path?: string;
+  branch?: string;
+}
+
+export interface WorkspaceMergeWorktreeParams extends WorkspaceWorktreeTarget {
+  /** Delete the worktree after a clean merge; its conversations move to the project. */
+  delete?: boolean;
+}
+
+export interface WorkspaceMergeWorktreeResult {
+  merged: boolean;
+  /** What git said, or why it did not merge (a conflict leaves the target untouched). */
+  message: string;
+  deleted: boolean;
+}
+
+export interface WorkspaceRemoveWorktreeParams extends WorkspaceWorktreeTarget {
+  /** Delete even with uncommitted changes. */
+  force?: boolean;
+}
+
+export interface GitDiffParams {
+  /** A checkout: the project or one of its worktrees. */
+  checkout: string;
+  /** Compare with this branch or commit (merge base) instead of `HEAD`. */
+  base?: string;
+}
+
+export interface GitDiffFile {
+  path: string;
+  status: "added" | "modified" | "deleted" | "renamed" | (string & {});
+  added: number;
+  removed: number;
+}
+
+export interface GitDiffResult {
+  files: GitDiffFile[];
+  /** A unified diff, cut at 1 MiB (`truncated`). Works as `DiffView`'s `patch`. */
+  patch: string;
+  truncated: boolean;
 }
 
 export interface AgentsSendParams {
@@ -865,6 +1056,10 @@ export interface MenuItem {
   shortcut?: string;
   tone?: Tone;
   separator?: boolean;
+  danger?: boolean;
+  disabled?: boolean;
+  /** Context menus (`onContextMenu`): runs when the item is picked. */
+  onSelect?: () => void | Promise<void>;
 }
 
 export interface Option {
@@ -1150,7 +1345,7 @@ export interface ListItemProps extends CommonProps {
   trailing?: string;
   onPress?: Callback;
   /** Returns the menu's items. */
-  onContextMenu?: (...args: unknown[]) => MenuItem[] | Promise<MenuItem[]>;
+  onContextMenu?: (item: KeyArg & KeysArg) => MenuItem[] | Promise<MenuItem[]>;
 }
 
 export interface TableColumn {
@@ -1188,7 +1383,7 @@ export interface TableProps extends CommonProps {
   onSortChange?: Callback<[sort: TableSort]>;
   onSelectionChange?: Callback<[selection: KeysArg]>;
   onActivate?: Callback<[row: KeyArg]>;
-  onContextMenu?: (selection: KeysArg) => MenuItem[] | Promise<MenuItem[]>;
+  onContextMenu?: (item: KeyArg & KeysArg) => MenuItem[] | Promise<MenuItem[]>;
   onLoadMore?: Callback;
 }
 
@@ -1211,7 +1406,7 @@ export interface TreeProps extends CommonProps {
   onSelectionChange?: Callback<[selection: KeysArg]>;
   onActivate?: Callback<[item: KeyArg]>;
   onExpand?: Callback<[item: { key: string; expanded?: boolean }]>;
-  onContextMenu?: (selection: KeysArg) => MenuItem[] | Promise<MenuItem[]>;
+  onContextMenu?: (item: KeyArg & KeysArg) => MenuItem[] | Promise<MenuItem[]>;
 }
 
 // Heavy host views
@@ -1256,6 +1451,20 @@ export interface TerminalProps extends CommonProps {
   stream?: SourceRef;
   openInDock?: boolean;
   onExit?: Callback<[exit: { code: number | null }]>;
+}
+
+/**
+ * One of the user's agent conversations, live (`agent:read`): its title and
+ * status, its latest reply as it streams, the tool running and approvals
+ * waiting (answered right there), drawn by the host.
+ */
+export interface AgentViewProps extends CommonProps {
+  /** A session id from `agents.sessions` or `agents.launch`. */
+  session: string;
+  /** A box to send it a follow-up. */
+  composer?: boolean;
+  /** The user asked to open the conversation (the host opens it too). */
+  onOpen?: Callback<[]>;
 }
 
 export interface CodeViewProps extends CommonProps {
@@ -1316,6 +1525,7 @@ export interface Components {
   DiffView: DiffViewProps;
   Terminal: TerminalProps;
   CodeView: CodeViewProps;
+  AgentView: AgentViewProps;
 }
 
 export type ComponentName = keyof Components;
@@ -1373,6 +1583,7 @@ export declare const LogView: "LogView";
 export declare const DiffView: "DiffView";
 export declare const Terminal: "Terminal";
 export declare const CodeView: "CodeView";
+export declare const AgentView: "AgentView";
 
 /** Groups children without a node of its own. */
 export declare const Fragment: unique symbol;
@@ -1553,6 +1764,214 @@ export interface StreamApi {
 }
 
 // ---------------------------------------------------------------------------
+// Browser (`browser:read`, `browser:control`)
+// ---------------------------------------------------------------------------
+
+export interface BrowserTab {
+  /** The page id other browser methods take. */
+  page: string;
+  url: string;
+  title: string;
+  /** The tab the user sees. */
+  active: boolean;
+}
+
+export interface BrowserTabsResult {
+  tabs: BrowserTab[];
+}
+
+/** `page` defaults to the tab the user sees in the focused project. */
+export interface BrowserPageParams {
+  page?: string;
+}
+
+export interface BrowserReadResult {
+  page: string;
+  url: string;
+  title: string;
+  /** The page's text as Markdown. Untrusted web content. */
+  markdown: string;
+}
+
+export interface BrowserSnapshotResult {
+  page: string;
+  url: string;
+  title: string;
+  /** The page's controls with refs like `@e3` for click and fill. */
+  snapshot: string;
+}
+
+export interface BrowserGotoParams extends BrowserPageParams {
+  url: string;
+  /** Open a new background tab instead of navigating `page`. */
+  newTab?: boolean;
+}
+
+/** One of `ref` (from a snapshot) or `selector` (CSS). */
+export interface BrowserTargetParams extends BrowserPageParams {
+  ref?: string;
+  selector?: string;
+}
+
+export interface BrowserFillParams extends BrowserTargetParams {
+  value: string;
+}
+
+export interface BrowserPressParams extends BrowserPageParams {
+  /** A key such as `Enter`, `Tab` or `Meta+A`. */
+  key: string;
+}
+
+export interface BrowserEvalParams extends BrowserPageParams {
+  /** A JavaScript expression or function body; its value is returned. */
+  script: string;
+}
+
+export interface BrowserActionResult {
+  page: string;
+  url: string;
+  /** What the action did, as the browser tools report it. */
+  text: string;
+}
+
+export interface BrowserEvalResult {
+  page: string;
+  value: Json;
+}
+
+// ---------------------------------------------------------------------------
+// Databases (`db:read`, `db:write`)
+// ---------------------------------------------------------------------------
+
+export interface DbSource {
+  name: string;
+  kind: "postgres" | "mongodb" | (string & {});
+  /** What the user allows agents and plugins: `read` or `write`. */
+  access: "read" | "write";
+}
+
+export interface DbSourcesResult {
+  sources: DbSource[];
+}
+
+export interface DbStatementParams {
+  source: string;
+  /** SQL, or a MongoDB shell call such as `db.users.find({})`. */
+  statement: string;
+  /** Another database on the same server. */
+  database?: string;
+}
+
+export interface DbQueryResult {
+  columns: string[];
+  rows: Json[][];
+  /** More rows than the limit were left out. */
+  truncated: boolean;
+}
+
+export interface DbExecuteResult {
+  /** Rows or documents changed, when the server says. */
+  affected?: number;
+  message: string;
+}
+
+// ---------------------------------------------------------------------------
+// The app's theme and settings (`app:settings`)
+// ---------------------------------------------------------------------------
+
+export interface AppTheme {
+  id: string;
+  title: string;
+  /** The plugin that adds it, if any. */
+  plugin?: string;
+}
+
+export interface AppThemesResult {
+  themes: AppTheme[];
+}
+
+export interface AppThemeResult {
+  id: string;
+  scheme: ColorScheme;
+}
+
+export interface AppThemeSetParams {
+  id: string;
+}
+
+export interface AppSettingsGetParams {
+  /** Leave out for every setting plugins may read. */
+  keys?: string[];
+}
+
+export interface AppSettingsResult {
+  values: Record<string, Json>;
+}
+
+export interface AppSettingsSetParams {
+  /** Only the keys host-api.md lists under `app.settings` are accepted. */
+  values: Record<string, Json>;
+}
+
+export interface AppSettingsSetResult {
+  applied: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Agent conversations (`agent:transcripts`)
+// ---------------------------------------------------------------------------
+
+export interface AgentsTranscriptParams {
+  session: string;
+  /** Newest messages to return; default 50, at most 500. */
+  limit?: number;
+}
+
+export interface TranscriptMessage {
+  index: number;
+  role: "user" | "assistant" | "tool" | (string & {});
+  text: string;
+  /** `tool` messages. */
+  tool?: { name: string; input: Json; output: string };
+}
+
+export interface AgentsTranscriptResult {
+  session: string;
+  messages: TranscriptMessage[];
+}
+
+// ---------------------------------------------------------------------------
+// Other plugins (`plugins:call`) and HTML panels
+// ---------------------------------------------------------------------------
+
+export interface PluginServiceInfo {
+  id: string;
+  description: string;
+}
+
+export interface PluginsListResult {
+  /** Plugins that are on, with the services they offer. */
+  plugins: { key: string; name: string; services: PluginServiceInfo[] }[];
+}
+
+export interface PluginsCallParams {
+  /** A plugin key listed in the `plugins:call` capability. */
+  plugin: string;
+  service: string;
+  input?: Json;
+}
+
+export interface PluginsCallResult {
+  result: Json;
+}
+
+export interface PanelPostParams {
+  /** The HTML panel view the message goes to (from `panels.onMessage`). */
+  view: string;
+  message: Json;
+}
+
+// ---------------------------------------------------------------------------
 // Every served method, by its full name
 // ---------------------------------------------------------------------------
 
@@ -1612,9 +2031,40 @@ export interface HostMethods {
   "agents.sessions": { params: AgentsSessionsParams; result: AgentsSessionsResult };
   "agents.launch": { params: AgentsLaunchParams; result: AgentsLaunchResult };
   "agents.send": { params: AgentsSendParams; result: Empty };
+  "agents.transcript": { params: AgentsTranscriptParams; result: AgentsTranscriptResult };
+  "agents.stop": { params: AgentSessionParams; result: Empty };
+  "agents.archive": { params: AgentSessionParams; result: Empty };
+  "agents.focus": { params: AgentSessionParams; result: Empty };
+  "agents.ask": { params: AgentsAskParams; result: AgentsAskResult };
+  "agents.usage": { params: AgentsUsageParams; result: AgentsUsageResult };
+  "agents.limits": { params: AgentsLimitsParams; result: AgentsLimitsResult };
+  "workspace.worktrees": { params: WorkspaceWorktreesParams; result: WorkspaceWorktreesResult };
+  "workspace.createWorktree": { params: WorkspaceCreateWorktreeParams; result: Worktree };
+  "workspace.mergeWorktree": { params: WorkspaceMergeWorktreeParams; result: WorkspaceMergeWorktreeResult };
+  "workspace.removeWorktree": { params: WorkspaceRemoveWorktreeParams; result: Empty };
+  "git.diff": { params: GitDiffParams; result: GitDiffResult };
   "stream.open": { params: StreamOpenParams; result: StreamOpenResult };
   "ui.dialog": { params: UiDialogParams; result: UiDialogResult };
   "ui.confirm": { params: UiConfirmParams; result: UiConfirmResult };
+  "browser.tabs": { params: Empty; result: BrowserTabsResult };
+  "browser.read": { params: BrowserPageParams; result: BrowserReadResult };
+  "browser.snapshot": { params: BrowserPageParams; result: BrowserSnapshotResult };
+  "browser.goto": { params: BrowserGotoParams; result: BrowserActionResult };
+  "browser.click": { params: BrowserTargetParams; result: BrowserActionResult };
+  "browser.fill": { params: BrowserFillParams; result: BrowserActionResult };
+  "browser.press": { params: BrowserPressParams; result: BrowserActionResult };
+  "browser.eval": { params: BrowserEvalParams; result: BrowserEvalResult };
+  "db.sources": { params: Empty; result: DbSourcesResult };
+  "db.query": { params: DbStatementParams; result: DbQueryResult };
+  "db.execute": { params: DbStatementParams; result: DbExecuteResult };
+  "app.themes": { params: Empty; result: AppThemesResult };
+  "app.theme.get": { params: Empty; result: AppThemeResult };
+  "app.theme.set": { params: AppThemeSetParams; result: Empty };
+  "app.settings.get": { params: AppSettingsGetParams; result: AppSettingsResult };
+  "app.settings.set": { params: AppSettingsSetParams; result: AppSettingsSetResult };
+  "plugins.list": { params: Empty; result: PluginsListResult };
+  "plugins.call": { params: PluginsCallParams; result: PluginsCallResult };
+  "panel.post": { params: PanelPostParams; result: Empty };
 }
 
 export type MethodName = keyof HostMethods;
@@ -1635,6 +2085,10 @@ export interface WorkspaceApi {
   openFile: HostCall<"workspace.openFile">;
   reveal: HostCall<"workspace.reveal">;
   openUrl: HostCall<"workspace.openUrl">;
+  worktrees: HostCall<"workspace.worktrees">;
+  createWorktree: HostCall<"workspace.createWorktree">;
+  mergeWorktree: HostCall<"workspace.mergeWorktree">;
+  removeWorktree: HostCall<"workspace.removeWorktree">;
 }
 
 export interface ProjectApi {
@@ -1726,7 +2180,271 @@ export interface AgentsApi {
   sessions: HostCall<"agents.sessions">;
   launch: HostCall<"agents.launch">;
   send: HostCall<"agents.send">;
+  transcript: HostCall<"agents.transcript">;
+  stop: HostCall<"agents.stop">;
+  archive: HostCall<"agents.archive">;
+  /** Opens the conversation in the app's main view. */
+  focus: HostCall<"agents.focus">;
+  /** A one-off question to a model, with no conversation and no tools. */
+  ask: HostCall<"agents.ask">;
+  usage: HostCall<"agents.usage">;
+  /** The providers' plan limits (the same numbers as SOCode's usage view). */
+  limits: HostCall<"agents.limits">;
 }
+
+export interface GitApi {
+  diff: HostCall<"git.diff">;
+}
+
+export interface BrowserApi {
+  tabs: HostCall<"browser.tabs">;
+  read: HostCall<"browser.read">;
+  snapshot: HostCall<"browser.snapshot">;
+  goto: HostCall<"browser.goto">;
+  click: HostCall<"browser.click">;
+  fill: HostCall<"browser.fill">;
+  press: HostCall<"browser.press">;
+  eval: HostCall<"browser.eval">;
+}
+
+export interface DbApi {
+  sources: HostCall<"db.sources">;
+  query: HostCall<"db.query">;
+  /** The user approves each call in SOCode, unless the source never asks. */
+  execute: HostCall<"db.execute">;
+}
+
+export interface AppApi {
+  themes: HostCall<"app.themes">;
+  theme: {
+    get: HostCall<"app.theme.get">;
+    set: HostCall<"app.theme.set">;
+  };
+  settings: {
+    get: HostCall<"app.settings.get">;
+    set: HostCall<"app.settings.set">;
+  };
+}
+
+export interface PluginsApi {
+  list: HostCall<"plugins.list">;
+  call: HostCall<"plugins.call">;
+}
+
+export interface PanelApi {
+  post: HostCall<"panel.post">;
+}
+
+// ---------------------------------------------------------------------------
+// Hooks, agent tools, services, HTML panels and editor providers: what the
+// host asks the plugin
+// ---------------------------------------------------------------------------
+
+/**
+ * `session` is SOCode's conversation (as `agents.sessions` and
+ * `agents.transcript` name it; empty when SOCode has not seen the agent's
+ * session yet); `agentSession` is the agent's own session id.
+ */
+export interface PromptBeforePayload {
+  session: string;
+  agentSession: string;
+  provider: string;
+  cwd: string;
+  text: string;
+}
+
+export interface ToolBeforePayload {
+  session: string;
+  agentSession: string;
+  provider: string;
+  cwd: string;
+  tool: string;
+  input: JsonObject;
+}
+
+export interface ToolAfterPayload extends ToolBeforePayload {
+  output: string;
+  isError: boolean;
+}
+
+export interface LaunchBeforePayload {
+  session: string;
+  agentSession: string;
+  provider: string;
+  cwd: string;
+  model?: string;
+  /** Variables added to the agent's environment; SOCode's own, `PATH` and `HOME` are refused. */
+  env: Record<string, string>;
+  /** Text added to the agent's system instructions. */
+  instructions: string;
+}
+
+export interface WorktreeCreateBeforePayload {
+  project: string;
+  branch: string;
+  base?: string;
+}
+
+export interface WorktreeCreateAfterPayload {
+  project: string;
+  path: string;
+  branch: string;
+}
+
+export interface SaveBeforePayload {
+  path: string;
+  language: string;
+  text: string;
+}
+
+export interface TerminalSendPayload {
+  terminal: string;
+  cwd?: string;
+  text: string;
+  /** What sends it: a paste, a run command, a plugin or an agent. */
+  source: "paste" | "run" | "plugin" | "agent" | (string & {});
+}
+
+/** Hooks a plugin may declare in `contributes.hooks`, with their payloads. */
+export interface HookMap {
+  /** `agent:hooks`; may change `env` and `instructions`; 500 ms. */
+  "agent.launch.before": LaunchBeforePayload;
+  /** `workspace:worktrees`; may change `branch` or deny; 500 ms. */
+  "worktree.create.before": WorktreeCreateBeforePayload;
+  /** `workspace:worktrees`; observes only. */
+  "worktree.create.after": WorktreeCreateAfterPayload;
+  /** `agent:hooks`; may change `text`; 500 ms. */
+  "agent.prompt.before": PromptBeforePayload;
+  /** `agent:hooks`; may change `input`; 500 ms. */
+  "agent.tool.before": ToolBeforePayload;
+  /** `agent:hooks`; observes only. */
+  "agent.tool.after": ToolAfterPayload;
+  /** `editor:write`; may change `text`; 200 ms. */
+  "editor.save.before": SaveBeforePayload;
+  /** `terminal:send`; may change `text`; 200 ms. */
+  "terminal.send": TerminalSendPayload;
+}
+
+export type HookName = keyof HookMap;
+
+/**
+ * Nothing (or `{}`) lets the action go on unchanged. `changes` replaces
+ * the payload fields the hook allows; `deny` stops it, and `reason` is shown.
+ */
+export type HookResult<H extends HookName> =
+  | void
+  | undefined
+  | null
+  | { decision?: "continue"; changes?: Partial<HookMap[H]> }
+  | { decision: "deny"; reason?: string };
+
+export type HookHandler<H extends HookName> = (
+  payload: HookMap[H],
+  info: { deadlineMs: number },
+) => HookResult<H> | Promise<HookResult<H>>;
+
+export interface ToolContent {
+  type: "text";
+  text: string;
+}
+
+/**
+ * A string is the tool's text; `{ content, isError }` is passed as is; any
+ * other value is sent as JSON text.
+ */
+export type ToolResult = string | { content: ToolContent[]; isError?: boolean } | Json;
+
+export type ToolHandler = (
+  input: JsonObject,
+  info: { session?: string },
+) => ToolResult | Promise<ToolResult>;
+
+export type ServiceHandler = (
+  input: Json,
+  info: { caller: string },
+) => Json | void | Promise<Json | void>;
+
+export type PanelMessageHandler = (
+  message: Json,
+  info: { view: string },
+) => Json | void | Promise<Json | void>;
+
+/** A position in a document: 1-based. */
+export interface TextPosition {
+  line: number;
+  column: number;
+}
+
+export interface TextRange {
+  start: TextPosition;
+  end: TextPosition;
+}
+
+/** An edit an editor provider answers (1-based lines and columns). */
+export interface ProviderEdit {
+  range: TextRange;
+  text: string;
+}
+
+export interface ProviderRequest {
+  path: string;
+  language: string;
+  /** The document's text. */
+  text: string;
+  position: TextPosition;
+}
+
+/** What each editor provider kind is asked and answers (`contributes.editorProviders`). */
+export interface ProviderMap {
+  completion: {
+    params: ProviderRequest & { prefix: string };
+    result: {
+      items: {
+        label: string;
+        insertText?: string;
+        detail?: string;
+        documentation?: string;
+        kind?: "function" | "variable" | "keyword" | "snippet" | "text" | (string & {});
+      }[];
+    };
+  };
+  hover: { params: ProviderRequest; result: { markdown?: string } };
+  signature: {
+    params: ProviderRequest;
+    result: { label?: string; documentation?: string; activeParameter?: number };
+  };
+  links: {
+    params: Omit<ProviderRequest, "position">;
+    result: { links: { range: TextRange; target: string }[] };
+  };
+  codeActions: {
+    params: ProviderRequest & { range: TextRange; diagnostics: string[] };
+    result: { actions: { title: string; edits: ProviderEdit[] }[] };
+  };
+  rename: { params: ProviderRequest & { newName: string }; result: { edits: ProviderEdit[] } };
+  gutter: {
+    params: Omit<ProviderRequest, "position">;
+    result: {
+      marks: {
+        line: number;
+        icon?: string;
+        tooltip?: string;
+        tone?: "info" | "success" | "warning" | "danger";
+      }[];
+    };
+  };
+  header: {
+    params: Omit<ProviderRequest, "position">;
+    result: { text?: string; tone?: "info" | "success" | "warning" | "danger" };
+  };
+}
+
+export type ProviderKind = keyof ProviderMap;
+
+export type ProviderHandler<K extends ProviderKind> = (
+  params: ProviderMap[K]["params"],
+) => ProviderMap[K]["result"] | Promise<ProviderMap[K]["result"]>;
+
 
 // ---------------------------------------------------------------------------
 // Events (host-api.md §4)
@@ -1759,6 +2477,22 @@ export interface AgentStatusEvent {
   status: string;
 }
 
+export interface WorktreeEvent {
+  project: string;
+  path: string;
+  branch?: string;
+}
+
+export interface AgentTurnFinishedEvent {
+  session: string;
+  /** `done`, `failed` (an error ended it) or `stopped` (someone stopped it). */
+  outcome: "done" | "failed" | "stopped";
+  /** The turn's last reply, cut at 32 KiB; empty without `agent:transcripts`. */
+  text: string;
+  /** The error, when `failed`. */
+  error?: string;
+}
+
 export interface ThemeChangedEvent {
   scheme: ColorScheme;
 }
@@ -1789,6 +2523,12 @@ export interface EventMap {
   "run.finished": RunEvent;
   /** `agent:read`. */
   "agent.statusChanged": AgentStatusEvent;
+  /** `agent:read`. */
+  "agent.turnFinished": AgentTurnFinishedEvent;
+  /** `workspace:read`: a worktree was made, by anyone (the user, an agent, a plugin). */
+  "worktree.created": WorktreeEvent;
+  /** `workspace:read`. */
+  "worktree.removed": WorktreeEvent;
   /** No capability needed. */
   "theme.changed": ThemeChangedEvent;
 }
@@ -1801,8 +2541,17 @@ export type EventHandler<E extends EventName> = (payload: EventMap[E]) => void |
 // Commands
 // ---------------------------------------------------------------------------
 
-/** A string is shown as a notice; so is `{ message }`. Anything else shows nothing. */
-export type CommandResult = string | { message: string } | void | undefined | null;
+/**
+ * A string is shown as a notice; so is `{ message }`. Anything else shows
+ * nothing. A `composer.toolbar` button's command may answer `insertText`,
+ * which goes into the prompt box at the caret.
+ */
+export type CommandResult =
+  | string
+  | { message?: string; insertText?: string }
+  | void
+  | undefined
+  | null;
 
 export type CommandHandler = (
   args: unknown,
@@ -1849,6 +2598,29 @@ export interface Socode {
     handle(contribution: string, factory: ViewFactory): void;
   };
 
+  hooks: {
+    /** Answers a hook from `contributes.hooks`. Only while `activate` runs. */
+    on<H extends HookName>(name: H, handler: HookHandler<H>): void;
+  };
+
+  tools: {
+    /** Serves an agent tool from `contributes.agentTools`. Only while `activate` runs. */
+    handle(name: string, handler: ToolHandler): void;
+  };
+
+  services: {
+    /** Serves a service from `contributes.services`. Only while `activate` runs. */
+    handle(id: string, handler: ServiceHandler): void;
+  };
+
+  panels: {
+    /**
+     * Answers messages an HTML panel (`contributes.panels` with `entry`)
+     * sends with `window.socode.post`. Only while `activate` runs.
+     */
+    onMessage(contribution: string, handler: PanelMessageHandler): void;
+  };
+
   ui: UiApi;
   streams: StreamsApi;
   stream: StreamApi;
@@ -1879,8 +2651,17 @@ export interface Socode {
   terminal: TerminalApi;
   run: RunApi;
   code: CodeApi;
-  editor: EditorApi;
+  editor: EditorApi & {
+    /** Answers an editor provider from `contributes.editorProviders`. Only while `activate` runs. */
+    provide<K extends ProviderKind>(kind: K, handler: ProviderHandler<K>): void;
+  };
   agents: AgentsApi;
+  git: GitApi;
+  browser: BrowserApi;
+  db: DbApi;
+  app: AppApi;
+  plugins: PluginsApi;
+  panel: PanelApi;
 }
 
 /** The default export (or an export named `activate`). Register handlers before it returns. */

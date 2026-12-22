@@ -164,8 +164,9 @@ is missing is logged; calls to it fail with `unknown_method`.
 |---|---|---|---|
 | `command.invoke` | req | `{ "command", "args"?, "context": { "project"?, "file"? } }` | `{ "message"? }` shown as a notice when present |
 | `event.deliver` | req | `{ "event", "payload" }` | `{}`. Answered so the host can bound concurrent deliveries (64 pending per worker). |
-| `hook.run` | req | `{ "hook", "payload", "deadlineMs" }` | `{ "decision": "continue" \| "deny", "reason"?, "changes"? }`. Only fields the hook declares mutable are applied. |
+| `hook.run` | req | `{ "hook", "payload", "deadlineMs" }` | `{ "decision": "continue" \| "deny", "reason"?, "changes"? }`. Only fields the hook declares mutable are applied; an empty answer is `continue`. Sent in plugin-key order to every plugin that declares the hook, holds its capability and registered it in `ready` (contribution-points.md §15). |
 | `tool.call` | req | `{ "tool", "input", "session"? }` | `{ "content": [...], "isError"? }` (MCP tool result shape) |
+| `panel.message` | req | `{ "view", "contribution", "message" }` | `{ "result" }`. A message from one of the plugin's HTML panels (`socode.post` in the page; ui.md §10); `result` resolves the page's promise, an error rejects it. Sent only when the worker listed the panel in `ready.handlers.panels`; `message` and `result` are JSON of at most 64 KiB each and come from an untrusted page. |
 | `view.open` | req | `{ "contribution", "view", "area", "state"?, "props"?, "visible" }` | `{}`; the worker then sends `ui.render` for `view` |
 | `view.visibility` | evt | `{ "view", "visible" }` | Hidden views may stop sending renders. |
 | `view.close` | evt | `{ "view" }` | The worker forgets the view; late messages for it are dropped. |
@@ -246,13 +247,15 @@ worker                                   host
 | Frame size, request | 64 KiB | `too_large` |
 | Frame size, result | 1 MiB | `too_large` |
 | `ui.render` / `ui.patch` | 512 KiB | render refused, `ui.ack accepted:false` |
-| Throughput per plugin | 2 MiB/s and 500 messages/s, measured over 10 s | `rate_limited` with `retryAfterMs`; sustained abuse restarts the worker |
-| Pending requests per direction | 256 | `rate_limited` |
+| Throughput per plugin | 2 MiB/s and 500 messages/s: 20 MiB and 5 000 frames per sliding 10 s window, counting every frame the worker sends | a request is answered `rate_limited` with `retryAfterMs` (until the window has room again); events and `log` lines are dropped, with one note per window in the plugin's log; answers to the host's requests always pass. Over budget for 30 s within a minute stops the worker, which counts as a crash (a resident one restarts with backoff) |
+| Worker → host calls running at once | 64 per worker | `rate_limited`, `retryAfterMs` 100 |
+| Host → worker requests waiting in `plugin-host` | 256 per script plugin | `rate_limited`, `retryAfterMs` 100 |
 | `init` | 10 s | the start counts as a failure |
 | `command.invoke` | 30 s | `timeout`, the call is cancelled |
 | `event.deliver` | 5 min, 64 pending | over 64 pending, further events to that worker are dropped and logged on its card |
-| `hook.run` | 200 ms (`editor.save.before`), 500 ms (`agent.*`), sent as `deadlineMs` | the plugin is skipped, or the action denied if the hook declared `onError: "deny"` |
+| `hook.run` | 200 ms (`editor.save.before`, `terminal.send`), 500 ms (`agent.*`), sent as `deadlineMs` | the plugin is skipped, or the action denied if the hook declared `onError: "deny"` |
 | `tool.call` | 120 s | `timeout` returned to the agent |
+| `panel.message` | 30 s | `timeout`, the page's promise rejects |
 | Host method default | 30 s, per method in the spec | `timeout` |
 
 ## 10. Cancellation

@@ -176,8 +176,14 @@ impl Render for OutputView {
                     )
                     .when(running, |d| {
                         d.child(
-                            icon_button("run-output-stop", "Stop", "square")
-                                .on_click(move |_, _, _| start::stop(id)),
+                            icon_button_tinted(
+                                "run-output-stop",
+                                "Stop",
+                                "square",
+                                true,
+                                RunTint::Stop,
+                            )
+                            .on_click(move |_, _, _| start::stop(id)),
                         )
                     }),
             )

@@ -1,9 +1,12 @@
-//! Plugin editor pages (`web` tier, docs/native/plugins/ui.md §10): serves
-//! an active plugin's files at `socode-plugin://<key>/…`, puts the document
-//! bridge (`plugin_editors/bridge.js`) first in each editor page, and
-//! carries the page's calls to the file editor that owns the document.
+//! Plugin pages (`web` tier, docs/native/plugins/ui.md §10): serves an
+//! active plugin's files at `socode-plugin://<key>/…`, puts a bridge first in
+//! each page and carries the page's calls to their owner. Custom editors get
+//! the document bridge (`plugin_editors/bridge.js`) and talk to the file
+//! editor that owns the document; HTML panels get the message bridge
+//! (`plugin_editors/panel_bridge.js`) and talk to the plugin's worker
+//! (`plugin_views/web.rs`).
 //!
-//! Requests arrive on CEF's IO thread. Each open editor has a session: a
+//! Requests arrive on CEF's IO thread. Each open page has a session: a
 //! random token in its page's address, the channel its calls go to, and the
 //! events waiting for the page's long poll.
 
@@ -19,6 +22,7 @@ use socode_cef::extensions::{ExtRequest, ExtensionRequests, Head, Responder};
 
 pub(crate) const SCHEME: &str = socode_cef::extensions::PLUGIN_SCHEME;
 const BRIDGE: &str = include_str!("plugin_editors/bridge.js");
+const PANEL_BRIDGE: &str = include_str!("plugin_editors/panel_bridge.js");
 /// A parked poll is answered empty after this, so the page polls again.
 const POLL: Duration = Duration::from_secs(25);
 /// Largest document a plugin editor takes.
@@ -26,8 +30,14 @@ pub(crate) const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
 /// Largest request body the bridge takes: a whole document, as base64 when
 /// it is bytes.
 const MAX_BODY: usize = 96 * 1024 * 1024;
+/// Largest message an HTML panel and its worker send each other.
+pub(crate) const MAX_PANEL_MESSAGE: usize = 64 * 1024;
+/// Largest request body of a panel page: one message and its envelope.
+const MAX_PANEL_BODY: usize = MAX_PANEL_MESSAGE + 1024;
+/// Events kept for a page that does not poll; older ones are dropped.
+const MAX_QUEUED_EVENTS: usize = 1024;
 
-/// The content security policy of every editor page: its own origin only,
+/// The content security policy of every plugin page: its own origin only,
 /// WebAssembly allowed (Excalidraw's font tools), no frames, no network.
 const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; \
     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; \
@@ -57,6 +67,10 @@ struct Session {
     calls: async_channel::Sender<Call>,
     events: VecDeque<Value>,
     poller: Option<(Responder, Instant)>,
+    /// The bridge served to the page.
+    script: &'static str,
+    /// Largest request body the session takes.
+    max_body: usize,
 }
 
 static SESSIONS: LazyLock<Mutex<HashMap<String, Session>>> = LazyLock::new(Default::default);
@@ -64,6 +78,24 @@ static SESSIONS: LazyLock<Mutex<HashMap<String, Session>>> = LazyLock::new(Defau
 /// Opens a session for an editor page of plugin `key`; its calls arrive on
 /// the receiver. The page's address carries the token.
 pub(crate) fn open_session(key: &str, config: Value) -> (String, async_channel::Receiver<Call>) {
+    open_with(key, config, BRIDGE, MAX_BODY)
+}
+
+/// Opens a session for an HTML panel of plugin `key`: its page gets the
+/// message bridge, and its calls (`post`) arrive on the receiver.
+pub(crate) fn open_panel_session(
+    key: &str,
+    config: Value,
+) -> (String, async_channel::Receiver<Call>) {
+    open_with(key, config, PANEL_BRIDGE, MAX_PANEL_BODY)
+}
+
+fn open_with(
+    key: &str,
+    config: Value,
+    script: &'static str,
+    max_body: usize,
+) -> (String, async_channel::Receiver<Call>) {
     start();
     let token = socode_core::browser::extensions::random_token();
     let (tx, rx) = async_channel::unbounded();
@@ -76,6 +108,8 @@ pub(crate) fn open_session(key: &str, config: Value) -> (String, async_channel::
                 calls: tx,
                 events: VecDeque::new(),
                 poller: None,
+                script,
+                max_body,
             },
         );
     }
@@ -100,6 +134,9 @@ pub(crate) fn push(token: &str, event: Value) {
             return;
         };
         session.events.push_back(event);
+        while session.events.len() > MAX_QUEUED_EVENTS {
+            session.events.pop_front();
+        }
         session
             .poller
             .take()
@@ -110,7 +147,7 @@ pub(crate) fn push(token: &str, event: Value) {
     }
 }
 
-/// The address of an editor page.
+/// The address of an editor or panel page.
 pub(crate) fn page_url(key: &str, entry: &str, token: &str) -> String {
     format!("{SCHEME}://{key}/{entry}?socode-session={token}")
 }
@@ -230,12 +267,12 @@ fn bridge_script(key: &str, query: &str, responder: Responder) {
         let session = sessions.get(token).filter(|s| s.key == key)?;
         let mut config = session.config.clone();
         config["session"] = Value::from(token);
-        Some(config)
+        Some((config, session.script))
     });
-    let Some(config) = config else {
+    let Some((config, script)) = config else {
         return refuse(responder, 403);
     };
-    let body = format!("globalThis.__SOCODE_CFG = {config};\n{BRIDGE}");
+    let body = format!("globalThis.__SOCODE_CFG = {config};\n{script}");
     responder.respond(
         Head::new(200, "text/javascript").header("Cache-Control", "no-store"),
         body.into_bytes(),
@@ -252,23 +289,21 @@ fn api(key: &str, request: &ExtRequest, responder: Responder) {
     let Some(token) = caller(key, request) else {
         return refuse(responder, 403);
     };
-    if !request.method.eq_ignore_ascii_case("POST") || request.body.len() > MAX_BODY {
+    let session = SESSIONS
+        .lock()
+        .ok()
+        .and_then(|s| s.get(&token).map(|s| (s.calls.clone(), s.max_body)));
+    let Some((calls, max_body)) = session else {
+        return refuse(responder, 410);
+    };
+    if !request.method.eq_ignore_ascii_case("POST") || request.body.len() > max_body {
         return refuse(responder, 400);
     }
     let Ok(op) = serde_json::from_slice::<Value>(&request.body) else {
         return refuse(responder, 400);
     };
-    let calls = SESSIONS
-        .lock()
-        .ok()
-        .and_then(|s| s.get(&token).map(|s| s.calls.clone()));
-    match calls {
-        Some(calls) => {
-            if let Err(error) = calls.try_send(Call { op, responder }) {
-                refuse(error.into_inner().responder, 410);
-            }
-        }
-        None => refuse(responder, 410),
+    if let Err(error) = calls.try_send(Call { op, responder }) {
+        refuse(error.into_inner().responder, 410);
     }
 }
 
@@ -312,7 +347,7 @@ fn serve_file(key: &str, path: &str, query: &str, responder: Responder) {
             bytes,
         );
     }
-    // An editor page: only with an open session of this plugin, and with
+    // An editor or panel page: only with an open session of this plugin, and with
     // the bridge as its first script.
     let token = query_value(query, "socode-session")
         .filter(|t| session_key(t).as_deref() == Some(key))
@@ -389,6 +424,28 @@ fn mime(path: &str) -> &'static str {
     }
 }
 
+/// Starts Chromium for a plugin page, if it is not running yet.
+pub(crate) fn ensure_engine(engine: &gpui::Entity<crate::browser::Engine>, cx: &mut gpui::App) {
+    if let Some(profiles) = crate::plugins::browser_profiles(cx) {
+        engine.update(cx, |engine, cx| engine.ensure(profiles, cx));
+    }
+}
+
+/// The user's language for a page, as `en-US`.
+pub(crate) fn locale() -> String {
+    std::env::var("LANG")
+        .ok()
+        .and_then(|lang| lang.split('.').next().map(|l| l.replace('_', "-")))
+        .filter(|l| !l.is_empty() && l != "C" && l != "POSIX")
+        .unwrap_or_else(|| "en-US".into())
+}
+
+/// Plugin pages keep their own storage, apart from the browser's and from
+/// other plugins' (a plugin's editors and panels share one).
+pub(crate) fn profile(key: &str) -> socode_cef::Profile {
+    socode_cef::Profile::Isolated(format!("plugin-{key}"))
+}
+
 /// The page's theme: dark or light, and the color tokens its CSS may use
 /// (`--socode-*`, mirrored as `--orca-*` for editors written for Orca).
 pub(crate) fn theme() -> Value {
@@ -463,6 +520,35 @@ mod tests {
         assert!(read_inside(dir.path(), "../etc/passwd").is_none());
         assert!(read_inside(dir.path(), "/etc/passwd").is_none());
         assert!(read_inside(dir.path(), "editor").is_none());
+    }
+
+    #[test]
+    fn panel_sessions_get_the_message_bridge() {
+        let (token, _calls) = open_panel_session("local.x", json!({"view": "v1"}));
+        let (script, max_body) = {
+            let sessions = SESSIONS.lock().unwrap();
+            let session = sessions.get(&token).unwrap();
+            (session.script, session.max_body)
+        };
+        assert_eq!(script, PANEL_BRIDGE);
+        assert_eq!(max_body, MAX_PANEL_BODY);
+        close_session(&token);
+    }
+
+    #[test]
+    fn queued_events_are_bounded() {
+        let (token, _calls) = open_panel_session("local.x", json!({}));
+        for n in 0..MAX_QUEUED_EVENTS + 10 {
+            push(&token, json!({"type": "message", "message": n}));
+        }
+        let first = {
+            let sessions = SESSIONS.lock().unwrap();
+            let session = sessions.get(&token).unwrap();
+            assert_eq!(session.events.len(), MAX_QUEUED_EVENTS);
+            session.events.front().cloned().unwrap()
+        };
+        assert_eq!(first["message"], json!(10));
+        close_session(&token);
     }
 
     #[test]

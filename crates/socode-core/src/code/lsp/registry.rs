@@ -3,7 +3,9 @@
 //! they are given. Nothing here starts anything; the manager reads it.
 use crate::code::toolchain::Toolchain;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, RwLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
@@ -16,6 +18,9 @@ pub enum Language {
     Rust,
     /// A Vue single-file component.
     Vue,
+    /// A file a plugin's language server serves (`contributes.languageServers`),
+    /// by its extension: lowercase, without the dot.
+    Other(&'static str),
 }
 
 impl Language {
@@ -31,7 +36,7 @@ impl Language {
             "go" => Self::Go,
             "rs" => Self::Rust,
             "vue" => Self::Vue,
-            _ => return None,
+            _ => return plugin_language(&extension),
         })
     }
 
@@ -46,6 +51,7 @@ impl Language {
             Self::Go => "go",
             Self::Rust => "rust",
             Self::Vue => "vue",
+            Self::Other(extension) => extension,
         }
     }
 }
@@ -68,6 +74,8 @@ pub enum Lookup {
     NodePackage,
     /// The path, then where `go install` puts programs.
     GoInstall,
+    /// The executable is an absolute path (a program inside a plugin).
+    Exact,
 }
 
 impl Lookup {
@@ -77,6 +85,7 @@ impl Lookup {
             Self::Path => "in the project's virtual environment and on the PATH",
             Self::NodePackage => "in the project's node_modules/.bin and on the PATH",
             Self::GoInstall => "on the PATH and in the Go bin folder (GOBIN, GOPATH/bin, ~/go/bin)",
+            Self::Exact => "in the plugin's folder",
         }
     }
 }
@@ -425,15 +434,162 @@ impl Registry {
     }
 
     /// The servers for `language`, most preferred first.
+    /// The servers for `language`: the table's, then those of active
+    /// plugins (`set_plugin_servers`), so a built-in server answers first
+    /// where both serve a file and the plugin's adds what it lacks.
     pub fn for_language(&self, language: Language) -> impl Iterator<Item = &ServerSpec> {
+        let plugins: Vec<&ServerSpec> = plugin_servers();
         self.servers
             .iter()
+            .chain(plugins)
             .filter(move |server| server.languages.contains(&language))
     }
 
     pub fn server(&self, id: &str) -> Option<&ServerSpec> {
-        self.servers.iter().find(|server| server.id == id)
+        let plugins: Vec<&ServerSpec> = plugin_servers();
+        self.servers
+            .iter()
+            .chain(plugins)
+            .find(|server| server.id == id)
     }
+}
+
+/// A language server an active plugin adds (`contributes.languageServers`,
+/// contribution-points.md §17), as the app hands it over.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PluginServer {
+    /// The plugin's key (`publisher.name`).
+    pub plugin: String,
+    /// The server's id inside the plugin.
+    pub id: String,
+    /// File extensions with the dot (`.tpl`).
+    pub extensions: Vec<String>,
+    /// An absolute path, or a program name looked for on the PATH.
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+impl PluginServer {
+    /// The registry id: unique across plugins and never a built-in's.
+    pub fn registry_id(&self) -> String {
+        format!("{}/{}", self.plugin, self.id)
+    }
+
+    /// The languages of its extensions: a built-in language where the
+    /// extension is one, else `Language::Other`. Extensions without a dot
+    /// or with path characters are skipped.
+    fn languages(&self) -> Vec<Language> {
+        let mut languages = Vec::new();
+        for extension in &self.extensions {
+            let Some(bare) = extension.strip_prefix('.') else {
+                continue;
+            };
+            let bare = bare.to_ascii_lowercase();
+            if bare.is_empty() || bare.contains(['/', '\\', '*', '.']) {
+                continue;
+            }
+            let language = builtin_language(&bare).unwrap_or_else(|| Language::Other(intern(bare)));
+            if !languages.contains(&language) {
+                languages.push(language);
+            }
+        }
+        languages
+    }
+
+    /// The server as a registry entry. Its strings live as long as the app
+    /// (the table is `'static`); the same server always yields the same
+    /// entry, so reloading plugins does not grow memory.
+    pub fn spec(&self) -> &'static ServerSpec {
+        static MADE: Mutex<Option<HashMap<PluginServer, &'static ServerSpec>>> = Mutex::new(None);
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        let made = made.get_or_insert_with(HashMap::new);
+        if let Some(spec) = made.get(self).copied() {
+            return spec;
+        }
+        let absolute = Path::new(&self.command).is_absolute();
+        let args: Vec<&'static str> = self.args.iter().map(|a| intern(a.clone())).collect();
+        let commands: &'static [ServerCommand] = Box::leak(Box::new([ServerCommand {
+            executable: intern(self.command.clone()),
+            args: Box::leak(args.into_boxed_slice()),
+        }]));
+        let spec: &'static ServerSpec = Box::leak(Box::new(ServerSpec {
+            id: intern(self.registry_id()),
+            languages: Box::leak(self.languages().into_boxed_slice()),
+            role: Role::Insight,
+            commands,
+            lookup: if absolute {
+                Lookup::Exact
+            } else {
+                Lookup::Path
+            },
+            // The project's folder is the root, as the server's working
+            // directory and its workspace.
+            root_markers: &[],
+            install_hint: intern(format!(
+                "The plugin {} starts \"{}\"; install it or update the plugin.",
+                self.plugin, self.command
+            )),
+            initialization_options: nothing,
+            settings: nothing,
+        }));
+        made.insert(self.clone(), spec);
+        spec
+    }
+}
+
+/// The servers of active plugins, replaced as plugins turn on and off.
+static PLUGIN_SERVERS: RwLock<Vec<&'static ServerSpec>> = RwLock::new(Vec::new());
+
+/// Replaces the plugin servers every registry offers. A server already
+/// running for a plugin that turned off stops as idle servers do; files
+/// opened from now on no longer get it.
+pub fn set_plugin_servers(servers: &[PluginServer]) {
+    let specs: Vec<&'static ServerSpec> = servers
+        .iter()
+        .map(PluginServer::spec)
+        .filter(|spec| !spec.languages.is_empty())
+        .collect();
+    *PLUGIN_SERVERS.write().unwrap_or_else(|e| e.into_inner()) = specs;
+}
+
+fn plugin_servers() -> Vec<&'static ServerSpec> {
+    PLUGIN_SERVERS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// A built-in language by bare extension.
+fn builtin_language(extension: &str) -> Option<Language> {
+    let probe = format!("file.{extension}");
+    match Language::of(Path::new(&probe))? {
+        Language::Other(_) => None,
+        language => Some(language),
+    }
+}
+
+/// The language a plugin server claims for an extension nothing built in
+/// knows.
+fn plugin_language(extension: &str) -> Option<Language> {
+    let servers = PLUGIN_SERVERS.read().unwrap_or_else(|e| e.into_inner());
+    servers
+        .iter()
+        .flat_map(|spec| spec.languages.iter())
+        .find(|language| matches!(language, Language::Other(other) if *other == extension))
+        .copied()
+}
+
+/// One `'static` copy of each string.
+fn intern(text: String) -> &'static str {
+    static KEPT: Mutex<Option<HashMap<String, &'static str>>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = kept.get_or_insert_with(HashMap::new);
+    if let Some(found) = kept.get(&text).copied() {
+        return found;
+    }
+    let leaked: &'static str = Box::leak(text.clone().into_boxed_str());
+    kept.insert(text, leaked);
+    leaked
 }
 
 impl ServerSpec {
@@ -457,6 +613,10 @@ impl ServerSpec {
                 Lookup::Path => toolchain.tool(None, command.executable),
                 Lookup::NodePackage => toolchain.node_tool(root, command.executable),
                 Lookup::GoInstall => toolchain.go_tool(command.executable),
+                Lookup::Exact => {
+                    let path = Path::new(command.executable);
+                    path.is_file().then(|| path.to_path_buf())
+                }
             };
             found.map(|program| (program, command.args))
         })
@@ -722,5 +882,86 @@ mod tests {
             find_root(&folder.path().join("elsewhere/x.py"), &checkout, markers),
             checkout
         );
+    }
+
+    fn plugin_server(extensions: &[&str], command: &str) -> PluginServer {
+        PluginServer {
+            plugin: "acme.charts".into(),
+            id: "chart-ls".into(),
+            extensions: extensions.iter().map(|e| e.to_string()).collect(),
+            command: command.into(),
+            args: vec!["serve".into()],
+        }
+    }
+
+    #[test]
+    fn a_plugin_server_becomes_a_registry_entry_once() {
+        let server = plugin_server(
+            &[".SocodeChart", ".py", "nodot", ".a/b", ".*", ".socodechart"],
+            "/opt/acme/chart_ls",
+        );
+        let spec = server.spec();
+        assert!(std::ptr::eq(spec, server.spec()));
+        assert_eq!(spec.id, "acme.charts/chart-ls");
+        assert_eq!(
+            spec.languages,
+            [Language::Other("socodechart"), Language::Python]
+        );
+        assert_eq!(spec.role, Role::Insight);
+        assert_eq!(spec.lookup, Lookup::Exact);
+        assert!(spec.root_markers.is_empty());
+        assert_eq!(spec.executables(), ["/opt/acme/chart_ls"]);
+        assert_eq!(spec.commands[0].args, ["serve"]);
+        assert_eq!(
+            plugin_server(&[".x"], "chart_ls").spec().lookup,
+            Lookup::Path
+        );
+    }
+
+    #[test]
+    fn a_plugin_command_is_its_path_or_a_program_on_the_path() {
+        let folder = tempfile::tempdir().unwrap();
+        let bin = folder.path().join("bin");
+        let tools = toolchain(&bin, None);
+        let inside = folder.path().join("plugin/bin/chart_ls");
+        let exact = plugin_server(&[".socodeexact"], &inside.to_string_lossy()).spec();
+        assert_eq!(exact.resolve(&tools, None, folder.path()), None);
+        touch(&inside);
+        let (program, args) = exact.resolve(&tools, None, folder.path()).unwrap();
+        assert_eq!((program, args), (inside, &["serve"][..]));
+        let named = plugin_server(&[".socodenamed"], "chart_ls").spec();
+        assert_eq!(named.resolve(&tools, None, folder.path()), None);
+        touch(&bin.join("chart_ls"));
+        assert_eq!(
+            named.resolve(&tools, None, folder.path()).unwrap().0,
+            bin.join("chart_ls")
+        );
+    }
+
+    #[test]
+    fn plugin_servers_follow_the_table_and_leave_with_their_plugin() {
+        // Extensions no other test uses: the plugin list is the app's own.
+        let server = plugin_server(&[".socodeorder"], "chart_ls");
+        let path = Path::new("/project/values.socodeorder");
+        assert_eq!(Language::of(path), None);
+        set_plugin_servers(std::slice::from_ref(&server));
+        let language = Language::of(path).unwrap();
+        assert_eq!(language, Language::Other("socodeorder"));
+        assert_eq!(language.id(), "socodeorder");
+        let mut registry = Registry::builtin();
+        let own = ServerSpec {
+            id: "own",
+            languages: &[Language::Other("socodeorder")],
+            ..registry.server("rust-analyzer").unwrap().clone()
+        };
+        registry.servers.push(own);
+        let ids: Vec<_> = registry.for_language(language).map(|s| s.id).collect();
+        assert_eq!(ids, ["own", "acme.charts/chart-ls"]);
+        assert!(registry.server("acme.charts/chart-ls").is_some());
+        set_plugin_servers(&[]);
+        assert_eq!(Language::of(path), None);
+        let ids: Vec<_> = registry.for_language(language).map(|s| s.id).collect();
+        assert_eq!(ids, ["own"]);
+        assert!(registry.server("acme.charts/chart-ls").is_none());
     }
 }

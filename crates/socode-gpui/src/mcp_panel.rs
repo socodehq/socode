@@ -242,14 +242,13 @@ impl McpPanel {
         if self.provider != Kind::Claude {
             return;
         }
-        if !fresh {
-            if let Some(status) =
+        if !fresh
+            && let Some(status) =
                 socode_core::mcp::cached_claude_status(&self.cwd, Duration::from_secs(300))
-            {
-                self.status = status;
-                self.rebuild(cx);
-                return;
-            }
+        {
+            self.status = status;
+            self.rebuild(cx);
+            return;
         }
         self.checking = true;
         self.generation += 1;
@@ -643,8 +642,9 @@ impl McpPanel {
                     .into_any_element(),
             );
         }
-        let empty = if self.discovering || (self.checking && self.servers.is_empty()) {
-            Some("Checking MCP servers…".to_owned())
+        let loading = self.loading();
+        let empty = if loading {
+            None
         } else if self.servers.is_empty() {
             Some(format!(
                 "No MCP servers are configured for {}.",
@@ -671,8 +671,16 @@ impl McpPanel {
                     .border_color(content(0.07))
                     .child(icon("search", 16.).text_color(content(0.45)))
                     .child(div().flex_1().min_w_0().child(self.search.clone()))
-                    .when(self.checking, |d| {
-                        d.child(icon("loader", 13.).text_color(content(0.45)))
+                    .when(self.checking || self.discovering, |d| {
+                        d.child(
+                            div()
+                                .text_color(content(0.45))
+                                .child(crate::right_panel::spinner(
+                                    "mcp-panel-checking",
+                                    "loader",
+                                    13.,
+                                )),
+                        )
                     })
                     .child(keycap("esc")),
             )
@@ -691,6 +699,7 @@ impl McpPanel {
                     )
                     .child(div().text_size(px(12.)).text_color(content(0.45)).child(
                         match self.servers.len() {
+                            _ if loading => "Loading…".to_owned(),
                             1 => "1 server".to_owned(),
                             n => format!("{n} servers"),
                         },
@@ -710,6 +719,7 @@ impl McpPanel {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(rows)
+                    .when(loading, |d| d.child(self.loading_view()))
                     .when_some(empty, |d, text| {
                         d.child(
                             div()
@@ -721,6 +731,87 @@ impl McpPanel {
                         )
                     }),
             )
+            .into_any_element()
+    }
+
+    /// Whether the list is still waiting for its first servers: the
+    /// configuration is being read, or Claude Code is being asked and
+    /// nothing is known yet.
+    pub(crate) fn loading(&self) -> bool {
+        self.discovering || (self.checking && self.servers.is_empty())
+    }
+
+    /// What the list shows until its servers arrive: a spinner with what is
+    /// happening, over pulsing placeholder rows shaped like the real ones.
+    fn loading_view(&self) -> AnyElement {
+        let detail = if self.discovering {
+            "Reading the project's MCP configuration."
+        } else {
+            "Asking Claude Code for each server's status. This can take a few seconds."
+        };
+        let placeholders = [(118., 64.), (152., 52.), (96., 70.), (134., 58.)];
+        div()
+            .id("mcp-panel-loading")
+            .debug_selector(|| "mcp-panel-loading".into())
+            .role(Role::Status)
+            .aria_label("Loading MCP servers")
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(10.))
+                    .pt(px(10.))
+                    .pb(px(12.))
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .child(div().pt(px(1.)).text_color(content(0.55)).child(
+                        crate::right_panel::spinner("mcp-panel-loading-spinner", "loader", 15.),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(content(0.85))
+                                    .child("Loading MCP servers…"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(content(0.45))
+                                    .child(detail),
+                            ),
+                    ),
+            )
+            .child(crate::pulse::looping(
+                "mcp-panel-loading-rows",
+                Duration::from_millis(1400),
+                crate::pulse::Rate::Half,
+                move |phase| {
+                    // A soft breath between faint and a little brighter.
+                    let wave = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+                    let fill = content(0.05 + 0.04 * wave);
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children(placeholders.into_iter().map(move |(name, state)| {
+                            div()
+                                .px(px(10.))
+                                .py(px(9.))
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(div().size(px(10.)).rounded_full().bg(fill))
+                                .child(div().w(px(name)).h(px(10.)).rounded(px(4.)).bg(fill))
+                                .child(div().flex_1())
+                                .child(div().w(px(state)).h(px(10.)).rounded(px(4.)).bg(fill))
+                        }))
+                },
+            ))
             .into_any_element()
     }
 
@@ -1148,6 +1239,43 @@ mod tests {
             assert_eq!(names(panel), ["recraft"]);
             assert_eq!(panel.screen, Screen::List);
         });
+    }
+
+    #[gpui::test]
+    fn shows_a_loading_view_until_the_servers_arrive(cx: &mut TestAppContext) {
+        let (panel, cx) = panel(cx);
+        cx.refresh().unwrap();
+        assert!(cx.debug_bounds("mcp-panel-loading").is_none());
+        // As when /mcp opens before the configuration has been read.
+        panel.update(cx, |panel, cx| {
+            panel.discovering = true;
+            panel.servers.clear();
+            panel.visible.clear();
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        panel.update(cx, |panel, _| assert!(panel.loading()));
+        assert!(cx.debug_bounds("mcp-panel-loading").is_some());
+        // Claude Code still being asked, with nothing configured known yet.
+        panel.update(cx, |panel, cx| {
+            panel.discovering = false;
+            panel.checking = true;
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        assert!(cx.debug_bounds("mcp-panel-loading").is_some());
+        // Its answer replaces the loading view with the list.
+        panel.update(cx, |panel, cx| {
+            panel.checking = false;
+            panel.rebuild(cx);
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        panel.update(cx, |panel, _| {
+            assert!(!panel.loading());
+            assert!(!panel.servers.is_empty());
+        });
+        assert!(cx.debug_bounds("mcp-panel-loading").is_none());
     }
 
     #[gpui::test]

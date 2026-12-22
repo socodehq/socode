@@ -326,6 +326,8 @@ pub(crate) struct Popover {
     consume_outside_press: bool,
     modal_classic: Option<bool>,
     animate: bool,
+    /// Paint the opaque card even where the glass would blur what is behind.
+    opaque: bool,
     /// Without a fixed width, the card hugs its content between these.
     fit: (Option<f32>, Option<f32>),
     children: Vec<AnyElement>,
@@ -343,6 +345,7 @@ pub(crate) fn popover(id: impl Into<ElementId>, anchor: Anchor) -> Popover {
         consume_outside_press: true,
         modal_classic: None,
         animate: true,
+        opaque: false,
         fit: (None, None),
         children: Vec::new(),
     }
@@ -356,6 +359,12 @@ impl Popover {
     }
     pub(crate) fn without_animation(mut self) -> Self {
         self.animate = false;
+        self
+    }
+    /// The opaque card instead of the glass, for popovers over moving or
+    /// bright pictures (an emulator's live screen) that would bleed through.
+    pub(crate) fn opaque(mut self) -> Self {
+        self.opaque = true;
         self
     }
     /// The standard modal card ([`crate::modal`]): 16px corners, the 10%
@@ -491,7 +500,7 @@ impl Popover {
             .rounded(px(radius))
             .opacity(enter)
             .shadow(shadow())
-            .child(glass(tint, radius))
+            .child(glass(tint, radius, self.opaque))
             .child(
                 div()
                     .relative()
@@ -549,10 +558,18 @@ pub(crate) fn set_opaque_glass(id: gpui::WindowId, opaque: bool) {
 
 // On macOS the renderer blurs what is already drawn behind this quad.
 // Light themes, and platforms without the blur, paint an opaque card.
-fn glass(tint: Hsla, radius: f32) -> impl IntoElement {
+fn glass(tint: Hsla, radius: f32, opaque: bool) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| paint_glass(bounds, Corners::all(px(radius)), tint, window),
+        move |bounds, _, window, _| {
+            let corners = Corners::all(px(radius));
+            if opaque {
+                let fill = crate::theme::floating_fill();
+                window.paint_quad(gpui::fill(bounds, fill).corner_radii(corners));
+            } else {
+                paint_glass(bounds, corners, tint, window);
+            }
+        },
     )
     .absolute()
     .size_full()
@@ -912,6 +929,8 @@ pub(crate) struct RowButton {
     /// The tooltip, or the button's text when `text` is set.
     pub label: SharedString,
     pub text: bool,
+    /// The icon's colour, for a run or debug control.
+    pub tint: Option<Hsla>,
 }
 impl RowButton {
     pub(crate) fn icon(
@@ -924,6 +943,7 @@ impl RowButton {
             icon,
             label: label.into(),
             text: false,
+            tint: None,
         }
     }
     pub(crate) fn text(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
@@ -932,7 +952,12 @@ impl RowButton {
             icon: "",
             label: label.into(),
             text: true,
+            tint: None,
         }
+    }
+    pub(crate) fn tinted(mut self, tint: Hsla) -> Self {
+        self.tint = Some(tint);
+        self
     }
 }
 impl MenuAction {
@@ -1107,6 +1132,10 @@ impl Menu {
     }
     pub(crate) fn surface_region(&self) -> AnchorSlot {
         self.surface.clone()
+    }
+    #[cfg(test)]
+    pub(crate) fn items(&self) -> &[MenuItem] {
+        &self.items
     }
     pub(crate) fn new(
         label: impl Into<SharedString>,
@@ -1831,7 +1860,9 @@ impl Menu {
                         .tooltip(tip(button.label.clone()))
                         .text_color(content(0.55))
                         .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                        .child(icon(button.icon, 13.).text_color(content(0.7)))
+                        .child(
+                            icon(button.icon, 13.).text_color(button.tint.unwrap_or(content(0.7))),
+                        )
                 }
             })
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())

@@ -9,7 +9,7 @@
 //! - [`passkeys`]: a page's passkey requests.
 //! - [`media`]: a page's camera and microphone requests, held until macOS decides.
 //! - [`history`]: browsing history, kept per project.
-//! - [`import`]: cookies and passwords from Chrome, Arc and Brave.
+//! - [`import`]: cookies, passwords, bookmarks and open tabs from Chrome, Arc and Brave.
 //! - [`dev_servers`]: a project's running dev servers, for the new tab page.
 //! - [`extensions`]: the browser's own extension layer.
 //! - [`passwords`]: the password vault, sign-in capture and autofill.

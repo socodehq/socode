@@ -669,7 +669,18 @@ are running, hidden otherwise. Its list has those and the last eight that ended:
 (and worktree), state or exit code, time taken, and "you" or the agent session's title;
 each row shows its tab, stops it, runs it again (as the user, in a tab) or opens the local
 address it announced in the system browser, which never happens by itself. A run with no tab
-(an agent's `run_start`) opens a read-only dock tab that follows the registry's output.
+(an agent's `run_start` with `wait_s`) opens a read-only dock tab that follows the registry's output.
+
+**Agents' runs in the dock** (`start.rs`, `conversation/background_tasks.rs`). An agent's
+`run_start` without `wait_s` is what keeps running (a server, a watcher): the bridge hands it
+to the app through the registry's launcher (`Registry::start_in_tab`), and it opens as a dock
+tab of the agent's, shown without taking the keyboard, which the user keeps after the turn.
+With no window (or no answer in 15 s) it runs headless instead, and a late tab is never opened.
+A shell command an agent backgrounded on its own (Claude's `run_in_background`) shows the ports
+it listens on (`run::ports_of_commands`: `lsof` listeners whose process tree runs the command
+under an agent CLI of this app) in the chat's background card. A command that listens on a
+port, or one the user moves with the row's terminal button, is stopped as a task and started
+again with the user's login shell in a dock tab of the agent's, so the turn no longer waits on it.
 
 **Groups** (`groups.rs`, `dialog.rs`). Pressing a group (footer, quick open)
 builds a core `Sequence` for the project's group and carries it out: each start goes through
@@ -987,7 +998,7 @@ count from 1.
 | `code_hover` | Type, signature and documentation | no |
 | `code_symbols` | A file's outline with line ranges | no |
 | `run_list` | The project's configurations and the built-in tasks for a file or test, each as the command it becomes in this checkout | no |
-| `run_start` | A configuration or task by `name`, or a `command` line (+ `cwd`, `env`); headless, `StartedBy::Agent`; `wait_s` waits for the exit code and output | yes |
+| `run_start` | A configuration or task by `name`, or a `command` line (+ `cwd`, `env`); `StartedBy::Agent`; in a dock tab, or headless with `wait_s`, which waits for the exit code and output | yes |
 | `run_output` | Output and state, incrementally with a `cursor` | no |
 | `run_stop` | Stops a run this session started | no |
 | `run_status` | Running and recently ended runs of the checkout, the user's included, with local addresses | no |

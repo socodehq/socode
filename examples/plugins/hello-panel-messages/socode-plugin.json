@@ -1,0 +1,17 @@
+{
+  "manifestVersion": 1,
+  "id": "hello-panel-messages",
+  "name": "Hello Panel Messages",
+  "version": "0.1.0",
+  "description": "A script plugin whose right panel is an HTML page that talks to the plugin's worker: the page posts messages and awaits answers, and the worker posts back on its own.",
+  "categories": ["other"],
+  "engines": { "socode": ">=0.1.0" },
+  "execution": "script",
+  "pluginApi": 1,
+  "main": "main.js",
+  "contributes": {
+    "panels": [
+      { "id": "messages", "title": "Messages", "icon": "check", "area": "right", "entry": "panel.html" }
+    ]
+  }
+}

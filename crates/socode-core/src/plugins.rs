@@ -118,6 +118,9 @@ pub fn remove_dev_folder(store: &Store, folder: &Path) -> Result<(), String> {
 pub struct Plugin {
     pub discovered: Discovered,
     pub state: State,
+    /// Why it stays off although the user turned it on: a plugin its
+    /// manifest `requires` is not running ("Needs Base; turn it on first.").
+    pub waiting: Option<String>,
 }
 
 impl Plugin {
@@ -147,9 +150,10 @@ impl Plugin {
             Location::Installed { .. } => None,
         }
     }
-    /// Approved, enabled and loaded: its contributions are live.
+    /// Approved, enabled and loaded, with every plugin it requires active:
+    /// its contributions are live.
     pub fn active(&self) -> bool {
-        self.state == State::Approved && self.discovered.loaded.is_ok()
+        self.state == State::Approved && self.discovered.loaded.is_ok() && self.waiting.is_none()
     }
 }
 
@@ -191,7 +195,8 @@ pub fn load(store: &Store, verify: Verify) -> Vec<Plugin> {
 pub fn load_stored(stored: &Stored, verify: Verify) -> Vec<Plugin> {
     let root = plugins_root(&stored.data_dir);
     install::clean_staging(&root);
-    discovery::discover(&root, &stored.dev_folders, &host_version(), verify)
+    let discovered = discovery::discover(&root, &stored.dev_folders, &host_version(), verify);
+    let mut plugins: Vec<Plugin> = discovered
         .into_iter()
         .map(|discovered| {
             let disabled = stored.disabled.contains(&discovered.key);
@@ -204,9 +209,80 @@ pub fn load_stored(stored: &Stored, verify: Verify) -> Vec<Plugin> {
                 Err(_) if disabled => State::Disabled,
                 Err(_) => State::Pending,
             };
-            Plugin { discovered, state }
+            Plugin {
+                discovered,
+                state,
+                waiting: None,
+            }
         })
-        .collect()
+        .collect();
+    apply_requires(&mut plugins);
+    plugins
+}
+
+/// Keeps off every plugin whose `requires` are not all active, with a line
+/// saying which one it needs. A required plugin that is off turns off its
+/// dependents, chains resolve, and plugins that need each other (a cycle)
+/// all stay off.
+fn apply_requires(plugins: &mut [Plugin]) {
+    let entries: Vec<(&str, &[String], bool)> = plugins
+        .iter()
+        .map(|p| {
+            let requires = p.manifest().map_or(&[][..], |m| m.requires.as_slice());
+            (p.key(), requires, p.active())
+        })
+        .collect();
+    let blocked = blocked_by_requires(&entries);
+    let lines: Vec<(usize, String)> = blocked
+        .into_iter()
+        .map(|(ix, missing)| {
+            let required = plugins.iter().find(|p| p.key() == missing);
+            let name = required
+                .and_then(|p| p.manifest().map(|m| m.name.clone()))
+                .unwrap_or_else(|| missing.clone());
+            // On but waiting itself (a chain or a cycle).
+            let line =
+                if required.is_some_and(|p| p.state == State::Approved && p.error().is_none()) {
+                    format!("Needs {name}, which cannot run yet.")
+                } else {
+                    format!("Needs {name}; turn it on first.")
+                };
+            (ix, line)
+        })
+        .collect();
+    for (ix, line) in lines {
+        plugins[ix].waiting = Some(line);
+    }
+}
+
+/// Which of `entries` (key, required keys, on by itself) must stay off, by
+/// index, each with the first required key that does not run. A plugin
+/// runs when it is on and everything it requires runs; built up from the
+/// plugins that require nothing, so a cycle never runs.
+fn blocked_by_requires(entries: &[(&str, &[String], bool)]) -> Vec<(usize, String)> {
+    let mut running: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let mut added = false;
+        for &(key, requires, on) in entries {
+            if on && !running.contains(key) && requires.iter().all(|r| running.contains(r)) {
+                running.insert(key.to_owned());
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    let mut blocked = Vec::new();
+    for (ix, &(key, requires, on)) in entries.iter().enumerate() {
+        if !on || running.contains(key) {
+            continue;
+        }
+        if let Some(missing) = requires.iter().find(|r| !running.contains(*r)) {
+            blocked.push((ix, missing.clone()));
+        }
+    }
+    blocked
 }
 
 /// A theme an active plugin contributes, parsed and checked.
@@ -595,6 +671,10 @@ pub struct AgentContributions {
     /// A folder of generated Claude Code plugins holding plugin skills, for
     /// `claude --plugin-dir`. `None` when no active plugin has skills.
     pub claude_plugin_dir: Option<PathBuf>,
+    /// Claude Code's settings `hooks` running plugins' `agent.tool.before`
+    /// (`crate::plugin_hooks::claude_settings_hooks`). `None` when no
+    /// active plugin may hook agent tool calls.
+    pub claude_hooks: Option<serde_json::Value>,
 }
 
 static AGENT_CONTRIBUTIONS: std::sync::RwLock<Option<AgentContributions>> =
@@ -619,6 +699,8 @@ pub fn publish_agent_contributions(data_dir: &Path, plugins: &[Plugin]) -> Resul
     contributions
         .mcp_servers
         .extend(crate::plugin_mcp::agent_server(data_dir));
+    // Which of its plugin agent tools Claude may call without asking.
+    crate::plugin_mcp::publish_tools(plugins);
     if let Ok(mut current) = AGENT_CONTRIBUTIONS.write() {
         *current = Some(contributions);
     }
@@ -636,10 +718,20 @@ pub fn build_agent_contributions(
         std::fs::remove_dir_all(&claude_root).map_err(|e| e.to_string())?;
     }
     let mut any_skills = false;
+    let mut tool_hooks = false;
     for plugin in plugins.iter().filter(|p| p.active()) {
         let Some(manifest) = plugin.manifest() else {
             continue;
         };
+        tool_hooks |= manifest
+            .contributes
+            .hooks
+            .iter()
+            .any(|h| h.on == socode_plugins::hooks::TOOL_BEFORE)
+            && crate::plugin_hooks::may_hook(
+                socode_plugins::hooks::TOOL_BEFORE,
+                &manifest.capabilities,
+            );
         let root = plugin.discovered.root.to_string_lossy().into_owned();
         let data = plugin_data_dir(data_dir, plugin.key())
             .to_string_lossy()
@@ -701,9 +793,14 @@ pub fn build_agent_contributions(
             any_skills = true;
         }
     }
+    let claude_hooks = tool_hooks
+        .then(|| std::env::current_exe().ok())
+        .flatten()
+        .map(|executable| crate::plugin_hooks::claude_settings_hooks(&executable, data_dir));
     Ok(AgentContributions {
         mcp_servers,
         claude_plugin_dir: any_skills.then_some(claude_root),
+        claude_hooks,
     })
 }
 
@@ -745,6 +842,18 @@ pub fn configure_codex(command: &mut std::process::Command) {
                 serde_json::json!(server.args)
             ),
         ]);
+        // A plugin's agent tool may run for two minutes; Codex's default
+        // is 60 seconds.
+        if server.name == crate::plugin_mcp::SERVER_NAME {
+            command.args([
+                "-c",
+                &format!(
+                    "mcp_servers.{}.tool_timeout_sec={}",
+                    server.name,
+                    crate::plugin_mcp::CODEX_TOOL_TIMEOUT_SECS
+                ),
+            ]);
+        }
         if !server.env.is_empty() {
             // A TOML inline table: { KEY = "value", … }.
             let table = server
@@ -787,6 +896,64 @@ mod tests {
 
     fn dracula() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/dracula-theme")
+    }
+
+    fn keys(list: &[&str]) -> Vec<String> {
+        list.iter().map(|k| (*k).to_owned()).collect()
+    }
+
+    #[test]
+    fn required_plugins_that_are_off_keep_their_dependents_off() {
+        let none = keys(&[]);
+        let base = keys(&["a.base"]);
+        let mid = keys(&["a.mid"]);
+        // A chain: top needs mid needs base.
+        let on = [
+            ("a.base", &none[..], true),
+            ("a.mid", &base[..], true),
+            ("a.top", &mid[..], true),
+        ];
+        assert!(blocked_by_requires(&on).is_empty());
+        // Base off: mid and top stay off, each naming what it needs.
+        let base_off = [
+            ("a.base", &none[..], false),
+            ("a.mid", &base[..], true),
+            ("a.top", &mid[..], true),
+        ];
+        assert_eq!(
+            blocked_by_requires(&base_off),
+            vec![(1, "a.base".to_owned()), (2, "a.mid".to_owned())]
+        );
+        // A plugin that is not installed at all.
+        let missing = keys(&["a.gone"]);
+        assert_eq!(
+            blocked_by_requires(&[("a.x", &missing[..], true)]),
+            vec![(0, "a.gone".to_owned())]
+        );
+        // Off plugins are not reported; only those the user turned on.
+        assert!(blocked_by_requires(&[("a.x", &missing[..], false)]).is_empty());
+    }
+
+    #[test]
+    fn plugins_that_need_each_other_never_run() {
+        let needs_b = keys(&["a.b"]);
+        let needs_a = keys(&["a.a"]);
+        let needs_both = keys(&["a.a", "a.c"]);
+        let none = keys(&[]);
+        let cycle = [
+            ("a.a", &needs_b[..], true),
+            ("a.b", &needs_a[..], true),
+            ("a.c", &none[..], true),
+            ("a.d", &needs_both[..], true),
+        ];
+        assert_eq!(
+            blocked_by_requires(&cycle),
+            vec![
+                (0, "a.b".to_owned()),
+                (1, "a.a".to_owned()),
+                (3, "a.a".to_owned())
+            ]
+        );
     }
 
     #[test]

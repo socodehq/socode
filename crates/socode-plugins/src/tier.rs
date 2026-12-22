@@ -41,7 +41,7 @@ impl Tier {
         match self {
             Tier::Data => "Content only: adds themes, shortcuts or templates. Runs no code.",
             Tier::Web => {
-                "Opens files in its own editor page. It has no network and sees only the file you open."
+                "Shows its own pages: editors and panels. They have no network, and an editor sees only the file you open in it."
             }
             Tier::Script => "Runs plugin code limited to the access listed below.",
             Tier::Native => "Full access: runs its own program with your user's permissions.",

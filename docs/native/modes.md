@@ -7,15 +7,15 @@ above the project spaces):
 - **Dev**: the workspace as it always was: projects, chats, editors, terminals.
 - **Browser**: a browser in the manner of Arc, for reading, research and
   everyday browsing, with the agents one keystroke away.
-- **Sprint**: the project's monday.com sprint as a kanban
-  ([sprint-board.md](sprint-board.md)). Optional: a new bar shows Dev and
-  Browser only, and Sprint is added from the mode menu ("Show Sprint" or
-  the bar's `+`). Without it the same board opens as a Dev tab.
+- **Sprint**: the project's sprint as a kanban
+  ([sprint-board.md](sprint-board.md)). It is the project's: the bar shows
+  it while the project in front has a sprint board (a tracker binding or
+  a board picked for it), unless that project hid it ("Hide Sprint").
+  Without it the same board opens as a Dev tab.
 
 The bar holds up to four modes. A button's context menu moves it left or
-right, hides it (one mode always stays) and shows hidden ones; a `+` at the
-bar's end does the same when a mode is hidden. Buttons can also be dragged to
-another place. The order and the mode on screen are saved with the workspace
+right, hides it (one mode always stays) and shows hidden ones. Buttons can
+also be dragged to another place. The order and the mode on screen are saved with the workspace
 (`Workspace::mode`, `mode_bar`). A new bar is `AppMode::DEFAULT_BAR` (Dev,
 Browser); saved bars are left as they are, so one that holds Sprint keeps
 it and nothing adds it on its own.
@@ -582,6 +582,33 @@ the user's Chromium profile and its passwords into that profile's vault
 (`modes::user_engine_profile`; the first user's are the default ones). With
 one user the choice is the shared profile or the project's own, as before.
 
+The import reads Chrome, Arc and Brave (`socode_core::browser::import`).
+Besides cookies and passwords it brings the source profile's **bookmarks**
+(`import/bookmarks.rs` reads Chromium's `Bookmarks` file): Settings emits
+`SettingsEvent::ImportBrowserBookmarks` and `Shell::browse_import_bookmarks`
+keeps them as the chosen user's pinned tabs in a pinned folder named after
+the browser ("Google Chrome Bookmarks"), closed at first, with the source's
+folders and order inside (`Browser::import_bookmarks`). Importing again
+uses the same folders and adds only the pages a folder does not hold yet.
+Arc keeps what the user pinned in its sidebar and not in `Bookmarks`, so
+for Arc `import/arc.rs` reads `StorableSidebar.json`: its Favorites become
+the user's Favorites (pinned tabs once those are full) and the pinned tabs
+and folders of the profile's Space arrive directly among the user's pinned
+tabs, with a folder for each Space when more than one has any. Dia is not
+a source: it keeps its sidebar in an encrypted database (`tabs.db`) that
+cannot be read.
+It also brings the **open tabs** of the source
+profile's last session (`import/tabs.rs` reads Chromium's
+`Sessions/Session_*` log; no Keychain is needed for them). Settings has no
+browser of its own, so it emits `SettingsEvent::ImportBrowserTabs` and
+`Shell::browse_import_tabs` opens them as the chosen user's, above its own
+tabs, in the source's order and pinned where they were; a page the user has
+open already is not opened twice, and the page on screen stays. Bookmarks and
+tabs are not brought when the import goes into a project's own profile. Chromium 148
+and later also keep an encrypted copy (`Sessions_Encrypted`, file version
+5), which is not read: when it is the only current session, the result line
+says so and no tabs are opened.
+
 **Saved passwords** (`settings/pages/passwords.rs`) lists the logins of
 every vault (`Browser Passwords/<store>.db`: `default.db` for the first
 user, `user-profile-<n>.db` for the others, a project's own profile's
@@ -702,8 +729,9 @@ goes to Dev mode. See [sprint-board.md](sprint-board.md) for the board.
 
 "Open Sprint board" (the command palette, View → Sprint Board, the Inbox's
 "Show on Sprint board", an old monday note) switches to Sprint mode when the
-bar shows it, and otherwise opens the board as a Dev tab
-(`Shell::open_sprint_board`).
+project's bar shows it, and otherwise opens the board as a Dev tab
+(`Shell::open_sprint_board`). Bringing a project without it to the front
+leaves Sprint mode for the bar's first mode.
 
 ## Colour
 

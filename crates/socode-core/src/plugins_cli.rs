@@ -38,6 +38,8 @@ pub const USAGE: &str = "usage: socode-gpui plugin <command>
   dev add <folder> | dev remove <folder>
   dev watch <folder>                load a development folder and print its events (NDJSON) until stopped
   dev emit <key|folder> <event> --data '<json>'   deliver an event to one plugin
+  dev tool <key|folder> <tool> --input '<json>'   call one of a plugin's agent tools
+  dev hook <key|folder> <hook> --data '<json>'    run one of a plugin's hooks
   logs <key|folder> [--lines N] [--follow]        a plugin's log in the running app
   restart <key|folder>              restart a plugin's worker in the running app
   open <key|folder> --view <id>     open a plugin's mode or panel in the running app
@@ -51,7 +53,10 @@ pub fn run(args: &[String], database: &Path) -> Value {
     let changes = matches!(
         args.first().map(String::as_str),
         Some("install" | "enable" | "disable" | "uninstall" | "dev")
-    ) && !matches!(args.get(1).map(String::as_str), Some("watch" | "emit"));
+    ) && !matches!(
+        args.get(1).map(String::as_str),
+        Some("watch" | "emit" | "tool" | "hook")
+    );
     match dispatch(args, database) {
         Ok(value) => {
             // A running app picks the change up now rather than at its next
@@ -240,6 +245,32 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
                 json!({ "target": target, "event": event, "data": data }),
             )
         }
+        "dev" if matches!(positional.first(), Some(&"tool" | &"hook")) => {
+            let (what, target, name) = match positional.as_slice() {
+                [what, target, name] => (*what, *target, *name),
+                _ => return Err(fail("usage", USAGE)),
+            };
+            let option = if what == "tool" { "--input" } else { "--data" };
+            let data: Value = match flag(option) {
+                Some(text) => serde_json::from_str(text)
+                    .map_err(|e| fail("usage", format!("{option} is not JSON: {e}")))?,
+                None => json!({}),
+            };
+            let key = plugin_key(&open()?, target)?;
+            if what == "tool" {
+                once(
+                    database,
+                    "tool.call",
+                    json!({ "plugin": key, "tool": name, "input": data }),
+                )
+            } else {
+                once(
+                    database,
+                    "hook.run",
+                    json!({ "plugin": key, "hook": name, "payload": data }),
+                )
+            }
+        }
         "dev" => {
             let (action, folder) = match positional.as_slice() {
                 [action, folder] => (*action, PathBuf::from(folder)),
@@ -272,6 +303,24 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
         }
         _ => Err(fail("usage", USAGE)),
     }
+}
+
+/// The key of the installed plugin or development folder `target` names.
+fn plugin_key(store: &Store, target: &str) -> Result<String, Failure> {
+    let folder = Path::new(target).canonicalize().ok();
+    plugins::load(store, Verify::Lockfile)
+        .iter()
+        .find(|p| {
+            p.key() == target
+                || folder.is_some() && p.dev_folder().and_then(|f| f.canonicalize().ok()) == folder
+        })
+        .map(|p| p.key().to_owned())
+        .ok_or_else(|| {
+            fail(
+                "not_found",
+                format!("no plugin \"{target}\" (a key, or a development folder)"),
+            )
+        })
 }
 
 /// The data folder the app keeps `database` in.
@@ -1025,6 +1074,59 @@ mod tests {
             .unwrap()
             .ends_with(fingerprint));
         assert!(!added["approval"]["access"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn dev_tool_and_hook_send_the_door_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monocode.db");
+        let folder = dir.path().join("hello");
+        let folder_arg = folder.to_str().unwrap();
+        run(&args(&["create", folder_arg, "--template", "script"]), &db);
+        run(&args(&["dev", "add", folder_arg]), &db);
+        let bad = run(
+            &args(&["dev", "tool", folder_arg, "go", "--input", "{nope"]),
+            &db,
+        );
+        assert_eq!(bad["error"]["code"], "usage", "{bad}");
+        let missing = run(
+            &args(&["dev", "hook", "local.nope", "agent.prompt.before"]),
+            &db,
+        );
+        assert_eq!(missing["error"]["code"], "not_found", "{missing}");
+
+        let (server, calls) = crate::plugin_dev::Server::start(dir.path()).unwrap();
+        std::thread::spawn(move || {
+            while let Ok(call) = calls.recv_blocking() {
+                let _ = call
+                    .reply
+                    .send(json!({ "ok": true, "action": call.action, "input": call.input }));
+            }
+        });
+        let tool = run(
+            &args(&["dev", "tool", folder_arg, "go", "--input", r#"{"a":1}"#]),
+            &db,
+        );
+        assert_eq!(tool["action"], "tool.call", "{tool}");
+        assert_eq!(tool["input"]["plugin"], "local.hello");
+        assert_eq!(tool["input"]["tool"], "go");
+        assert_eq!(tool["input"]["input"], json!({"a": 1}));
+        let hook = run(
+            &args(&[
+                "dev",
+                "hook",
+                "local.hello",
+                "agent.prompt.before",
+                "--data",
+                r#"{"prompt":"hi"}"#,
+            ]),
+            &db,
+        );
+        assert_eq!(hook["action"], "hook.run", "{hook}");
+        assert_eq!(hook["input"]["plugin"], "local.hello");
+        assert_eq!(hook["input"]["hook"], "agent.prompt.before");
+        assert_eq!(hook["input"]["payload"]["prompt"], "hi");
+        drop(server);
     }
 
     #[test]

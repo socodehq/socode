@@ -3,6 +3,7 @@
 //! Plugins never send colours: `tone`, `size`, `gap` and `variant` map to
 //! the theme here ([`style`]).
 
+pub(crate) mod agent;
 pub(crate) mod content;
 pub(crate) mod data;
 pub(crate) mod forms;
@@ -23,14 +24,19 @@ pub(crate) fn view(
     cx: &mut Context<PluginView>,
 ) -> AnyElement {
     let root = view.root.clone();
+    // Agent views watch their conversations while they are drawn.
+    agent::begin_frame(view);
     let body = match root {
         Some(root) => node(view, &root, &root.key.clone(), window, cx),
         None => skeleton(view),
     };
+    agent::end_frame(view);
     let mut frame = div().size_full().flex().flex_col().child(body);
     if let Some(error) = view.error.clone() {
         frame = frame.child(style::error_band(error));
     }
+    // A data component's context menu (ui.md §8.6).
+    frame = frame.children(data::context_menu_popover(view, cx));
     frame.into_any_element()
 }
 
@@ -57,7 +63,8 @@ pub(crate) fn node(
             // Data and heavy views fill what they are given: `width` and
             // `height` size that box.
             let el = data::render(view, node, path, window, cx)
-                .or_else(|| heavy::render(view, node, path, window, cx))?;
+                .or_else(|| heavy::render(view, node, path, window, cx))
+                .or_else(|| agent::render(view, node, path, window, cx))?;
             if node.props.contains_key("width") || node.props.contains_key("height") {
                 Some(
                     style::apply_size(div().flex().flex_col().min_h_0().child(el), node)

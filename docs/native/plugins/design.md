@@ -77,9 +77,13 @@ The three plugins that define the first scope:
 - **Agent surface**: plugins can give agents tools (`agentTools`, served
   through one `socode_plugins` MCP bridge) and ship standard MCP servers
   (`mcpServers`). Mutating tools ask the user on every call.
-- **Out of scope for now:** in-process plugins of any kind, WASM, plugin
-  dependencies on other plugins, paid plugins, telemetry, HTML panels outside
-  custom editors, sandboxing `native` plugins (Seatbelt is a later option).
+- **Plugins building on plugins**: a plugin offers `services` others call
+  with `plugins.call` (`plugins:call`, scoped by plugin key), and names the
+  plugins it needs in `requires`, so it stays off until they are on. Nothing
+  installs a required plugin for the user.
+- **Out of scope for now:** in-process plugins of any kind, WASM, installing
+  required plugins automatically (or version ranges on them), paid plugins,
+  telemetry, HTML panels outside custom editors, sandboxing `native` plugins (Seatbelt is a later option).
 
 ## 2. Names
 
@@ -155,8 +159,9 @@ These are limits the host enforces, not goals.
 | UI tree apply | at most once per frame, latest revision wins | older revisions are dropped |
 | Hidden mode or panel | no renders or stream updates are drawn | the last state is drawn when it shows again |
 | Log streams | batched by the plugin SDK in 16 ms windows; the host keeps a ring buffer (default 100 000 lines) and draws only visible rows | oldest lines drop |
-| Messages per plugin | 64 KiB per request, 1 MiB per result, 2 MiB/s and 500 messages/s sustained | `rate_limited` |
+| Messages per plugin | 64 KiB per request, 1 MiB per result, 2 MiB/s and 500 messages/s over a 10 s window, 64 calls to the host at once | `rate_limited` (events dropped); 30 s over within a minute stops the worker |
 | UI tree | 5 000 nodes, depth 64, 512 KiB | render refused, last good tree stays |
+| Native plugin process tree | `limits.memoryMiB` (default 2048) and `limits.cpuPercent` of one core averaged over a minute (default 100), measured every 2 s | memory: stopped after two samples over; CPU: nice 20, then stopped after another minute over twice the limit or 5 minutes over it |
 
 Each plugin's card shows its memory, average and slowest response, and how
 many times it missed a hook deadline, so a slow plugin is visible by name.
@@ -232,11 +237,13 @@ table; a point missing from it does not compile.
 | `statusItems` | script | `code_shell::chips` | P2 |
 | `settings` | script | Settings → plugin page (drawn by the host) | P2 |
 | `modes` | script | `AppMode::Plugin(key)`, pinned by the user | P3 |
-| `panels` (`area`: right, dock, tab) | script | `panel_tabs`, `dock::add_tab`, plugin title tabs | P3 |
+| `panels` (`area`: right, dock, tab) | script (web with an HTML `entry`) | `panel_tabs`, `dock::add_tab`, plugin title tabs; HTML panels in `plugin_views/web.rs` | P3, HTML P4 |
 | `agentTools` | script | `socode_plugins` MCP bridge | P4 |
-| `hooks` | script | agent tool/prompt, editor save, terminal send | P4 |
-| `editorProviders` | script | `code_editor::Providers` slots | P4 |
-| `languageServers` | native | `code/lsp/registry.rs` spec table | P4 |
+| `hooks` | script | agent tool/prompt, editor save, terminal send (`plugin_hooks.rs`) | P4 |
+| `buttons` | script | editor toolbar and menu, file tree menu, agent replies, terminal toolbar, prompt box (`plugin_buttons.rs`) | P4 |
+| `services` | script | other plugins' `plugins.call` | P4 |
+| `editorProviders` | script | `code_editor::Providers` slots (`plugin_providers.rs`); `gutter` as line notes | P4 |
+| `languageServers` | native | `code/lsp/registry.rs` spec table (`set_plugin_servers`) | P4 |
 | `syntaxes` | data | Tree-sitter grammars (WASM grammars or TextMate, undecided) | later |
 
 Reserved and refused until built: `browserTools`, `automationTriggers`,
@@ -413,7 +420,8 @@ Decided while writing the reference pages and the P0 crate; the pages and
 **Manifest extras:** `keywords` (≤16), `categories` (themes, editors,
 languages, agents, cloud, data, productivity, other), `runtime` (`node`,
 `bun`, `python3`, `deno`; only with a single-file native `main`), `artifacts`
-(`{url, sha256, size}` per target), `limits.memoryMiB` (16–256, script
+(`{url, sha256, size}` per target), `limits.memoryMiB` (16–256 for
+script, 128–16384 for native), `limits.cpuPercent` (25–800, native
 only), `isolate` (script only: own host process). Targets: `darwin-arm64`,
 `darwin-x64`, `linux-x64`, `linux-arm64`, `windows-x64`. `env` entries are
 uppercase names or prefixes of ≥4 characters ending in `*`; `SOCODE_*`,
@@ -689,12 +697,79 @@ P3, smaller follow-ups:
 - [ ] Tree dialogs (`ui.dialog` with a tree), `ui.closeView`; Markdown
       `onLink`; a `Terminal` byte stream through the real emulator (today a
       coloured line display); DiffView `onFileChange` and a full
-      `onLineComment` payload; context menus drawn for `onContextMenu`.
+      `onLineComment` payload.
 - [ ] Settings → Keybindings lists view-scoped plugin bindings; disabled
       commands greyed in the palette; the focused node's path in
       `command.invoke`; panels reopened after a restart; one dock panel per
       project.
 - [ ] Launchpad GUI (the P3 proof): a full `native` plugin with its own mode.
+
+P4, done (2026-12-19):
+
+- [x] Hooks run: `socode_plugins::hooks` (payloads, mutable fields,
+      deadlines, the chain) and `socode_core::plugin_hooks` (subscribers the
+      app keeps current, blocking `run`). Plugins with hooks are resident.
+      `agent.prompt.before` in `Conversation::launch_prompt`;
+      `agent.tool.before` through Claude Code's `PreToolUse` command hook
+      (`socode-gpui plugin-hook`, door action `hook.run`) and the approval
+      path of other agents; `agent.tool.after` from every finished tool
+      call in `runtime.rs`; `editor.save.before` in `FileEditor::save_now`;
+      `terminal.send` in `Terminal::send_programmatic` (runs, pastes and
+      plugin sends, never keystrokes). Payloads name SOCode's conversation
+      as `session` and the agent's own id as `agentSession`.
+- [x] `agentTools` in the `socode_plugins` MCP server as `<id>__<name>`
+      (door action `tool.call`); read-only ones allowed up front, others
+      asked per call. `plugin dev tool` / `plugin dev hook` and the
+      `plugin_tool` / `plugin_hook` MCP tools.
+- [x] `buttons` in six places (`editor.toolbar`, `editor.context`,
+      `files.context`, `chat.message`, `terminal.toolbar`,
+      `composer.toolbar`), each passing its place's context as `args`;
+      `insertText` answers go into the prompt box. Context menus drawn for
+      `onContextMenu` in `List`, `Table` and `Tree`.
+- [x] `editorProviders` (`plugin_providers.rs`, merged after the built-in
+      providers; `gutter` as line notes) and `languageServers`
+      (`registry::set_plugin_servers`, beside built-in servers).
+- [x] HTML panels: `panels[].entry` drawn as a Chromium page with the
+      editors' isolation; `window.socode.post` / `onMessage` talk to the
+      worker (`panel.message`, `panel.post`).
+- [x] Host API: `browser.*` (the agents' browser tools, a scope per plugin),
+      `db.*` (the database bridge; writes only on Read & write sources, the
+      user approves each), `app.themes` / `app.theme.*` /
+      `app.settings.*` (eight appearance keys), `agents.transcript`,
+      `plugins.list` / `plugins.call` (services, scoped by `plugins:call`,
+      no cycles, depth 4), `panel.post`.
+- [x] `requires`: a plugin runs only when the plugins it names run.
+- [x] SDKs: TypeScript types and the script runtime, Go SDK (`Hook`,
+      `Tool`, `Service`, `Provider`, `PanelMessage`, the new methods).
+      Examples `agent-guard`, `hello-web-panel`, `hello-panel-messages`.
+
+- [x] Agent orchestration (2026-12-19): `AgentView` (a live agent
+      conversation inside a plugin view, approvals answered there),
+      `agents.stop` / `agents.archive` / `agents.focus` (`agent:control`),
+      `agents.ask` (a one-off question to a model), `agents.launch` with
+      `model`, `access: "readOnly"`, `plan`, `title` and `newWorktree`,
+      `workspace.worktrees` / `createWorktree` / `mergeWorktree` /
+      `removeWorktree` (`workspace:worktrees`), `git.diff`, and the
+      `agent.turnFinished` event. Session ids reach plugins as strings.
+
+- [x] Launch, worktree and usage hooks (2026-12-19):
+      `agent.launch.before` (adds environment variables and system
+      instructions, or stops the start; prewarming pauses while a plugin
+      listens), `worktree.create.before` (renames the branch or stops it) and
+      `worktree.create.after`, the `worktree.created` / `worktree.removed`
+      events from core's one create and remove path, and `agents.usage`
+      (tokens per conversation) / `agents.limits` (plan limits from the
+      usage view's cache).
+
+P4, follow-ups:
+
+- [ ] Plugin cards show missed hook deadlines (`plugin_hooks::missed`) and
+      the "Waiting" state in `plugin list` / `plugin_status`.
+- [ ] `agent.tool.before` for Codex and ACP agents sees only calls that ask
+      for approval, and cannot change their input.
+- [ ] A file open before a plugin language server was added gets it only
+      when reopened.
+- [ ] `chat.message` buttons on Mono chats and user prompts.
 
 ## 15. Phases
 
@@ -704,5 +779,5 @@ P3, smaller follow-ups:
 | P1 | `web` tier: CEF page per editor, `socode-plugin://` scheme, document bridge, `customEditors`, `newFiles`, Orca compatibility for data and editors | Excalidraw |
 | P2 | protocol, `plugin-host` (QuickJS), `native` runner, host API v1, commands, events, status items, settings pages, storage and secrets, CLI and MCP authoring, `dev watch` | a sample script plugin and a Go "hello" |
 | P3 | declarative UI renderer, modes, panels, streams, `Table`/`Tree`/`LogView`/`DiffView`/`Terminal`, Go SDK | Launchpad GUI |
-| P4 | `agentTools`, hooks, `editorProviders`, `languageServers` | Launchpad tools for agents |
+| P4 | `agentTools`, hooks, `editorProviders`, `languageServers`, buttons, HTML panels, services, `requires`, browser/db/app/transcript host methods | `agent-guard` |
 | P5 | Git install UI, catalog, updates, kill list, signing | marketplace |

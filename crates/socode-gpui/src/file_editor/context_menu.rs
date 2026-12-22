@@ -263,7 +263,32 @@ impl FileEditor {
                 .checked(input.word_wrap())
                 .into(),
         ]);
+        items.extend(crate::plugin_buttons::menu_items(
+            &crate::plugin_buttons::buttons(
+                crate::plugin_buttons::Place::EditorContext,
+                Some(&self.path),
+                false,
+                cx,
+            ),
+        ));
         items
+    }
+
+    /// What a plugin button picked from this menu gets as `args`.
+    fn plugin_button_args(&self, target: &super::selection::Target, cx: &App) -> serde_json::Value {
+        let content = &self.input.read(cx).content;
+        let range = target.range.start.min(content.len())..target.range.end.min(content.len());
+        let selection = content.get(range.clone()).unwrap_or_default();
+        let (start_line, start_column) = crate::plugin_buttons::line_column(content, range.start);
+        let (end_line, end_column) = crate::plugin_buttons::line_column(content, range.end);
+        serde_json::json!({
+            "place": crate::plugin_buttons::Place::EditorContext.as_str(),
+            "path": self.path,
+            "language": crate::plugin_buttons::language(&self.path),
+            "selection": selection,
+            "start": { "line": start_line, "column": start_column },
+            "end": { "line": end_line, "column": end_column },
+        })
     }
 
     pub(super) fn open_code_menu(
@@ -310,6 +335,11 @@ impl FileEditor {
         let copy = |text: String, cx: &mut Context<Self>| {
             cx.write_to_clipboard(ClipboardItem::new_string(text))
         };
+        if crate::plugin_buttons::is_pick(id) {
+            let args = self.plugin_button_args(target, cx);
+            crate::plugin_buttons::run_pick(id, args, cx);
+            return;
+        }
         if let Some((_, _, prompt)) = AI_PROMPTS.iter().find(|(key, ..)| *key == id) {
             cx.emit(FileEvent::AddToChat(format!(
                 "{prompt} {}",

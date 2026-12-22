@@ -9,12 +9,15 @@
 //!   shows, hides and closes views for the surfaces ([`surfaces`]).
 //! - [`streams`] holds the host-owned data behind `Table`, `Tree`,
 //!   `LogView` and `Terminal` (per plugin `source` / stream id).
+//! - [`web`] draws HTML panels (`panels[].entry`): a page in place of a
+//!   tree, with no `view.*` traffic to the worker.
 
 pub(crate) mod dialogs;
 pub(crate) mod render;
 pub(crate) mod streams;
 pub(crate) mod surfaces;
 pub(crate) mod view;
+pub(crate) mod web;
 
 use std::collections::HashMap;
 
@@ -61,8 +64,12 @@ impl Global for Views {}
 
 /// Opens a view of `key`'s `contribution` in `area`: the entity draws a
 /// skeleton until the worker's first render. The worker is started if
-/// needed and sent `view.open`.
+/// needed and sent `view.open`. An HTML panel opens its page instead and
+/// needs no worker.
 pub(crate) fn open(key: &str, contribution: &str, area: Area, cx: &mut App) -> Entity<PluginView> {
+    let page = matches!(area, Area::Right | Area::Dock | Area::Tab)
+        .then(|| web::panel_page(key, contribution, cx))
+        .flatten();
     let views = cx.default_global::<Views>();
     views.next += 1;
     let id = format!("v{}", views.next);
@@ -70,11 +77,26 @@ pub(crate) fn open(key: &str, contribution: &str, area: Area, cx: &mut App) -> E
         .saved
         .get(&(key.to_owned(), contribution.to_owned()))
         .cloned();
-    let entity = cx.new(|_| PluginView::new(key, &id, contribution, area));
+    let entity = cx.new(|cx| {
+        let mut view = PluginView::new(key, &id, contribution, area);
+        if let Some((entry, title)) = &page {
+            view.web = Some(web::WebPanel::open(
+                key,
+                contribution,
+                entry,
+                title,
+                &id,
+                cx,
+            ));
+        }
+        view
+    });
     cx.default_global::<Views>()
         .open
         .insert(id.clone(), entity.downgrade());
-    send_open(&entity, state, cx);
+    if page.is_none() {
+        send_open(&entity, state, cx);
+    }
     entity
 }
 
@@ -140,15 +162,19 @@ fn send_open(view: &Entity<PluginView>, state: Option<Value>, cx: &mut App) {
     });
 }
 
-/// Shows or hides a view (`view.visibility`).
+/// Shows or hides a view (`view.visibility`; an HTML panel's page only
+/// gives back the keyboard when hidden).
 pub(crate) fn set_visible(view: &Entity<PluginView>, visible: bool, cx: &mut App) {
-    let changed = view.update(cx, |v, cx| {
+    let (changed, page) = view.update(cx, |v, cx| {
         let changed = v.visible != visible;
         v.visible = visible;
+        if !visible && let Some(web) = &v.web {
+            web.release_keyboard();
+        }
         cx.notify();
-        changed
+        (changed, v.web.is_some())
     });
-    if changed {
+    if changed && !page {
         let (key, id) = {
             let v = view.read(cx);
             (v.key.clone(), v.id.clone())
@@ -164,12 +190,16 @@ pub(crate) fn set_visible(view: &Entity<PluginView>, visible: bool, cx: &mut App
 
 /// Closes a view (`view.close`); its callbacks are dropped.
 pub(crate) fn close(view: &Entity<PluginView>, cx: &mut App) {
-    let (key, id) = {
+    let (key, id, page) = {
         let v = view.read(cx);
-        (v.key.clone(), v.id.clone())
+        (v.key.clone(), v.id.clone(), v.web.is_some())
     };
     cx.default_global::<Views>().open.remove(&id);
-    notify_worker(&key, "view.close", json!({ "view": id }), cx);
+    // A page was never opened in the worker; its session ends when the
+    // view is dropped.
+    if !page {
+        notify_worker(&key, "view.close", json!({ "view": id }), cx);
+    }
 }
 
 /// An event to `key`'s worker, if it runs.
@@ -202,6 +232,9 @@ pub(crate) fn views_of(key: &str, cx: &App) -> Vec<Entity<PluginView>> {
 /// `key`'s worker started (again): its open views are opened in it again.
 pub(crate) fn worker_started(key: &str, cx: &mut App) {
     for view in views_of(key, cx) {
+        if view.read(cx).web.is_some() {
+            continue;
+        }
         let state = {
             let v = view.read(cx);
             cx.try_global::<Views>()
@@ -215,7 +248,10 @@ pub(crate) fn worker_started(key: &str, cx: &mut App) {
 /// `key`'s worker stopped: its views say so until it runs again.
 pub(crate) fn worker_stopped(key: &str, cx: &mut App) {
     for view in views_of(key, cx) {
-        view.update(cx, |v, cx| v.stopped(cx));
+        // A page keeps working; only its posts wait for the next start.
+        if view.read(cx).web.is_none() {
+            view.update(cx, |v, cx| v.stopped(cx));
+        }
     }
     streams::worker_stopped(key, cx);
 }

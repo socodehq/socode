@@ -89,6 +89,10 @@ pub(crate) struct Notes {
     image_drag: bool,
     list_width: f32,
     resize: Option<(f32, f32)>,
+    hovered: Option<String>,
+    renaming: Option<String>,
+    rename: Entity<Input>,
+    confirm_delete: Option<String>,
     blurs_bound: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -127,6 +131,12 @@ impl Notes {
             cx.new(|cx| Input::field("Find project", "Find project…", content(0.4), cx));
         let language_query =
             cx.new(|cx| Input::field("Filter languages", "Filter languages…", content(0.4), cx));
+        let rename = cx.new(|cx| {
+            let mut input = Input::field("Rename note", "Untitled", content(0.35), cx);
+            input.set_font_size(13.);
+            input.set_max_chars(notes::MAX_TITLE);
+            input
+        });
         let board = cx.new(kanban::KanbanBoard::new);
         let data_dir = (locked(&store).ok())
             .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf));
@@ -149,6 +159,9 @@ impl Notes {
             }),
             cx.subscribe(&tag, |this, _, _: &input::Submitted, cx| this.add_tag(cx)),
             cx.subscribe(&title, |this, _, _: &input::Submitted, cx| this.flush(cx)),
+            cx.subscribe(&rename, |this, _, _: &input::Submitted, cx| {
+                this.commit_rename(cx)
+            }),
             cx.subscribe(&project_query, |_, _, _: &input::Changed, cx| cx.notify()),
             cx.subscribe(&language_query, |_, _, _: &input::Changed, cx| cx.notify()),
             // A board edit becomes the note's body, saved like any typing.
@@ -199,6 +212,10 @@ impl Notes {
             image_drag: false,
             list_width: 280.,
             resize: None,
+            hovered: None,
+            renaming: None,
+            rename,
+            confirm_delete: None,
             blurs_bound: false,
             _subscriptions: subscriptions,
         };
@@ -408,6 +425,21 @@ impl Notes {
                             notes.insert(0, draft);
                         }
                         this.notes = notes;
+                        if let Some(id) = &this.confirm_delete
+                            && !this.notes.iter().any(|note| &note.id == id)
+                        {
+                            this.confirm_delete = None;
+                        }
+                        if let Some(id) = &this.renaming
+                            && !this.notes.iter().any(|note| &note.id == id)
+                        {
+                            this.renaming = None;
+                        }
+                        if let Some(id) = &this.hovered
+                            && !this.notes.iter().any(|note| &note.id == id)
+                        {
+                            this.hovered = None;
+                        }
                         let next = this
                             .selected
                             .clone()
@@ -572,12 +604,22 @@ impl Notes {
     }
 
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.confirm_delete.as_ref() == Some(&id) || self.renaming.as_ref() == Some(&id) {
+            return;
+        }
+        self.commit_rename(cx);
+        let cleared = self.confirm_delete.take().is_some();
         if self.selected.as_ref() != Some(&id) {
             self.flush(cx);
             if self.dirty {
+                if cleared {
+                    cx.notify();
+                }
                 return;
             }
             self.load_selection(Some(id), cx);
+        } else if cleared {
+            cx.notify();
         }
         self.open_sprint_board(cx);
     }
@@ -672,6 +714,7 @@ impl Notes {
     }
 
     fn create(&mut self, language: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_rename(cx);
         self.flush(cx);
         if self.dirty {
             return;
@@ -697,6 +740,7 @@ impl Notes {
                     self.languages.insert(id.clone(), language.to_owned());
                 }
                 self.picker = None;
+                self.confirm_delete = None;
                 self.notes.insert(0, note);
                 self.query
                     .update(cx, |input, cx| input.set_text(String::new(), cx));
@@ -712,21 +756,146 @@ impl Notes {
         cx.notify();
     }
 
-    fn delete(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected.clone() else {
-            return;
-        };
-        self.debounce = None;
-        let result = locked(&self.store).and_then(|store| store.delete_note(&id));
+    fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
+        let selected = self.selected.as_deref() == Some(id);
+        if selected {
+            self.debounce = None;
+        }
+        let result = locked(&self.store).and_then(|store| store.delete_note(id));
         match result {
             Ok(()) => {
                 self.revision = self.revision.wrapping_add(1);
                 self.notes.retain(|note| note.id != id);
-                self.modes.remove(&id);
-                self.dirty = false;
-                self.load_selection(self.first_shown(), cx);
+                self.modes.remove(id);
+                self.languages.remove(id);
+                if self.confirm_delete.as_deref() == Some(id) {
+                    self.confirm_delete = None;
+                }
+                if self.renaming.as_deref() == Some(id) {
+                    self.renaming = None;
+                }
+                if self.hovered.as_deref() == Some(id) {
+                    self.hovered = None;
+                }
+                if selected {
+                    self.dirty = false;
+                    self.error = None;
+                    self.load_selection(self.first_shown(), cx);
+                } else if !self.dirty {
+                    self.error = None;
+                }
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => {
+                if self.confirm_delete.as_deref() == Some(id) {
+                    self.confirm_delete = None;
+                }
+                self.error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_rename(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_rename(cx);
+        self.confirm_delete = None;
+        let Some(note) = self.notes.iter().find(|note| note.id == id) else {
+            cx.notify();
+            return;
+        };
+        let current = if self.selected.as_deref() == Some(id.as_str()) {
+            let draft = self.title.read(cx).content.to_string();
+            if draft.is_empty() {
+                note.title.clone()
+            } else {
+                draft
+            }
+        } else {
+            note.title.clone()
+        };
+        self.rename.update(cx, |input, cx| {
+            input.set_text(current, cx);
+            let length = input.content.len();
+            input.select_range(0..length, cx);
+        });
+        self.renaming = Some(id);
+        window.focus(&self.rename.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn start_delete(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_rename(cx);
+        if self.rename.focus_handle(cx).is_focused(window) || window.focused(cx).is_none() {
+            window.focus(&self.query.focus_handle(cx), cx);
+        }
+        self.confirm_delete = Some(id);
+        cx.notify();
+    }
+
+    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.renaming = None;
+        if self.rename.focus_handle(cx).is_focused(window) {
+            window.focus(&self.query.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.renaming.take() else {
+            return;
+        };
+        let next = self.rename.read(cx).content.trim().to_owned();
+        let Some(note) = self.notes.iter().find(|note| note.id == id).cloned() else {
+            cx.notify();
+            return;
+        };
+        let selected = self.selected.as_deref() == Some(id.as_str());
+        if next.is_empty()
+            || (next == note.title && (!selected || self.title.read(cx).content.trim() == next))
+        {
+            cx.notify();
+            return;
+        }
+        if selected {
+            let previous_title = self.title.read(cx).content.to_string();
+            let was_dirty = self.dirty;
+            self.title.update(cx, |input, cx| input.set_text(next, cx));
+            self.flush(cx);
+            if self.dirty {
+                let reason = self
+                    .error
+                    .take()
+                    .map(|error| {
+                        error
+                            .strip_prefix("Could not save note: ")
+                            .unwrap_or(&error)
+                            .to_owned()
+                    })
+                    .unwrap_or_else(|| "Unknown error".into());
+                self.title
+                    .update(cx, |input, cx| input.set_text(previous_title, cx));
+                if !was_dirty {
+                    self.dirty = false;
+                    self.debounce = None;
+                }
+                self.error = Some(format!("Could not rename note: {reason}"));
+                cx.notify();
+            }
+            return;
+        }
+        let mut upsert = note.upsert(true);
+        upsert.title = next;
+        match locked(&self.store).and_then(|store| store.upsert_note(&upsert)) {
+            Ok(saved) => {
+                self.revision = self.revision.wrapping_add(1);
+                self.notes.retain(|note| note.id != saved.id);
+                self.notes.push(saved);
+                self.notes
+                    .sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+                if !self.dirty {
+                    self.error = None;
+                }
+            }
+            Err(error) => self.error = Some(format!("Could not rename note: {error}")),
         }
         cx.notify();
     }
@@ -1367,7 +1536,11 @@ impl Notes {
                     .hover(|style| style.bg(content(0.08)))
                     .child(icon("trash", 14.).text_color(danger))
                     .child("Delete")
-                    .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(id) = this.selected.clone() {
+                            this.delete(&id, cx);
+                        }
+                    })),
             )
             .when_some(source, |d, source| {
                 d.child(
@@ -1602,6 +1775,296 @@ impl Notes {
             )
             .into_any_element()
     }
+    fn note_row(&self, note: &Note, cx: &mut Context<Self>) -> AnyElement {
+        let id = note.id.clone();
+        let active = self.selected.as_ref() == Some(&id);
+        let confirming = self.confirm_delete.as_ref() == Some(&id);
+        let renaming = self.renaming.as_ref() == Some(&id);
+        let hovered = self.hovered.as_ref() == Some(&id);
+        let show_actions = hovered && !confirming && !renaming;
+        let row = div()
+            .id(SharedString::from(format!("saved-note-{id}")))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("saved-note-{id}")
+            })
+            .relative()
+            .role(Role::Button)
+            .aria_label(note.title.clone())
+            .aria_selected(active)
+            .mb(px(2.))
+            .px(px(10.))
+            .py_2()
+            .rounded_md()
+            .text_color(content(0.8))
+            .hover(|style| style.bg(content(0.05)))
+            .when(active, |d| d.bg(content(0.1)))
+            .on_hover(cx.listener({
+                let id = id.clone();
+                move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.hovered = Some(id.clone());
+                    } else if this.hovered.as_ref() == Some(&id) {
+                        this.hovered = None;
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| this.select(id.clone(), cx)
+            }));
+        if confirming {
+            let danger: gpui::Hsla = gpui::rgb(0xf87171).into();
+            return row
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(content(0.9))
+                        .child("Delete this note?"),
+                )
+                .child(
+                    div()
+                        .mt_2()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .id("note-row-delete-yes")
+                                .debug_selector({
+                                    let id = id.clone();
+                                    move || format!("note-row-delete-yes-{id}")
+                                })
+                                .role(Role::Button)
+                                .aria_label("Delete")
+                                .h(px(24.))
+                                .px_2p5()
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .bg(danger.opacity(0.15))
+                                .text_color(danger)
+                                .hover(move |style| style.bg(danger.opacity(0.25)))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener({
+                                    let id = id.clone();
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.delete(&id, cx);
+                                    }
+                                }))
+                                .child("Delete"),
+                        )
+                        .child(
+                            div()
+                                .id("note-row-delete-no")
+                                .debug_selector({
+                                    let id = id.clone();
+                                    move || format!("note-row-delete-no-{id}")
+                                })
+                                .role(Role::Button)
+                                .aria_label("Keep")
+                                .h(px(24.))
+                                .px_2p5()
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(content(0.65))
+                                .hover(|style| style.bg(content(0.08)).text_color(content(1.)))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.confirm_delete = None;
+                                    cx.notify();
+                                }))
+                                .child("Keep"),
+                        ),
+                )
+                .into_any_element();
+        }
+        let kanban = self.is_kanban(&note.id);
+        let monday = self.is_monday(&note.id);
+        let preview = if kanban {
+            Board::parse(&note.body).summary()
+        } else if monday {
+            "Lives in Sprint mode".into()
+        } else {
+            note.preview()
+        };
+        let actions = div()
+            .absolute()
+            .top(px(4.))
+            .right(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(
+                icon_button("note-row-rename", "Rename note", "pencil-edit")
+                    .size(px(22.))
+                    .debug_selector({
+                        let id = id.clone();
+                        move || format!("note-row-rename-{id}")
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.start_rename(id.clone(), window, cx);
+                        }
+                    })),
+            )
+            .child(
+                icon_button("note-row-delete", "Delete note", "trash")
+                    .size(px(22.))
+                    .debug_selector({
+                        let id = id.clone();
+                        move || format!("note-row-delete-{id}")
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.start_delete(id.clone(), window, cx);
+                        }
+                    })),
+            );
+        row.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(11.))
+                .text_color(content(0.45))
+                .child(div().flex_1().min_w_0().truncate().when_some(
+                    note.project_name(),
+                    |d, name| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    self.project_mark(
+                                        note.source_cwd.as_deref().unwrap_or(""),
+                                        12.,
+                                    ),
+                                )
+                                .child(div().min_w_0().truncate().child(name)),
+                        )
+                    },
+                ))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .when(show_actions, |d| d.min_w(px(44.)).invisible())
+                        .child(relative_time(note.updated_at)),
+                ),
+        )
+        .child(
+            div()
+                .mt_1()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(if kanban {
+                    icon("kanban", 14.)
+                        .text_color(content(0.7))
+                        .into_any_element()
+                } else if monday {
+                    icon("inbox-monday", 14.)
+                        .text_color(content(0.7))
+                        .into_any_element()
+                } else {
+                    crate::activity::file_icon(
+                        &format!("note.{}", self.language_of(&note.id).extension),
+                        14.,
+                    )
+                    .into_any_element()
+                })
+                .child(if renaming {
+                    div()
+                        .id("note-row-rename-field")
+                        .debug_selector({
+                            let id = id.clone();
+                            move || format!("note-row-rename-field-{id}")
+                        })
+                        .flex_1()
+                        .min_w_0()
+                        .px_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(content(0.2))
+                        .bg(content(0.05))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(content(1.))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(self.rename.clone())
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(content(1.))
+                        .child(note.title.clone())
+                        .into_any_element()
+                }),
+        )
+        .when(!preview.is_empty(), |d| {
+            d.child(
+                div()
+                    .mt_1()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(content(0.45))
+                    .child(preview),
+            )
+        })
+        .when(!note.tags.is_empty(), |d| {
+            d.child(
+                div()
+                    .mt_1p5()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .overflow_hidden()
+                    .children(note.tags.iter().take(3).map(|tag| {
+                        div()
+                            .max_w(px(96.))
+                            .truncate()
+                            .rounded_sm()
+                            .bg(content(0.08))
+                            .px_1p5()
+                            .py(px(2.))
+                            .text_size(px(10.))
+                            .text_color(content(0.55))
+                            .child(format!("#{tag}"))
+                    }))
+                    .when(note.tags.len() > 3, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(content(0.4))
+                                .child(format!("+{}", note.tags.len() - 3)),
+                        )
+                    }),
+            )
+        })
+        .when(show_actions, |d| d.child(actions))
+        .into_any_element()
+    }
 }
 
 impl gpui::Render for Notes {
@@ -1617,6 +2080,11 @@ impl gpui::Render for Notes {
                 &self.tag.focus_handle(cx),
                 window,
                 |this, _, cx| this.add_tag(cx),
+            ));
+            self._subscriptions.push(cx.on_blur(
+                &self.rename.focus_handle(cx),
+                window,
+                |this, _, cx| this.commit_rename(cx),
             ));
         }
         if !cx.has_active_drag() {
@@ -1661,23 +2129,7 @@ impl gpui::Render for Notes {
                 .child(self.new_type_button(cx)))
             .child(div().id("notes-list").role(Role::ListBox).aria_label("Saved notes").flex_1().min_h_0().overflow_y_scroll().p(px(6.))
                 .when(visible.is_empty(), |d| d.child(div().px_1p5().py_2().text_size(px(12.)).text_color(content(0.5)).child(if self.loading { "Loading notes…" } else if !query.trim().is_empty() { "No matching notes" } else if self.scope.is_some() && !self.all_projects && !self.notes.is_empty() { "No notes in this project yet. Create one here, or show every project's notes with All." } else { "No notes yet. Save a turn from the transcript, or create one here." })))
-                .children(visible.iter().enumerate().map(|(ix, note)| {
-                    let id = note.id.clone();
-                    let active = self.selected.as_ref() == Some(&id);
-                    let kanban = self.is_kanban(&note.id);
-                    let monday = self.is_monday(&note.id);
-                    let preview = if kanban { Board::parse(&note.body).summary() } else if monday { "Lives in Sprint mode".into() } else { note.preview() };
-                    div().id(("saved-note", ix)).debug_selector({ let id = id.clone(); move || format!("saved-note-{id}") }).role(Role::Button).aria_label(note.title.clone()).aria_selected(active).mb(px(2.)).px(px(10.)).py_2().rounded_md().text_color(content(0.8)).hover(|style| style.bg(content(0.05))).when(active, |d| d.bg(content(0.1)))
-                        .child(div().flex().items_center().gap_2().text_size(px(11.)).text_color(content(0.45))
-                            .child(div().flex_1().truncate().when_some(note.project_name(), |d, name| d.child(div().flex().items_center().gap_1p5().child(self.project_mark(note.source_cwd.as_deref().unwrap_or(""), 12.)).child(name))))
-                            .child(relative_time(note.updated_at)))
-                        .child(div().mt_1().flex().items_center().gap_1p5().child(if kanban { icon("kanban", 14.).text_color(content(0.7)).into_any_element() } else if monday { icon("inbox-monday", 14.).text_color(content(0.7)).into_any_element() } else { crate::activity::file_icon(&format!("note.{}", self.language_of(&note.id).extension), 14.).into_any_element() }).child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(content(1.)).child(note.title.clone())))
-                        .when(!preview.is_empty(), |d| d.child(div().mt_1().truncate().text_size(px(12.)).text_color(content(0.45)).child(preview)))
-                        .when(!note.tags.is_empty(), |d| d.child(div().mt_1p5().flex().items_center().gap_1().overflow_hidden()
-                            .children(note.tags.iter().take(3).map(|tag| div().max_w(px(96.)).truncate().rounded_sm().bg(content(0.08)).px_1p5().py(px(2.)).text_size(px(10.)).text_color(content(0.55)).child(format!("#{tag}"))))
-                            .when(note.tags.len() > 3, |d| d.child(div().text_size(px(10.)).text_color(content(0.4)).child(format!("+{}", note.tags.len() - 3))))))
-                        .on_click(cx.listener(move |this, _, _, cx| this.select(id.clone(), cx)))
-                })))
+                .children(visible.iter().map(|note| self.note_row(note, cx))))
             .child(div().id("resize-notes-list").role(Role::Splitter).aria_label("Resize notes list").absolute().top_0().bottom_0().right(px(-3.)).w(px(6.)).cursor(CursorStyle::ResizeLeftRight).hover(|style| style.bg(content(0.1)))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| { if event.click_count == 2 { this.list_width = 280.; } else { this.resize = Some((event.position.x.as_f32(), this.list_width)); } cx.notify(); })));
         let detail = if let Some(note) = self.draft(cx) {
@@ -1725,6 +2177,14 @@ impl gpui::Render for Notes {
                     }
                     cx.stop_propagation();
                 } else if key == "enter"
+                    && this.renaming.is_some()
+                    && this.rename.focus_handle(cx).is_focused(window)
+                    && !this.rename.read(cx).is_composing()
+                {
+                    this.commit_rename(cx);
+                    window.focus(&this.query.focus_handle(cx), cx);
+                    cx.stop_propagation();
+                } else if key == "enter"
                     && this.title.focus_handle(cx).is_focused(window)
                     && !this.title.read(cx).is_composing()
                 {
@@ -1732,7 +2192,11 @@ impl gpui::Render for Notes {
                     window.focus(&this.query.focus_handle(cx), cx);
                     cx.stop_propagation();
                 } else if key == "escape" {
-                    if this.kanban.update(cx, |board, cx| board.dismiss(cx)) {
+                    if this.renaming.is_some() {
+                        this.cancel_rename(window, cx);
+                    } else if this.confirm_delete.is_some() {
+                        this.confirm_delete = None;
+                    } else if this.kanban.update(cx, |board, cx| board.dismiss(cx)) {
                     } else if this.picker.is_some() {
                         this.picker = None;
                     } else if this.project_open {
@@ -2065,6 +2529,36 @@ mod tests {
         visual.run_until_parked();
     }
 
+    fn click_at(
+        visual: &mut VisualTestContext,
+        position: gpui::Point<gpui::Pixels>,
+        click_count: usize,
+    ) {
+        visual.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Default::default(),
+            click_count,
+            first_mouse: false,
+        });
+        visual.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Default::default(),
+            click_count,
+        });
+        visual.run_until_parked();
+    }
+
+    fn double_click(visual: &mut VisualTestContext, selector: &str) {
+        let position = visual
+            .debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+            .unwrap_or_else(|| panic!("{selector} is on screen"))
+            .center();
+        click_at(visual, position, 1);
+        click_at(visual, position, 2);
+    }
+
     fn new_board(cx: &mut TestAppContext) -> (gpui::WindowHandle<Notes>, VisualTestContext) {
         cx.update(|cx| {
             input::bind(cx);
@@ -2217,10 +2711,18 @@ mod tests {
                 })
                 .unwrap()
         };
-        // A task of its own opens nothing.
+        // A task of its own opens the task dialog, not the inspector.
         click(visual, &format!("kanban-card-{local}"));
         assert_eq!(inspected(visual), None);
         assert!(visual.debug_bounds("sprint-detail").is_none());
+        assert!(visual.debug_bounds("kanban-task-dialog").is_some());
+        window
+            .update(visual, |notes, _, cx| {
+                assert!(notes.kanban.update(cx, |board, cx| board.dismiss(cx)));
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("kanban-task-dialog").is_none());
         // The monday task opens its card, read from the cached board.
         click(visual, &format!("kanban-card-{monday}"));
         visual.run_until_parked();
@@ -2279,6 +2781,7 @@ mod tests {
         click(visual, &format!("kanban-check-{a}"));
         assert_eq!(board(window, visual).task(&a).unwrap().column, Column::Done);
         assert!(board(window, visual).task(&a).unwrap().done_at.is_some());
+        assert!(visual.debug_bounds("kanban-task-dialog").is_none());
 
         let card = visual
             .debug_bounds(Box::leak(format!("kanban-card-{b}").into_boxed_str()))
@@ -2305,6 +2808,510 @@ mod tests {
             Column::Backlog
         );
         assert!(visual.debug_bounds("kanban-placeholder").is_none());
+        assert!(visual.debug_bounds("kanban-task-dialog").is_none());
+    }
+
+    #[gpui::test]
+    fn a_local_card_opens_its_dialog_on_a_single_click(cx: &mut TestAppContext) {
+        use socode_core::kanban::Column;
+        let (window, mut visual) = new_board(cx);
+        let visual = &mut visual;
+        let id = window
+            .update(visual, |notes, _, cx| {
+                notes.kanban.update(cx, |board, cx| {
+                    let mut next = Board::default();
+                    let id = next.add("Write release notes", 45, Column::Backlog, 1);
+                    next.update(&id, None, Some("Cover the new shortcut"), None, None);
+                    board.load(&next.to_json(), cx);
+                    id
+                })
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        click(visual, &format!("kanban-card-{id}"));
+        assert!(visual.debug_bounds("kanban-task-dialog").is_some());
+        window
+            .update(visual, |notes, window, cx| {
+                let kanban = notes.kanban.read(cx);
+                assert_eq!(kanban.dialog_title(cx), "Write release notes");
+                assert_eq!(kanban.dialog_notes(cx), "Cover the new shortcut");
+                assert!(kanban.dialog_title_focused(window, cx));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_local_card_keeps_the_dialog_open_and_preserves_notes(
+        cx: &mut TestAppContext,
+    ) {
+        use socode_core::kanban::Column;
+        let (window, mut visual) = new_board(cx);
+        let visual = &mut visual;
+        let (local, other, under) = window
+            .update(visual, |notes, _, cx| {
+                notes.kanban.update(cx, |board, cx| {
+                    let mut next = Board::default();
+                    let local = next.add("Write release notes", 30, Column::Backlog, 1);
+                    let other = next.add("Other task", 0, Column::Backlog, 1);
+                    // Fill This Week down into the center where the dialog sits.
+                    for i in 0..4 {
+                        next.add(&format!("Filler {i}"), 0, Column::ThisWeek, 1);
+                    }
+                    let under = next.add("Under dialog", 0, Column::ThisWeek, 1);
+                    board.load(&next.to_json(), cx);
+                    (local, other, under)
+                })
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        let local_pos = visual
+            .debug_bounds(Box::leak(format!("kanban-card-{local}").into_boxed_str()))
+            .unwrap()
+            .center();
+        double_click(visual, &format!("kanban-card-{local}"));
+        let dialog = visual
+            .debug_bounds("kanban-task-dialog")
+            .expect("dialog is open");
+        assert!(
+            !dialog.contains(&local_pos),
+            "local card sits outside the dialog"
+        );
+        assert!(board(window, visual).task(&local).is_some());
+        window
+            .update(visual, |notes, _, cx| {
+                assert_eq!(
+                    notes.kanban.read(cx).dialog_title(cx),
+                    "Write release notes"
+                );
+            })
+            .unwrap();
+
+        // Typing into notes and clicking the card again keeps the typed text.
+        click(visual, "kanban-dialog-notes");
+        visual.simulate_input("Draft notes");
+        visual.run_until_parked();
+        click(visual, &format!("kanban-card-{local}"));
+        assert!(visual.debug_bounds("kanban-task-dialog").is_some());
+        window
+            .update(visual, |notes, _, cx| {
+                assert_eq!(notes.kanban.read(cx).dialog_notes(cx), "Draft notes");
+            })
+            .unwrap();
+
+        // A second click of a double click landing on Delete, Cancel or Save does nothing.
+        for button in [
+            "kanban-dialog-delete",
+            "kanban-dialog-cancel",
+            "kanban-dialog-save",
+        ] {
+            let pos = visual.debug_bounds(button).unwrap().center();
+            click_at(visual, pos, 2);
+            assert!(
+                visual.debug_bounds("kanban-task-dialog").is_some(),
+                "click_count 2 on {button} must not close the dialog"
+            );
+            assert!(board(window, visual).task(&local).is_some());
+            assert_eq!(board(window, visual).task(&local).unwrap().notes, "");
+        }
+
+        // Clicking outside the dialog (another card) closes it without saving.
+        click(visual, &format!("kanban-card-{other}"));
+        assert!(visual.debug_bounds("kanban-task-dialog").is_none());
+        assert_eq!(board(window, visual).task(&local).unwrap().notes, "");
+
+        // A double click on a card sitting under the centered dialog also leaves it open.
+        let under_pos = visual
+            .debug_bounds(Box::leak(format!("kanban-card-{under}").into_boxed_str()))
+            .unwrap()
+            .center();
+        double_click(visual, &format!("kanban-card-{under}"));
+        let dialog = visual
+            .debug_bounds("kanban-task-dialog")
+            .expect("dialog is open");
+        assert!(
+            dialog.contains(&under_pos),
+            "under card sits beneath the centered dialog: dialog={dialog:?} under={under_pos:?}"
+        );
+        assert!(board(window, visual).task(&under).is_some());
+        window
+            .update(visual, |notes, _, cx| {
+                assert_eq!(notes.kanban.read(cx).dialog_title(cx), "Under dialog");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_monday_card_opens_its_inspector_on_click_and_dialog_on_double_click(
+        cx: &mut TestAppContext,
+    ) {
+        use socode_core::kanban::{Column, TaskSource};
+        let seeded = crate::sprint_board::tests::seed();
+        let (window, mut visual) = new_board(cx);
+        let visual = &mut visual;
+        let data_dir = seeded.data_dir();
+        let monday = window
+            .update(visual, |notes, _, cx| {
+                notes.kanban.update(cx, |board, cx| {
+                    board.set_context(Some(data_dir), None);
+                    let mut next = Board::default();
+                    let source = TaskSource {
+                        provider: "monday".into(),
+                        item_id: "1".into(),
+                        board_id: "201".into(),
+                        url: "https://team.monday.com/boards/201/pulses/1".into(),
+                    };
+                    let monday = next.add_from_source("My login task", source, Column::Backlog, 1);
+                    board.load(&next.to_json(), cx);
+                    monday
+                })
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        click(visual, &format!("kanban-card-{monday}"));
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("sprint-detail").is_some());
+        assert!(visual.debug_bounds("kanban-task-dialog").is_none());
+
+        double_click(visual, &format!("kanban-card-{monday}"));
+        assert!(visual.debug_bounds("kanban-task-dialog").is_some());
+        window
+            .update(visual, |notes, _, cx| {
+                assert_eq!(notes.kanban.read(cx).dialog_title(cx), "My login task");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn dragging_a_local_card_moves_it_without_opening_the_dialog(cx: &mut TestAppContext) {
+        use socode_core::kanban::Column;
+        let (window, mut visual) = new_board(cx);
+        let visual = &mut visual;
+        let id = window
+            .update(visual, |notes, _, cx| {
+                notes.kanban.update(cx, |board, cx| {
+                    let mut next = Board::default();
+                    let id = next.add("Drag me", 0, Column::Today, 1);
+                    board.load(&next.to_json(), cx);
+                    id
+                })
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        let card = visual
+            .debug_bounds(Box::leak(format!("kanban-card-{id}").into_boxed_str()))
+            .unwrap();
+        let backlog = visual.debug_bounds("kanban-column-backlog").unwrap();
+        let to = backlog.center();
+        visual.simulate_mouse_down(card.center(), MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(
+            card.center() + gpui::point(px(12.), px(0.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        visual.run_until_parked();
+        visual.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        visual.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        visual.run_until_parked();
+
+        assert_eq!(
+            board(window, visual).task(&id).unwrap().column,
+            Column::Backlog
+        );
+        assert!(visual.debug_bounds("kanban-task-dialog").is_none());
+    }
+
+    #[gpui::test]
+    fn clicking_the_inline_time_field_opens_no_dialog(cx: &mut TestAppContext) {
+        use socode_core::kanban::Column;
+        let (window, mut visual) = new_board(cx);
+        let visual = &mut visual;
+        let id = window
+            .update(visual, |notes, _, cx| {
+                notes.kanban.update(cx, |board, cx| {
+                    let mut next = Board::default();
+                    let id = next.add("Timed task", 30, Column::Today, 1);
+                    board.load(&next.to_json(), cx);
+                    id
+                })
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        let card = visual
+            .debug_bounds(Box::leak(format!("kanban-card-{id}").into_boxed_str()))
+            .unwrap();
+        visual.simulate_mouse_move(card.center(), None, Default::default());
+        visual.run_until_parked();
+
+        click(visual, &format!("kanban-estimate-{id}"));
+        assert!(visual.debug_bounds("kanban-time-edit").is_some());
+        assert!(visual.debug_bounds("kanban-task-dialog").is_none());
+
+        click(visual, "kanban-time-edit");
+        assert!(visual.debug_bounds("kanban-time-edit").is_some());
+        assert!(visual.debug_bounds("kanban-task-dialog").is_none());
+    }
+
+    #[gpui::test]
+    fn task_dialog_opens_long_notes_at_the_top(cx: &mut TestAppContext) {
+        use socode_core::kanban::Column;
+        let (window, mut visual) = new_board(cx);
+        let visual = &mut visual;
+        let title = "Review prompt";
+        let long_notes = format!(
+            "# Fix: kanban dialog notes\n{}",
+            "Line of task notes.\n".repeat(40)
+        );
+        let task_id = window
+            .update(visual, |notes, _, cx| {
+                notes.kanban.update(cx, |board, cx| {
+                    let mut next = Board::default();
+                    let id = next.add(title, 30, Column::Backlog, 1);
+                    next.update(&id, None, Some(&long_notes), None, None);
+                    board.load(&next.to_json(), cx);
+                    id
+                })
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |notes, window, cx| {
+                notes.kanban.update(cx, |board, cx| {
+                    board.open_dialog(task_id.clone(), window, cx)
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("kanban-task-dialog").is_some());
+        let top_anchor = window
+            .update(visual, |notes, window, cx| {
+                let board = notes.kanban.read(cx);
+                let (dialog_title, dialog_notes) = board.dialog_fields();
+                assert!(dialog_title.focus_handle(cx).is_focused(window));
+                assert_eq!(dialog_title.read(cx).selection_range(), 0..0);
+                assert_eq!(dialog_notes.read(cx).selection_range(), 0..0);
+                dialog_notes.read(cx).cursor_anchor().expect("notes caret")
+            })
+            .unwrap();
+        // Moving the caret to the end scrolls the field down, proving the notes overflow.
+        let end = long_notes.len();
+        window
+            .update(visual, |notes, _, cx| {
+                let (_, dialog_notes) = notes.kanban.read(cx).dialog_fields();
+                let dialog_notes = dialog_notes.clone();
+                dialog_notes.update(cx, |input, cx| input.select_range(end..end, cx));
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let bottom_anchor = window
+            .update(visual, |notes, _, cx| {
+                let (_, dialog_notes) = notes.kanban.read(cx).dialog_fields();
+                dialog_notes.read(cx).cursor_anchor().expect("notes caret")
+            })
+            .unwrap();
+        assert!(
+            bottom_anchor.origin.y - top_anchor.origin.y > px(200.),
+            "caret at end should sit near the bottom of the field: top={top_anchor:?}, bottom={bottom_anchor:?}"
+        );
+        // Reopening the dialog starts at the top again.
+        window
+            .update(visual, |notes, window, cx| {
+                notes.kanban.update(cx, |board, cx| {
+                    board.open_dialog(task_id.clone(), window, cx)
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |notes, _, cx| {
+                let (_, dialog_notes) = notes.kanban.read(cx).dialog_fields();
+                assert_eq!(dialog_notes.read(cx).selection_range(), 0..0);
+                let reopened = dialog_notes.read(cx).cursor_anchor().expect("notes caret");
+                assert_eq!(reopened.origin.y, top_anchor.origin.y);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn task_dialog_wraps_long_title_and_opens_at_the_start(cx: &mut TestAppContext) {
+        use socode_core::kanban::Column;
+        let (window, mut visual) = new_board(cx);
+        let visual = &mut visual;
+        let long_title = "Investigate why leaving full screen makes every label in the sidebar and notes pane take up to a full second before repainting on macOS displays with mixed refresh rates and high pixel density";
+        let capped_title =
+            "Long task title words that wrap over more than six lines in the dialog "
+                .repeat(7)
+                .trim()
+                .to_owned();
+        let short_title = "Short title";
+        let (long_id, capped_id, short_id) = window
+            .update(visual, |notes, _, cx| {
+                notes.kanban.update(cx, |board, cx| {
+                    let mut next = Board::default();
+                    let long_id = next.add(long_title, 30, Column::Backlog, 1);
+                    let capped_id = next.add(&capped_title, 30, Column::Backlog, 2);
+                    let short_id = next.add(short_title, 15, Column::Backlog, 3);
+                    board.load(&next.to_json(), cx);
+                    (long_id, capped_id, short_id)
+                })
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        // A long title wraps onto multiple lines and opens at its first word.
+        window
+            .update(visual, |notes, window, cx| {
+                notes.kanban.update(cx, |board, cx| {
+                    board.open_dialog(long_id.clone(), window, cx)
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("kanban-task-dialog").is_some());
+        let (top_anchor, long_bounds) = window
+            .update(visual, |notes, window, cx| {
+                let (dialog_title, _) = notes.kanban.read(cx).dialog_fields();
+                assert!(dialog_title.focus_handle(cx).is_focused(window));
+                let title = dialog_title.read(cx);
+                assert_eq!(title.selection_range(), 0..0);
+                let bounds = title.bounds().expect("title bounds");
+                let anchor = title.cursor_anchor().expect("title caret");
+                assert_eq!(anchor.origin, bounds.origin);
+                assert!(
+                    bounds.size.height > px(24.),
+                    "long title should wrap past one line: {bounds:?}"
+                );
+                (anchor, bounds)
+            })
+            .unwrap();
+        let end = long_title.len();
+        window
+            .update(visual, |notes, _, cx| {
+                let (dialog_title, _) = notes.kanban.read(cx).dialog_fields();
+                let dialog_title = dialog_title.clone();
+                dialog_title.update(cx, |input, cx| input.select_range(end..end, cx));
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let end_anchor = window
+            .update(visual, |notes, _, cx| {
+                let (dialog_title, _) = notes.kanban.read(cx).dialog_fields();
+                dialog_title.read(cx).cursor_anchor().expect("title caret")
+            })
+            .unwrap();
+        assert!(
+            end_anchor.origin.y > top_anchor.origin.y,
+            "caret at end should sit on a lower wrapped line: top={top_anchor:?}, end={end_anchor:?}, bounds={long_bounds:?}"
+        );
+
+        // A very long title caps at six lines, opens at its first line, and keeps Save visible.
+        window
+            .update(visual, |notes, window, cx| {
+                notes.kanban.update(cx, |board, cx| {
+                    board.open_dialog(capped_id.clone(), window, cx)
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |notes, window, cx| {
+                let (dialog_title, _) = notes.kanban.read(cx).dialog_fields();
+                assert!(dialog_title.focus_handle(cx).is_focused(window));
+                let title = dialog_title.read(cx);
+                assert_eq!(title.selection_range(), 0..0);
+                let bounds = title.bounds().expect("title bounds");
+                let anchor = title.cursor_anchor().expect("title caret");
+                assert_eq!(anchor.origin, bounds.origin);
+                assert_eq!(bounds.size.height, px(24. * 6.));
+            })
+            .unwrap();
+        assert!(visual.debug_bounds("kanban-dialog-save").is_some());
+
+        // A short title stays one line tall.
+        window
+            .update(visual, |notes, window, cx| {
+                notes.kanban.update(cx, |board, cx| {
+                    board.open_dialog(short_id.clone(), window, cx)
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |notes, window, cx| {
+                let (dialog_title, _) = notes.kanban.read(cx).dialog_fields();
+                assert!(dialog_title.focus_handle(cx).is_focused(window));
+                let title = dialog_title.read(cx);
+                assert_eq!(title.selection_range(), 0..0);
+                assert_eq!(title.bounds().expect("title bounds").size.height, px(24.));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn hovering_a_kanban_card_shows_its_action_strip_and_opens_notes(cx: &mut TestAppContext) {
+        use socode_core::kanban::Column;
+        let (window, mut visual) = new_board(cx);
+        let visual = &mut visual;
+        let title =
+            "Leaving full screen delays text updates by up to a full second across open panes";
+        let id = window
+            .update(visual, |notes, _, cx| {
+                notes.kanban.update(cx, |board, cx| {
+                    let mut next = Board::default();
+                    let id = next.add(title, 30, Column::Backlog, 1);
+                    board.load(&next.to_json(), cx);
+                    id
+                })
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        let actions_selector = Box::leak(format!("kanban-actions-{id}").into_boxed_str());
+        let card_selector = Box::leak(format!("kanban-card-{id}").into_boxed_str());
+        assert!(visual.debug_bounds(actions_selector).is_none());
+
+        let card = visual.debug_bounds(card_selector).expect("backlog card");
+        visual.simulate_mouse_move(card.center(), None, Default::default());
+        visual.run_until_parked();
+
+        let card = visual.debug_bounds(card_selector).expect("hovered card");
+        let strip = visual
+            .debug_bounds(actions_selector)
+            .expect("action strip appears on hover");
+        assert!(
+            strip.left() >= card.left()
+                && strip.right() <= card.right()
+                && strip.top() >= card.top()
+                && strip.bottom() <= card.bottom(),
+            "action strip lies inside the card: strip={strip:?}, card={card:?}"
+        );
+
+        click(visual, "kanban-notes");
+        assert!(visual.debug_bounds("kanban-task-dialog").is_some());
+        window
+            .update(visual, |notes, _, cx| {
+                assert_eq!(notes.kanban.read(cx).dialog_title(cx), title);
+                assert!(notes.kanban.update(cx, |board, cx| board.dismiss(cx)));
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("kanban-task-dialog").is_none());
+
+        let away = visual
+            .debug_bounds("kanban-column-done")
+            .expect("done column")
+            .center();
+        visual.simulate_mouse_move(away, None, Default::default());
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds(actions_selector).is_none(),
+            "moving the pointer away hides the action strip"
+        );
     }
 
     #[gpui::test]
@@ -2380,5 +3387,598 @@ mod tests {
         click(visual, "create-note-typed");
         assert!(visual.debug_bounds("note-type-kanban").is_some());
         assert!(visual.debug_bounds("note-type-monday").is_none());
+    }
+
+    fn hover(visual: &mut VisualTestContext, selector: &str) {
+        let bounds = visual
+            .debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+            .unwrap_or_else(|| panic!("{selector} is on screen"));
+        visual.simulate_mouse_move(bounds.center(), None, Default::default());
+        visual.run_until_parked();
+    }
+
+    fn seed_notes(
+        cx: &mut TestAppContext,
+        items: &[(&str, &str)],
+    ) -> (gpui::WindowHandle<Notes>, VisualTestContext, Vec<String>) {
+        cx.update(|cx| {
+            input::bind(cx);
+            crate::popover::bind(cx);
+        });
+        let window = open(cx);
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(px(1200.), px(800.)));
+        let ids = window
+            .update(&mut visual, |notes, _, _| {
+                let store = locked(&notes.store).unwrap();
+                let mut ids = Vec::new();
+                for (title, body) in items {
+                    let note = store.create_note(Some("/work".into())).unwrap();
+                    let mut upsert = note.upsert(true);
+                    upsert.title = (*title).into();
+                    upsert.body = (*body).into();
+                    ids.push(store.upsert_note(&upsert).unwrap().id);
+                }
+                ids
+            })
+            .unwrap();
+        window
+            .update(&mut visual, |notes, _, cx| notes.refresh(cx))
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        (window, visual, ids)
+    }
+
+    #[gpui::test]
+    fn deleting_an_unselected_note_from_its_row_keeps_selection_and_unsaved_edits(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, mut visual, ids) = seed_notes(
+            cx,
+            &[("First note", "Alpha body"), ("Scratch", "Throwaway")],
+        );
+        let visual = &mut visual;
+        let (first, scratch) = (ids[0].clone(), ids[1].clone());
+        window
+            .update(visual, |notes, _, cx| {
+                notes.select(first.clone(), cx);
+                notes.body.update(cx, |input, cx| {
+                    input.set_text("Unsaved body edit".into(), cx)
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(
+            visual
+                .debug_bounds(Box::leak(
+                    format!("note-row-delete-{scratch}").into_boxed_str()
+                ))
+                .is_none(),
+            "row actions stay hidden until hovered"
+        );
+        hover(visual, &format!("saved-note-{scratch}"));
+        click(visual, &format!("note-row-delete-{scratch}"));
+        assert!(
+            visual
+                .debug_bounds(Box::leak(
+                    format!("note-row-delete-yes-{scratch}").into_boxed_str()
+                ))
+                .is_some()
+        );
+        window
+            .update(visual, |notes, _, _| {
+                assert_eq!(notes.selected_note(), Some(first.as_str()));
+            })
+            .unwrap();
+        click(visual, &format!("note-row-delete-yes-{scratch}"));
+        window
+            .update(visual, |notes, _, cx| {
+                assert_eq!(notes.selected_note(), Some(first.as_str()));
+                assert!(notes.dirty, "open note keeps its dirty state");
+                assert!(notes.debounce.is_some(), "open note keeps pending debounce");
+                assert_eq!(notes.body.read(cx).content.as_ref(), "Unsaved body edit");
+                assert_eq!(notes.notes.len(), 1);
+                assert!(
+                    locked(&notes.store)
+                        .unwrap()
+                        .get_note(&scratch)
+                        .unwrap()
+                        .is_none()
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn deleting_the_selected_note_from_its_row_selects_first_shown(cx: &mut TestAppContext) {
+        let (window, mut visual, ids) = seed_notes(cx, &[("One", "Body one"), ("Two", "Body two")]);
+        let visual = &mut visual;
+        let (one, two) = (ids[0].clone(), ids[1].clone());
+        window
+            .update(visual, |notes, _, cx| {
+                notes.select(one.clone(), cx);
+                notes
+                    .body
+                    .update(cx, |input, cx| input.set_text("Pending edit".into(), cx));
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        hover(visual, &format!("saved-note-{one}"));
+        click(visual, &format!("note-row-delete-{one}"));
+        click(visual, &format!("note-row-delete-yes-{one}"));
+        visual.executor().advance_clock(Duration::from_millis(500));
+        visual.run_until_parked();
+        window
+            .update(visual, |notes, _, cx| {
+                assert_eq!(notes.selected_note(), Some(two.as_str()));
+                assert_eq!(notes.body.read(cx).content.as_ref(), "Body two");
+                assert!(!notes.dirty);
+                assert!(notes.debounce.is_none());
+                assert!(
+                    locked(&notes.store)
+                        .unwrap()
+                        .get_note(&one)
+                        .unwrap()
+                        .is_none(),
+                    "dropped pending save does not resurrect the deleted note"
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn keep_and_clicking_another_row_cancel_row_delete(cx: &mut TestAppContext) {
+        let (window, mut visual, ids) =
+            seed_notes(cx, &[("Keep me", "Body"), ("Other", "Other body")]);
+        let visual = &mut visual;
+        let (keep_me, other) = (ids[0].clone(), ids[1].clone());
+        window
+            .update(visual, |notes, _, cx| notes.select(other.clone(), cx))
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        hover(visual, &format!("saved-note-{keep_me}"));
+        click(visual, &format!("note-row-delete-{keep_me}"));
+        click(visual, &format!("note-row-delete-no-{keep_me}"));
+        assert!(
+            visual
+                .debug_bounds(Box::leak(
+                    format!("note-row-delete-yes-{keep_me}").into_boxed_str()
+                ))
+                .is_none()
+        );
+        window
+            .update(visual, |notes, _, _| {
+                assert_eq!(notes.selected_note(), Some(other.as_str()));
+                assert!(
+                    locked(&notes.store)
+                        .unwrap()
+                        .get_note(&keep_me)
+                        .unwrap()
+                        .is_some()
+                );
+            })
+            .unwrap();
+        // Clicking another row also cancels an open delete confirmation.
+        hover(visual, &format!("saved-note-{keep_me}"));
+        click(visual, &format!("note-row-delete-{keep_me}"));
+        click(visual, &format!("saved-note-{other}"));
+        assert!(
+            visual
+                .debug_bounds(Box::leak(
+                    format!("note-row-delete-yes-{keep_me}").into_boxed_str()
+                ))
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn clicking_row_delete_does_not_select_or_open_sprint_mode(cx: &mut TestAppContext) {
+        let (window, mut visual, ids) = seed_notes(cx, &[("Regular", "Body")]);
+        let visual = &mut visual;
+        let regular = ids[0].clone();
+        let opened = Arc::new(Mutex::new(Vec::<MondayNote>::new()));
+        let entity = window.root(visual).unwrap();
+        visual.update({
+            let opened = opened.clone();
+            move |_, cx| {
+                cx.subscribe(&entity, move |_, event: &Event, _| {
+                    if let Event::OpenSprintBoard(note) = event {
+                        opened.lock().unwrap().push(note.clone());
+                    }
+                })
+                .detach()
+            }
+        });
+        let monday = window
+            .update(visual, |notes, _, _| {
+                let store = locked(&notes.store).unwrap();
+                let note = store.create_note(Some("/work".into())).unwrap();
+                store.set_note_language(&note.id, MONDAY).unwrap();
+                let mut upsert = note.upsert(true);
+                upsert.title = "Old Sprint".into();
+                upsert.body =
+                    r#"{"board":"9","boardName":"Sprint","groupBy":"status","mine":true}"#.into();
+                store.upsert_note(&upsert).unwrap().id
+            })
+            .unwrap();
+        window
+            .update(visual, |notes, _, cx| {
+                notes.reload_note(&monday, cx);
+                notes.select(regular.clone(), cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        hover(visual, &format!("saved-note-{monday}"));
+        click(visual, &format!("note-row-delete-{monday}"));
+        window
+            .update(visual, |notes, _, _| {
+                assert_eq!(notes.selected_note(), Some(regular.as_str()));
+                assert!(opened.lock().unwrap().is_empty());
+            })
+            .unwrap();
+        click(visual, &format!("note-row-delete-no-{monday}"));
+        window
+            .update(visual, |notes, _, _| {
+                assert_eq!(notes.selected_note(), Some(regular.as_str()));
+                assert!(opened.lock().unwrap().is_empty());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn renaming_an_unselected_note_saves_it_and_keeps_selection_and_unsaved_edits(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, mut visual, ids) = seed_notes(
+            cx,
+            &[
+                ("Open note", "Initial body"),
+                ("Meeting notes", "Agenda items"),
+            ],
+        );
+        let visual = &mut visual;
+        let (open_id, meeting_id) = (ids[0].clone(), ids[1].clone());
+        window
+            .update(visual, |notes, _, cx| {
+                notes.select(open_id.clone(), cx);
+                notes.body.update(cx, |input, cx| {
+                    input.set_text("Unsaved body edit".into(), cx)
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(
+            visual
+                .debug_bounds(Box::leak(
+                    format!("note-row-rename-{meeting_id}").into_boxed_str()
+                ))
+                .is_none(),
+            "rename button is hidden until hovered"
+        );
+        hover(visual, &format!("saved-note-{meeting_id}"));
+        click(visual, &format!("note-row-rename-{meeting_id}"));
+        window
+            .update(visual, |notes, window, cx| {
+                assert_eq!(notes.selected_note(), Some(open_id.as_str()));
+                assert!(notes.rename.focus_handle(cx).is_focused(window));
+                assert_eq!(
+                    notes.rename.read(cx).selection_range(),
+                    0.."Meeting notes".len(),
+                    "all title text is selected on rename"
+                );
+            })
+            .unwrap();
+        visual.simulate_input("Q3 planning");
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        window
+            .update(visual, |notes, _, cx| {
+                assert_eq!(notes.renaming, None);
+                assert_eq!(notes.selected_note(), Some(open_id.as_str()));
+                assert!(notes.dirty, "open note stays dirty");
+                assert!(notes.debounce.is_some(), "open note keeps pending debounce");
+                assert_eq!(notes.body.read(cx).content.as_ref(), "Unsaved body edit");
+                let listed = notes
+                    .notes
+                    .iter()
+                    .find(|note| note.id == meeting_id)
+                    .unwrap();
+                assert_eq!(listed.title, "Q3 planning");
+                let stored = locked(&notes.store)
+                    .unwrap()
+                    .get_note(&meeting_id)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stored.title, "Q3 planning");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn renaming_the_selected_note_updates_detail_title_and_stored_title(cx: &mut TestAppContext) {
+        let (window, mut visual, ids) =
+            seed_notes(cx, &[("Old title", "Original body"), ("Other", "Other")]);
+        let visual = &mut visual;
+        let selected_id = ids[0].clone();
+        window
+            .update(visual, |notes, _, cx| {
+                notes.select(selected_id.clone(), cx);
+                notes.body.update(cx, |input, cx| {
+                    input.set_text("Pending body edit".into(), cx)
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        hover(visual, &format!("saved-note-{selected_id}"));
+        click(visual, &format!("note-row-rename-{selected_id}"));
+        visual.simulate_input("Updated title");
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        window
+            .update(visual, |notes, _, cx| {
+                assert_eq!(notes.renaming, None);
+                assert_eq!(notes.title.read(cx).content.as_ref(), "Updated title");
+                let stored = locked(&notes.store)
+                    .unwrap()
+                    .get_note(&selected_id)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stored.title, "Updated title");
+                assert_eq!(stored.body, "Pending body edit");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn empty_row_rename_keeps_old_title_and_blur_saves_rename(cx: &mut TestAppContext) {
+        let (window, mut visual, ids) = seed_notes(cx, &[("Keep title", "Body")]);
+        let visual = &mut visual;
+        let id = ids[0].clone();
+        hover(visual, &format!("saved-note-{id}"));
+        click(visual, &format!("note-row-rename-{id}"));
+        visual.simulate_input("   ");
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        window
+            .update(visual, |notes, _, _| {
+                assert_eq!(notes.renaming, None);
+                let stored = locked(&notes.store)
+                    .unwrap()
+                    .get_note(&id)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stored.title, "Keep title");
+            })
+            .unwrap();
+        // Losing focus commits a non-empty rename.
+        window
+            .update(visual, |_, window, _| window.activate_window())
+            .unwrap();
+        visual.run_until_parked();
+        hover(visual, &format!("saved-note-{id}"));
+        click(visual, &format!("note-row-rename-{id}"));
+        visual.refresh().unwrap();
+        visual.simulate_input("Saved on blur");
+        window
+            .update(visual, |notes, window, cx| {
+                window.focus(&notes.query.focus_handle(cx), cx);
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |notes, _, _| {
+                assert_eq!(notes.renaming, None);
+                let stored = locked(&notes.store)
+                    .unwrap()
+                    .get_note(&id)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stored.title, "Saved on blur");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn clicking_row_rename_does_not_select_and_switching_actions_saves_rename(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, mut visual, ids) =
+            seed_notes(cx, &[("Regular", "Body"), ("Second", "Second body")]);
+        let visual = &mut visual;
+        let (regular, second) = (ids[0].clone(), ids[1].clone());
+        let opened = Arc::new(Mutex::new(Vec::<MondayNote>::new()));
+        let entity = window.root(visual).unwrap();
+        visual.update({
+            let opened = opened.clone();
+            move |_, cx| {
+                cx.subscribe(&entity, move |_, event: &Event, _| {
+                    if let Event::OpenSprintBoard(note) = event {
+                        opened.lock().unwrap().push(note.clone());
+                    }
+                })
+                .detach()
+            }
+        });
+        let monday = window
+            .update(visual, |notes, _, _| {
+                let store = locked(&notes.store).unwrap();
+                let note = store.create_note(Some("/work".into())).unwrap();
+                store.set_note_language(&note.id, MONDAY).unwrap();
+                let mut upsert = note.upsert(true);
+                upsert.title = "Old Sprint".into();
+                upsert.body =
+                    r#"{"board":"9","boardName":"Sprint","groupBy":"status","mine":true}"#.into();
+                store.upsert_note(&upsert).unwrap().id
+            })
+            .unwrap();
+        window
+            .update(visual, |notes, _, cx| {
+                notes.reload_note(&monday, cx);
+                notes.select(regular.clone(), cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        hover(visual, &format!("saved-note-{monday}"));
+        click(visual, &format!("note-row-rename-{monday}"));
+        window
+            .update(visual, |notes, _, _| {
+                assert_eq!(notes.selected_note(), Some(regular.as_str()));
+                assert!(opened.lock().unwrap().is_empty());
+                assert_eq!(notes.renaming.as_deref(), Some(monday.as_str()));
+            })
+            .unwrap();
+        visual.simulate_input("Renamed Sprint");
+        // Starting another rename saves the active one first.
+        hover(visual, &format!("saved-note-{second}"));
+        click(visual, &format!("note-row-rename-{second}"));
+        window
+            .update(visual, |notes, _, _| {
+                assert_eq!(notes.selected_note(), Some(regular.as_str()));
+                assert_eq!(notes.renaming.as_deref(), Some(second.as_str()));
+                let stored = locked(&notes.store)
+                    .unwrap()
+                    .get_note(&monday)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stored.title, "Renamed Sprint");
+            })
+            .unwrap();
+        visual.simulate_input("Second renamed");
+        // Starting a delete confirmation also saves the active rename first.
+        hover(visual, &format!("saved-note-{monday}"));
+        click(visual, &format!("note-row-delete-{monday}"));
+        window
+            .update(visual, |notes, _, _| {
+                assert_eq!(notes.renaming, None);
+                assert_eq!(notes.confirm_delete.as_deref(), Some(monday.as_str()));
+                let stored = locked(&notes.store)
+                    .unwrap()
+                    .get_note(&second)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stored.title, "Second renamed");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn escape_cancels_row_rename_and_delete_confirmation_before_closing(cx: &mut TestAppContext) {
+        let (window, mut visual, ids) = seed_notes(
+            cx,
+            &[("Original title", "Body"), ("Second note", "More text")],
+        );
+        let visual = &mut visual;
+        let id = ids[0].clone();
+        let closed = Arc::new(Mutex::new(0usize));
+        let entity = window.root(visual).unwrap();
+        visual.update({
+            let closed = closed.clone();
+            move |_, cx| {
+                cx.subscribe(&entity, move |_, event: &Event, _| {
+                    if matches!(event, Event::Close) {
+                        *closed.lock().unwrap() += 1;
+                    }
+                })
+                .detach()
+            }
+        });
+        window
+            .update(visual, |notes, window, cx| {
+                notes.list_width = 240.;
+                window.activate_window();
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        // Escape during rename restores the old title even when on_blur is active.
+        hover(visual, &format!("saved-note-{id}"));
+        let row_bounds = visual
+            .debug_bounds(Box::leak(format!("saved-note-{id}").into_boxed_str()))
+            .unwrap();
+        let rename_bounds = visual
+            .debug_bounds(Box::leak(format!("note-row-rename-{id}").into_boxed_str()))
+            .unwrap();
+        let delete_bounds = visual
+            .debug_bounds(Box::leak(format!("note-row-delete-{id}").into_boxed_str()))
+            .unwrap();
+        assert!(
+            rename_bounds.left() >= row_bounds.left()
+                && delete_bounds.right() <= row_bounds.right(),
+            "hover buttons stay inside the row at the narrowest list width (240px)"
+        );
+        click(visual, &format!("note-row-rename-{id}"));
+        visual.refresh().unwrap();
+        visual.simulate_input("Aborted title");
+        visual.simulate_keystrokes("escape");
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |notes, _, _| {
+                assert_eq!(notes.renaming, None);
+                assert_eq!(*closed.lock().unwrap(), 0);
+                let stored = locked(&notes.store)
+                    .unwrap()
+                    .get_note(&id)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stored.title, "Original title");
+                let listed = notes.notes.iter().find(|note| note.id == id).unwrap();
+                assert_eq!(listed.title, "Original title");
+            })
+            .unwrap();
+
+        // Escape cancels delete confirmation before pickers or closing.
+        hover(visual, &format!("saved-note-{id}"));
+        click(visual, &format!("note-row-delete-{id}"));
+        let yes_bounds = visual
+            .debug_bounds(Box::leak(
+                format!("note-row-delete-yes-{id}").into_boxed_str(),
+            ))
+            .unwrap();
+        let no_bounds = visual
+            .debug_bounds(Box::leak(
+                format!("note-row-delete-no-{id}").into_boxed_str(),
+            ))
+            .unwrap();
+        assert!(
+            yes_bounds.left() >= row_bounds.left() && no_bounds.right() <= row_bounds.right(),
+            "delete confirmation buttons stay inside the row at 240px width"
+        );
+        window
+            .update(visual, |notes, _, _| {
+                notes.picker = Some(Picker::New);
+            })
+            .unwrap();
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        window
+            .update(visual, |notes, _, _| {
+                assert_eq!(notes.confirm_delete, None);
+                assert_eq!(
+                    notes.picker,
+                    Some(Picker::New),
+                    "delete confirmation is dismissed before the picker"
+                );
+                assert_eq!(*closed.lock().unwrap(), 0);
+                assert!(
+                    locked(&notes.store)
+                        .unwrap()
+                        .get_note(&id)
+                        .unwrap()
+                        .is_some()
+                );
+            })
+            .unwrap();
     }
 }

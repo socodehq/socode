@@ -1437,6 +1437,18 @@ fn describe(node: &Node, path: &str, data: &Data) -> String {
             None => format!("CodeView {} lines", s("text").lines().count()),
         },
         "Split" => format!("Split {}", node.str("direction").unwrap_or("horizontal")),
+        // The app's conversation is not there to read headless.
+        "AgentView" => format!(
+            "AgentView session={}{}",
+            node.props.get("session").map_or_else(String::new, |v| v
+                .as_str()
+                .map_or_else(|| v.to_string(), str::to_owned)),
+            if node.bool("composer") == Some(true) {
+                " composer"
+            } else {
+                ""
+            }
+        ),
         "Unsupported" => format!("Unsupported {}: {}", s("name"), s("reason")),
         _ if !text.is_empty() => format!("{} {}", node.kind, quote(&text)),
         _ => node.kind.clone(),
@@ -1499,6 +1511,17 @@ fn describe_table(node: &Node, data: &Data) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_views_describe_their_session() {
+        let tree = json!({ "type": "AgentView", "key": "a",
+            "props": { "session": "12", "composer": true } });
+        let node = socode_plugins::ui::tree::parse(&tree).unwrap().root;
+        assert_eq!(
+            describe(&node, "a", &Data::default()),
+            "AgentView session=12 composer"
+        );
+    }
 
     #[test]
     fn scenarios_parse_with_paths_ids_and_defaults() {

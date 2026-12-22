@@ -158,6 +158,7 @@ pub fn convert(json: &str) -> Result<Manifest> {
         isolate: false,
         contributes,
         capabilities: Vec::new(),
+        requires: Vec::new(),
         orca: true,
     };
     Ok(manifest)

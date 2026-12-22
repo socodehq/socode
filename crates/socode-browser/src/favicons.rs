@@ -13,6 +13,50 @@ pub struct SiteIcon {
     png: Vec<u8>,
 }
 
+fn key(page: &str) -> Option<(String, Option<String>)> {
+    let mut url = Url::parse(page).ok()?;
+    if !matches!(url.scheme(), "http" | "https" | "file") {
+        return None;
+    }
+    url.set_fragment(None);
+    let origin = (url.scheme() != "file").then(|| url.origin().ascii_serialization());
+    Some((url.to_string(), origin))
+}
+
+impl Browser {
+    /// CEF decodes the site's image and supplies a small canonical PNG.
+    pub fn cache_favicon(&mut self, profile: UserProfileId, page: &str, png: Vec<u8>) -> bool {
+        if png.len() > MAX_FAVICON_BYTES || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return false;
+        }
+        let Some((page, origin)) = key(page) else {
+            return false;
+        };
+        let Some(data) = self.user_profile_mut(profile) else {
+            return false;
+        };
+        data.favicon_cache.retain(|entry| entry.page != page);
+        data.favicon_cache.insert(0, SiteIcon { page, origin, png });
+        data.favicon_cache.truncate(MAX_ICONS);
+        true
+    }
+
+    /// Prefer a page's icon; use the site's latest icon while a new page loads.
+    pub fn favicon(&self, profile: UserProfileId, page: &str) -> Option<&[u8]> {
+        let (page, origin) = key(page)?;
+        let data = self.user_profile(profile)?;
+        data.favicon_cache
+            .iter()
+            .find(|entry| entry.page == page)
+            .or_else(|| {
+                data.favicon_cache
+                    .iter()
+                    .find(|entry| origin.is_some() && entry.origin == origin)
+            })
+            .map(|entry| entry.png.as_slice())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,49 +156,5 @@ mod tests {
             browser.favicon(browser.active_user_profile_id(), "https://site1.example"),
             Some(png(2).as_slice())
         );
-    }
-}
-
-fn key(page: &str) -> Option<(String, Option<String>)> {
-    let mut url = Url::parse(page).ok()?;
-    if !matches!(url.scheme(), "http" | "https" | "file") {
-        return None;
-    }
-    url.set_fragment(None);
-    let origin = (url.scheme() != "file").then(|| url.origin().ascii_serialization());
-    Some((url.to_string(), origin))
-}
-
-impl Browser {
-    /// CEF decodes the site's image and supplies a small canonical PNG.
-    pub fn cache_favicon(&mut self, profile: UserProfileId, page: &str, png: Vec<u8>) -> bool {
-        if png.len() > MAX_FAVICON_BYTES || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return false;
-        }
-        let Some((page, origin)) = key(page) else {
-            return false;
-        };
-        let Some(data) = self.user_profile_mut(profile) else {
-            return false;
-        };
-        data.favicon_cache.retain(|entry| entry.page != page);
-        data.favicon_cache.insert(0, SiteIcon { page, origin, png });
-        data.favicon_cache.truncate(MAX_ICONS);
-        true
-    }
-
-    /// Prefer a page's icon; use the site's latest icon while a new page loads.
-    pub fn favicon(&self, profile: UserProfileId, page: &str) -> Option<&[u8]> {
-        let (page, origin) = key(page)?;
-        let data = self.user_profile(profile)?;
-        data.favicon_cache
-            .iter()
-            .find(|entry| entry.page == page)
-            .or_else(|| {
-                data.favicon_cache
-                    .iter()
-                    .find(|entry| origin.is_some() && entry.origin == origin)
-            })
-            .map(|entry| entry.png.as_slice())
     }
 }

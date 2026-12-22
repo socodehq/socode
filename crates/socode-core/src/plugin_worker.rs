@@ -7,7 +7,9 @@
 //!
 //! Threads: one reads each process's stdout, one its stderr; host calls the
 //! worker makes run on short-lived threads so a slow one never blocks the
-//! reader. Nothing here touches the UI.
+//! reader, at most [`crate::plugin_rate::MAX_CALLS`] at once; every frame
+//! counts against the worker's message budget ([`crate::plugin_rate`]).
+//! Nothing here touches the UI.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufReader, Read, Write};
@@ -15,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use socode_plugins::manifest::{Main, Manifest};
@@ -25,6 +27,7 @@ use socode_plugins::protocol::{
 use socode_plugins::Tier;
 
 use crate::code::wire;
+use crate::plugin_rate::{Calls, Load, Meter, CALLS_RETRY_MS};
 
 /// How long `init` may take.
 pub const INIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -148,6 +151,11 @@ pub struct Handlers {
     pub views: Vec<String>,
     pub agent_tools: Vec<String>,
     pub hooks: Vec<String>,
+    pub services: Vec<String>,
+    /// Editor provider kinds (`completion`, `hover`, …).
+    pub providers: Vec<String>,
+    /// HTML panels whose messages it answers.
+    pub panels: Vec<String>,
 }
 
 impl Handlers {
@@ -170,6 +178,9 @@ impl Handlers {
             views: list("views"),
             agent_tools: list("agentTools"),
             hooks: list("hooks"),
+            services: list("services"),
+            providers: list("providers"),
+            panels: list("panels"),
         }
     }
 
@@ -209,6 +220,44 @@ impl Handlers {
             )
         })
         .or_else(|| declared(&self.hooks, c.hooks.iter().map(|x| x.on.as_str()).collect()))
+        .or_else(|| {
+            declared(
+                &self.services,
+                c.services.iter().map(|x| x.id.as_str()).collect(),
+            )
+        })
+        .or_else(|| {
+            declared(
+                &self.providers,
+                c.editor_providers.iter().map(|x| x.kind.as_str()).collect(),
+            )
+        })
+        .or_else(|| {
+            declared(
+                &self.panels,
+                c.panels
+                    .iter()
+                    .filter(|x| x.entry.is_some())
+                    .map(|x| x.id.as_str())
+                    .collect(),
+            )
+        })
+    }
+
+    /// Whether it serves `kind` (`hooks`, `agentTools`, …) named `name`.
+    pub fn serves(&self, kind: &str, name: &str) -> bool {
+        let list = match kind {
+            "commands" => &self.commands,
+            "events" => &self.events,
+            "views" => &self.views,
+            "agentTools" => &self.agent_tools,
+            "hooks" => &self.hooks,
+            "services" => &self.services,
+            "providers" => &self.providers,
+            "panels" => &self.panels,
+            _ => return false,
+        };
+        list.iter().any(|n| n == name)
     }
 }
 
@@ -234,6 +283,10 @@ struct Inner {
     log: Mutex<VecDeque<String>>,
     /// Lines ever logged, so a reader can ask for the ones after it.
     logged: AtomicU64,
+    /// What the worker sent over the last 10 s (protocol.md §9).
+    rate: Mutex<Meter>,
+    /// Its calls to the host running now.
+    calls: Arc<Calls>,
 }
 
 impl Inner {
@@ -246,6 +299,23 @@ impl Inner {
             alive: AtomicBool::new(true),
             log: Mutex::new(VecDeque::new()),
             logged: AtomicU64::new(0),
+            rate: Mutex::new(Meter::new(Instant::now())),
+            calls: Arc::new(Calls::default()),
+        }
+    }
+
+    /// Counts a dropped event or log, noting it in the log once a window.
+    fn drop_over_budget(&self) {
+        let note = self
+            .rate
+            .lock()
+            .ok()
+            .and_then(|mut rate| rate.dropped(Instant::now()));
+        if let Some(dropped) = note {
+            self.log(format!(
+                "socode: the plugin sent more than 500 messages or 2 MiB a second; \
+                 events and logs dropped since the last note: {dropped}"
+            ));
         }
     }
 
@@ -309,6 +379,13 @@ impl Inner {
 
 fn unavailable() -> WireError {
     WireError::new(ErrorCode::Unavailable, "The plugin is not running.")
+}
+
+/// The answer to a worker call refused for its budget.
+fn rate_limited(id: u64, message: &str, retry_after_ms: u64) -> Message {
+    let mut error = WireError::new(ErrorCode::RateLimited, message);
+    error.retry_after_ms = Some(retry_after_ms);
+    Message::err(id, error)
 }
 
 /// A running worker. Cloning shares it; dropping the last clone does not
@@ -488,10 +565,32 @@ impl Worker {
         match &self.inner.link {
             Link::Process { child, .. } => {
                 if let Some(mut child) = child.lock().ok().and_then(|mut c| c.take()) {
+                    crate::plugin_limits::unregister(child.id());
                     crate::process::terminate(&mut child);
                 }
             }
             Link::Shared(process) => process.detach(&self.inner),
+        }
+    }
+}
+
+/// How the limits watchdog sees a native worker: a limit stop logs why
+/// and kills the process; the reader then sees it end and reports the exit.
+impl crate::plugin_limits::Watched for Inner {
+    fn alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    fn note(&self, line: &str) {
+        self.log(line);
+    }
+
+    fn end(&self) {
+        self.ended();
+        if let Link::Process { child, .. } = &self.link {
+            if let Some(mut child) = child.lock().ok().and_then(|mut c| c.take()) {
+                crate::process::terminate(&mut child);
+            }
         }
     }
 }
@@ -521,6 +620,7 @@ fn start_process(
         .map_err(|e| format!("{} did not start: {e}", program.display()))?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stderr = child.stderr.take().ok_or("no stderr")?;
+    let pid = child.id();
     let inner = Arc::new(Inner::new(
         &spec.key,
         Link::Process {
@@ -528,6 +628,15 @@ fn start_process(
             child: Mutex::new(Some(child)),
         },
     ));
+    // Its CPU and memory are watched from now until it ends.
+    let watched: Arc<dyn crate::plugin_limits::Watched> = inner.clone();
+    let watched = Arc::downgrade(&watched);
+    crate::plugin_limits::register(
+        pid,
+        &spec.key,
+        crate::plugin_limits::Limits::of(&spec.manifest),
+        watched,
+    );
 
     // stderr: each line is a log line.
     let errors = inner.clone();
@@ -561,6 +670,20 @@ fn dispatch(inner: &Arc<Inner>, host: &Arc<dyn Host>, body_len: usize, message: 
         inner.log("socode: the plugin sent a frame over 1 MiB; stopped");
         return false;
     }
+    // Every frame counts; answers to the host's own requests always pass.
+    let load = inner
+        .rate
+        .lock()
+        .map(|mut rate| rate.record(Instant::now(), body_len))
+        .unwrap_or(Load::Within);
+    let over = match load {
+        Load::Within => None,
+        Load::Over { retry_after_ms } => Some(retry_after_ms),
+        Load::Abusive => {
+            inner.log("socode: sent more than 500 messages or 2 MiB a second for 30 s; stopped");
+            return false;
+        }
+    };
     match message {
         Message::Res {
             id, result, error, ..
@@ -583,10 +706,28 @@ fn dispatch(inner: &Arc<Inner>, host: &Arc<dyn Host>, body_len: usize, message: 
                 ));
                 return true;
             }
+            if let Some(retry_after_ms) = over {
+                let _ = inner.send(rate_limited(
+                    id,
+                    "The plugin sent more than 500 messages or 2 MiB a second.",
+                    retry_after_ms,
+                ));
+                return true;
+            }
+            let Some(call) = inner.calls.start() else {
+                let _ = inner.send(rate_limited(
+                    id,
+                    "The plugin has too many calls running.",
+                    CALLS_RETRY_MS,
+                ));
+                return true;
+            };
             let (inner, host) = (inner.clone(), host.clone());
             let spawned = std::thread::Builder::new()
                 .name("plugin-host-call".into())
                 .spawn(move || {
+                    // Holds the call's place until the thread ends.
+                    let _call = call;
                     let params = params.unwrap_or_else(|| json!({}));
                     let answer = match host.call(&inner.key, &method, params) {
                         Ok(result) => Message::ok(id, result),
@@ -599,6 +740,11 @@ fn dispatch(inner: &Arc<Inner>, host: &Arc<dyn Host>, body_len: usize, message: 
             }
         }
         Message::Evt { event, payload, .. } => {
+            let from_host = event == "plugin.exited" && matches!(inner.link, Link::Shared(_));
+            if over.is_some() && !from_host {
+                inner.drop_over_budget();
+                return true;
+            }
             let payload = payload.unwrap_or(Value::Null);
             match event.as_str() {
                 "log" => {
@@ -1011,6 +1157,80 @@ while True:
                 .code,
             ErrorCode::Unavailable
         );
+    }
+
+    /// A worker whose frames go nowhere, for driving [`dispatch`] directly.
+    fn detached() -> (Arc<Inner>, Arc<TestHost>, Arc<dyn Host>) {
+        let link = Link::Process {
+            stdin: Mutex::new(None),
+            child: Mutex::new(None),
+        };
+        let inner = Arc::new(Inner::new("local.flood", link));
+        let host = Arc::new(TestHost {
+            calls: Mutex::new(Vec::new()),
+            exited: AtomicBool::new(false),
+        });
+        let dyn_host: Arc<dyn Host> = host.clone();
+        (inner, host, dyn_host)
+    }
+
+    /// Spends the worker's whole message budget for the window.
+    fn exhaust(inner: &Inner) {
+        let mut rate = inner.rate.lock().unwrap();
+        for _ in 0..crate::plugin_rate::WINDOW_MESSAGES {
+            rate.record(Instant::now(), 10);
+        }
+    }
+
+    #[test]
+    fn over_budget_calls_are_refused_and_events_dropped_but_answers_pass() {
+        let (inner, host, dyn_host) = detached();
+        exhaust(&inner);
+        let request = Message::request(7, "storage.get", json!({"key": "n"}));
+        assert!(dispatch(&inner, &dyn_host, 60, request));
+        let log = Message::event("log", json!({"level": "info", "message": "flood"}));
+        assert!(dispatch(&inner, &dyn_host, 60, log.clone()));
+        assert!(dispatch(&inner, &dyn_host, 60, log));
+        // An answer to the host's own request is delivered all the same.
+        let (reply, answer) = std::sync::mpsc::channel();
+        inner.pending.lock().unwrap().insert(3, reply);
+        assert!(dispatch(&inner, &dyn_host, 60, Message::ok(3, json!(1))));
+        assert_eq!(answer.try_recv().unwrap().unwrap(), json!(1));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(host.calls.lock().unwrap().is_empty());
+        assert_eq!(inner.calls.running(), 0);
+        let notes: Vec<String> = inner
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.starts_with("socode:"))
+            .cloned()
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(!inner.log.lock().unwrap().iter().any(|l| l == "info: flood"));
+    }
+
+    #[test]
+    fn calls_past_the_running_cap_are_refused() {
+        let (inner, host, dyn_host) = detached();
+        let held: Vec<_> = (0..crate::plugin_rate::MAX_CALLS)
+            .map(|_| inner.calls.start().unwrap())
+            .collect();
+        let request = Message::request(8, "storage.get", json!({}));
+        assert!(dispatch(&inner, &dyn_host, 40, request));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(host.calls.lock().unwrap().is_empty());
+        drop(held);
+        let request = Message::request(9, "storage.get", json!({}));
+        assert!(dispatch(&inner, &dyn_host, 40, request));
+        for _ in 0..100 {
+            if !host.calls.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(host.calls.lock().unwrap().len(), 1);
     }
 
     #[test]

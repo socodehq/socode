@@ -242,8 +242,8 @@ socode-gpui plugin restart <key|dir>                                    # works 
 socode-gpui plugin open <key|dir> [--mode <id> | --panel <id> | --editor <file>]
 socode-gpui plugin dev emit <key|dir> <event> --data '<json>'        # fake an event (works today; the plugin must subscribe and hold its capability)
 socode-gpui plugin dev request <key|dir> <name> --data '<json>'      # call a handler as a view would
-socode-gpui plugin dev hook <key|dir> <hook> --data '<json>'         # run the hook chain, print the decision
-socode-gpui plugin dev tool <key|dir> <tool> --data '<json>'         # call an agent tool as an agent would
+socode-gpui plugin dev hook <key|dir> <hook> --data '<json>'         # run the plugin's hook, print the decision (works today)
+socode-gpui plugin dev tool <key|dir> <tool> --input '<json>'        # call an agent tool as an agent would (works today)
 ```
 
 ## 5. See what you drew
@@ -351,9 +351,12 @@ command on the user's behalf.
 Served today by `socode-gpui plugins-mcp`: `plugin_list`,
 `plugin_create`, `plugin_validate`, `plugin_inspect`, `plugin_dev_load`,
 `plugin_dev_reload`, `plugin_dev_unload`, `plugin_logs`, `plugin_status`,
-`plugin_emit`, `plugin_install`, `plugin_enable`, `plugin_disable`. The
-others (`plugin_check`, `plugin_shot`, `plugin_test`, `plugin_request`,
-`plugin_hook`) come with views and hooks (P3–P4).
+`plugin_emit`, `plugin_tool`, `plugin_hook`, `plugin_check`,
+`plugin_install`, `plugin_enable`, `plugin_disable`. The others
+(`plugin_shot`, `plugin_test`, `plugin_request`) are not offered yet.
+
+The same server also serves the agent tools of approved, turned-on plugins
+as `<plugin id>__<tool name>` (contribution-points.md §14).
 
 The same actions for agents, on the `socode_plugins` MCP server SOCode
 gives every session. Paths may be a folder or a plugin key.
@@ -374,12 +377,15 @@ gives every session. Paths may be a folder or a plugin key.
 | `plugin_test` | `path` | pass/fail per test with output |
 | `plugin_emit` | `path`, `event`, `data` | delivery result |
 | `plugin_request` | `path`, `name`, `data` | handler result |
-| `plugin_hook` | `path`, `hook`, `data` | chain decision |
+| `plugin_tool` | `path`, `tool`, `input?` | the tool's MCP result (`content`, `isError`) |
+| `plugin_hook` | `path`, `hook`, `data?` | `continue` with the changed payload, or `deny` with who and why |
 | `plugin_install` | `source`, `ref?` | installed, or `approval_required` |
 | `plugin_enable` / `plugin_disable` | `key` | new state, or `approval_required` |
 
-The tools that run code (`plugin_emit`, `plugin_request`, `plugin_hook`) only
-work on approved plugins. `plugin_shot` writes into the session's project
+The tools that run code (`plugin_emit`, `plugin_tool`, `plugin_request`,
+`plugin_hook`) need the running app and only work on approved plugins; they
+are not read-only, so Claude asks before each call. `plugin_tool` calls the
+tool by its manifest name (`word_count`, not `my-plugin__word_count`). `plugin_shot` writes into the session's project
 folder. There is no tool that approves.
 
 ## 11. The `socode-plugin-authoring` skill

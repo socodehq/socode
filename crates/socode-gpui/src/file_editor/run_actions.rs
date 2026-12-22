@@ -13,6 +13,7 @@ use crate::{
         launch, settings,
     },
     popover::{MenuAction, MenuItem},
+    theme::{RunTint, run_tint},
 };
 use gpui::{App, Context, Window};
 use socode_core::code::run::{self, RunConfig, RunContext, Runnable, RunnableKind, TestRunner};
@@ -214,7 +215,14 @@ impl FileEditor {
                    label: &str,
                    key: Option<&'static str>|
          -> MenuItem {
-            let action = MenuAction::new(id, format!("{verb} '{label}'")).icon(icon);
+            let tint = if icon == "bug" {
+                RunTint::Debug
+            } else {
+                RunTint::Run
+            };
+            let action = MenuAction::new(id, format!("{verb} '{label}'"))
+                .icon(icon)
+                .icon_color(run_tint(tint));
             match key {
                 Some(key) => action.shortcut(key),
                 None => action,

@@ -52,8 +52,22 @@ pub enum Kind {
     BrowserRead,
     #[serde(rename = "browser:open")]
     BrowserOpen,
+    #[serde(rename = "browser:control")]
+    BrowserControl,
     #[serde(rename = "db:read")]
     DbRead,
+    #[serde(rename = "db:write")]
+    DbWrite,
+    #[serde(rename = "app:settings")]
+    AppSettings,
+    #[serde(rename = "agent:transcripts")]
+    AgentTranscripts,
+    #[serde(rename = "agent:control")]
+    AgentControl,
+    #[serde(rename = "workspace:worktrees")]
+    WorkspaceWorktrees,
+    #[serde(rename = "plugins:call")]
+    PluginsCall,
     #[serde(rename = "notifications:show")]
     NotificationsShow,
     #[serde(rename = "clipboard:read")]
@@ -75,6 +89,8 @@ pub enum Scope {
     Paths,
     Hosts,
     Programs,
+    /// Plugin keys (`plugins:call`).
+    Plugins,
 }
 
 impl Kind {
@@ -99,7 +115,14 @@ impl Kind {
         Kind::EditorWrite,
         Kind::BrowserRead,
         Kind::BrowserOpen,
+        Kind::BrowserControl,
         Kind::DbRead,
+        Kind::DbWrite,
+        Kind::AppSettings,
+        Kind::AgentTranscripts,
+        Kind::AgentControl,
+        Kind::WorkspaceWorktrees,
+        Kind::PluginsCall,
         Kind::NotificationsShow,
         Kind::ClipboardRead,
         Kind::ClipboardWrite,
@@ -130,7 +153,14 @@ impl Kind {
             Kind::EditorWrite => "editor:write",
             Kind::BrowserRead => "browser:read",
             Kind::BrowserOpen => "browser:open",
+            Kind::BrowserControl => "browser:control",
             Kind::DbRead => "db:read",
+            Kind::DbWrite => "db:write",
+            Kind::AppSettings => "app:settings",
+            Kind::AgentTranscripts => "agent:transcripts",
+            Kind::AgentControl => "agent:control",
+            Kind::WorkspaceWorktrees => "workspace:worktrees",
+            Kind::PluginsCall => "plugins:call",
             Kind::NotificationsShow => "notifications:show",
             Kind::ClipboardRead => "clipboard:read",
             Kind::ClipboardWrite => "clipboard:write",
@@ -145,14 +175,15 @@ impl Kind {
             Kind::FsRead | Kind::FsWrite => Scope::Paths,
             Kind::Net => Scope::Hosts,
             Kind::ProcessRun => Scope::Programs,
+            Kind::PluginsCall => Scope::Plugins,
             _ => Scope::None,
         }
     }
 
-    /// Scoped kinds stand in for access a `native` program has anyway, so
-    /// they are `script`-only.
+    /// Kinds scoped to files, hosts or programs stand in for access a
+    /// `native` program has anyway, so they are `script`-only.
     pub fn script_only(self) -> bool {
-        self.scope() != Scope::None
+        matches!(self.scope(), Scope::Paths | Scope::Hosts | Scope::Programs)
     }
 
     /// One plain line for the consent screen; it describes only what the
@@ -179,7 +210,18 @@ impl Kind {
             Kind::EditorWrite => "Change open editor documents",
             Kind::BrowserRead => "See the project's browser tabs and their pages",
             Kind::BrowserOpen => "Open pages in the project's browser",
+            Kind::BrowserControl => {
+                "Use the project's browser tabs: go to pages, click, type and run scripts in them"
+            }
             Kind::DbRead => "Run read-only queries on your database connections",
+            Kind::DbWrite => {
+                "Change data on connections you set to Read & write (you approve each change)"
+            }
+            Kind::AppSettings => "Change SOCode's theme and appearance settings",
+            Kind::AgentTranscripts => "Read your agent conversations",
+            Kind::AgentControl => "Stop, archive and open agent conversations",
+            Kind::WorkspaceWorktrees => "Create, merge and delete your projects' worktrees",
+            Kind::PluginsCall => "Use the services of the plugins listed",
             Kind::NotificationsShow => "Show notifications",
             Kind::ClipboardRead => "Read the clipboard",
             Kind::ClipboardWrite => "Write to the clipboard",
@@ -201,6 +243,8 @@ pub struct Capability {
     pub hosts: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub programs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<String>,
 }
 
 impl Capability {
@@ -210,6 +254,7 @@ impl Capability {
             paths: Vec::new(),
             hosts: Vec::new(),
             programs: Vec::new(),
+            plugins: Vec::new(),
         }
     }
 
@@ -220,6 +265,7 @@ impl Capability {
             Scope::Paths => &self.paths,
             Scope::Hosts => &self.hosts,
             Scope::Programs => &self.programs,
+            Scope::Plugins => &self.plugins,
         };
         let sorted: BTreeSet<&str> = scopes.iter().map(String::as_str).collect();
         if sorted.is_empty() {
@@ -271,11 +317,13 @@ pub fn validate(capabilities: &[Capability], tier: Tier) -> Result<()> {
             Scope::Paths => ("paths", &capability.paths, true),
             Scope::Hosts => ("hosts", &capability.hosts, true),
             Scope::Programs => ("programs", &capability.programs, true),
+            Scope::Plugins => ("plugins", &capability.plugins, true),
         };
         let stray = [
             ("paths", &capability.paths),
             ("hosts", &capability.hosts),
             ("programs", &capability.programs),
+            ("plugins", &capability.plugins),
         ]
         .into_iter()
         .find(|(name, list)| *name != field && !list.is_empty());
@@ -297,6 +345,7 @@ pub fn validate(capabilities: &[Capability], tier: Tier) -> Result<()> {
                     Scope::Paths => check_path_scope(value)?,
                     Scope::Hosts => check_host_scope(value)?,
                     Scope::Programs => check_program_scope(value)?,
+                    Scope::Plugins => check_plugin_scope(value)?,
                     Scope::None => {}
                 }
             }
@@ -352,6 +401,24 @@ fn check_host_scope(host: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// A plugin key, `<publisher>.<id>`: lowercase letters, digits, `-` and
+/// `_`, one dot.
+fn check_plugin_scope(key: &str) -> Result<()> {
+    let part_ok = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 64
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    };
+    match key.split_once('.') {
+        Some((publisher, id)) if part_ok(publisher) && part_ok(id) => Ok(()),
+        _ => Err(Error::invalid(format!(
+            "plugin scope \"{key}\" must be a plugin key such as local.formatter"
+        ))),
+    }
 }
 
 /// Programs that run arbitrary code given as arguments; listing one would
@@ -472,6 +539,27 @@ mod tests {
     fn unknown_fields_are_refused() {
         assert!(serde_json::from_str::<Capability>(r#"{"kind":"storage","why":"x"}"#).is_err());
         assert!(serde_json::from_str::<Capability>(r#"{"kind":"root"}"#).is_err());
+    }
+
+    #[test]
+    fn plugin_scopes_name_plugin_keys_on_both_worker_tiers() {
+        let ok = |json: &str, tier| validate(&[cap(json)], tier).is_ok();
+        let call = r#"{"kind":"plugins:call","plugins":["local.formatter","acme.base"]}"#;
+        assert!(ok(call, Tier::Script));
+        assert!(ok(call, Tier::Native));
+        assert!(!ok(r#"{"kind":"plugins:call"}"#, Tier::Script));
+        assert!(!ok(
+            r#"{"kind":"plugins:call","plugins":["formatter"]}"#,
+            Tier::Script
+        ));
+        assert!(!ok(
+            r#"{"kind":"db:write","plugins":["local.x"]}"#,
+            Tier::Script
+        ));
+        assert_eq!(
+            cap(call).canonical(),
+            "plugins:call[acme.base,local.formatter]"
+        );
     }
 
     #[test]

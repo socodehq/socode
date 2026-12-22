@@ -1,6 +1,7 @@
+// Modified by SOCode: rounded corners and rotation for BGRA surfaces. See NOTICE.
 use crate::{
-    App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
-    ObjectFit, Pixels, Style, StyleRefinement, Styled, Window,
+    App, Bounds, Corners, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
+    LayoutId, ObjectFit, Pixels, Style, StyleRefinement, Styled, SurfaceRotation, Window,
 };
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use objc2_core_foundation::CFRetained;
@@ -27,6 +28,10 @@ impl From<CFRetained<CVPixelBuffer>> for SurfaceSource {
 pub struct Surface {
     source: SurfaceSource,
     object_fit: ObjectFit,
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+    corner_radii: Corners<Pixels>,
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+    rotation: SurfaceRotation,
     style: StyleRefinement,
 }
 
@@ -36,6 +41,8 @@ pub fn surface(source: impl Into<SurfaceSource>) -> Surface {
     Surface {
         source: source.into(),
         object_fit: ObjectFit::Contain,
+        corner_radii: Corners::default(),
+        rotation: SurfaceRotation::R0,
         style: Default::default(),
     }
 }
@@ -44,6 +51,20 @@ impl Surface {
     /// Set the object fit for the image.
     pub fn object_fit(mut self, object_fit: ObjectFit) -> Self {
         self.object_fit = object_fit;
+        self
+    }
+
+    /// Round the corners of the drawn image (after `object_fit`), clipped in
+    /// the shader.
+    pub fn corner_radii(mut self, corner_radii: impl Into<Corners<Pixels>>) -> Self {
+        self.corner_radii = corner_radii.into();
+        self
+    }
+
+    /// Turn the image clockwise. A quarter turn fits the image with its width
+    /// and height swapped.
+    pub fn rotation(mut self, rotation: SurfaceRotation) -> Self {
+        self.rotation = rotation;
         self
     }
 }
@@ -105,13 +126,23 @@ impl Element for Surface {
         match &self.source {
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             SurfaceSource::Surface(surface) => {
-                let size = crate::size(
-                    CVPixelBufferGetWidth(surface).into(),
-                    CVPixelBufferGetHeight(surface).into(),
+                let (width, height) = (
+                    CVPixelBufferGetWidth(surface),
+                    CVPixelBufferGetHeight(surface),
                 );
+                let (width, height) = if self.rotation.is_quarter_turn() {
+                    (height, width)
+                } else {
+                    (width, height)
+                };
+                let size = crate::size(width.into(), height.into());
                 let new_bounds = self.object_fit.get_bounds(bounds, size);
-                // TODO: Add support for corner_radii
-                window.paint_surface(new_bounds, surface.clone());
+                window.paint_surface_with(
+                    new_bounds,
+                    surface.clone(),
+                    self.corner_radii,
+                    self.rotation,
+                );
             }
             #[allow(unreachable_patterns)]
             _ => {}

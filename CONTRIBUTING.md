@@ -78,14 +78,6 @@ SOCode was forked from on purpose; please do not rename them.
   solve the problem differently. That is a call about scope and timing, not
   about you or the quality of your work.
 
-## Contributor License Agreement
-
-Before your first pull request can be merged, you accept the
-[Contributor License Agreement](CLA.md): the CLA bot asks you to comment once
-on the pull request. You keep the copyright to your work; the agreement lets
-the project distribute it under the Apache License 2.0 and confirms that the
-code is yours to give. It covers your later contributions too.
-
 ## Credit
 
 Everyone whose pull request is merged is listed in the release notes of that

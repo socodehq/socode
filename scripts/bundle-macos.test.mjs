@@ -32,7 +32,7 @@ async function setupTarget(t, profile) {
   await mkdir(profileDir, { recursive: true });
   await mkdir(join(cefDir, "Libraries"), { recursive: true });
   // Use a signed macOS Mach-O stub so lipo and codesign exercise the real bundle flow.
-  for (const bin of ["socode-gpui", "socode-cef-helper", "socode-pty-exec"]) {
+  for (const bin of ["socode-gpui", "socode-cef-helper", "socode-pty-exec", "socode-sim-helper"]) {
     await copyFile("/usr/bin/true", join(profileDir, bin));
   }
   await copyFile("/usr/bin/true", join(cefDir, "Chromium Embedded Framework"));

@@ -13,6 +13,7 @@ use crate::{
         launch, settings,
     },
     popover::{MenuAction, MenuItem},
+    theme::{RunTint, run_tint},
 };
 use gpui::{
     App, AppContext, Context, Entity, Pixels, Point, SharedString, Subscription, Task, Window,
@@ -177,6 +178,7 @@ pub(crate) fn marker_menu(tasks: &[RunConfig], cx: &App) -> Vec<MenuItem> {
         .map(|(n, task)| {
             MenuAction::new(format!("run:{n}"), task.label())
                 .icon("play")
+                .icon_color(run_tint(RunTint::Run))
                 .into()
         })
         .collect();
@@ -185,6 +187,7 @@ pub(crate) fn marker_menu(tasks: &[RunConfig], cx: &App) -> Vec<MenuItem> {
         items.extend(tasks.iter().enumerate().map(|(n, task)| {
             MenuAction::new(format!("debug:{n}"), format!("Debug {}", task.label()))
                 .icon("bug")
+                .icon_color(run_tint(RunTint::Debug))
                 .into()
         }));
     }

@@ -7,6 +7,12 @@ impl Conversation {
     pub(crate) fn notification_was_cancelled(&self) -> bool {
         self.notification_cancelled
     }
+    /// The error the last turn ended with: a finished turn leaves its status
+    /// at "Ready" unless something failed.
+    pub(crate) fn turn_error(&self) -> Option<&str> {
+        let status = self.status.trim();
+        (!status.is_empty() && status != "Ready").then_some(status)
+    }
     /// Cheap badge check: the badge only needs emptiness, not the labels.
     pub(crate) fn has_pending_notification_inputs(&self) -> bool {
         !self.approvals.is_empty() || !self.questions.is_empty()

@@ -161,11 +161,53 @@ impl SprintBoardView {
         cx.notify();
     }
 
+    /// Folds or opens a lane by hand. An empty lane opened by hand goes
+    /// back to folding on its own, so it opens again once it has cards.
     pub(super) fn toggle_lane(&mut self, title: String, cx: &mut Context<Self>) {
-        if !self.collapsed.remove(&title) {
-            self.collapsed.insert(title);
+        let folded = |board: &Self| {
+            (board.data.as_ref())
+                .and_then(|d| d.board.lanes.iter().find(|l| l.title() == title))
+                .is_some_and(|lane| board.folded(lane))
+        };
+        if folded(self) {
+            self.collapsed.remove(&title);
+            self.opened.insert(title);
+        } else {
+            self.opened.remove(&title);
+            if !folded(self) {
+                self.collapsed.insert(title);
+            }
         }
         cx.notify();
+    }
+
+    /// "Fold empty lanes" in the lane menu.
+    pub(super) fn toggle_fold_empty(&mut self, cx: &mut Context<Self>) {
+        let mut prefs = self.prefs.clone();
+        prefs.show_empty_lanes = !prefs.show_empty_lanes;
+        self.opened.clear();
+        self.set_prefs(prefs, cx);
+    }
+
+    /// A card over the folded lane `lane`: it would go to the lane's end.
+    fn target_folded(&mut self, lane: usize, cx: &mut Context<Self>) {
+        let Some(l) = self.data.as_ref().and_then(|d| d.board.lanes.get(lane)) else {
+            return;
+        };
+        let dragged = self.drag.dragging.clone();
+        let index = (self.cell_cards(l, None).iter())
+            .filter(|c| Some(&c.id) != dragged.as_ref())
+            .count();
+        let target = Some(Target {
+            lane,
+            row: None,
+            index,
+        });
+        if self.drag.target != target {
+            self.drag.target = target;
+            self.drag.backlog_over = false;
+            cx.notify();
+        }
     }
 
     /// Moves lane `title` to place `to` among the lanes shown and saves it.
@@ -200,6 +242,7 @@ impl SprintBoardView {
         let mut layout = self.layout();
         layout.set_hidden(title, hidden);
         self.collapsed.remove(title);
+        self.opened.remove(title);
         self.set_layout(layout, cx);
     }
 
@@ -254,7 +297,7 @@ pub(super) fn board(view: &mut SprintBoardView, cx: &mut Context<SprintBoardView
     let content_width = order
         .iter()
         .map(|ix| {
-            if view.collapsed.contains(lanes[*ix].title()) {
+            if view.folded(&lanes[*ix]) {
                 FOLDED_WIDTH
             } else {
                 LANE_WIDTH
@@ -330,6 +373,53 @@ fn lane_control(
         )
 }
 
+/// The title field of a card being added to `lane`, under its header.
+fn add_card_field(
+    view: &SprintBoardView,
+    lane: &Lane,
+    cx: &mut Context<SprintBoardView>,
+) -> Option<AnyElement> {
+    if view.adding.as_deref() != Some(lane.title()) {
+        return None;
+    }
+    let creating = view.creating;
+    Some(
+        div()
+            .debug_selector(|| "sprint-new-card".into())
+            .mx_1()
+            .px_2()
+            .py(px(8.))
+            .rounded(px(card::RADIUS))
+            .border_1()
+            .border_color(accent_color().opacity(0.5))
+            .bg(content(0.04))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().min_w_0().child(view.inputs.new_card.clone()))
+            .child(if creating {
+                div()
+                    .text_size(px(11.))
+                    .text_color(content(0.45))
+                    .child("Adding…")
+                    .into_any_element()
+            } else {
+                lane_control(
+                    ("sprint-new-card-cancel", 0),
+                    "sprint-new-card-cancel".into(),
+                    "Cancel the new card".into(),
+                    "x",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.adding = None;
+                    cx.notify();
+                }))
+                .into_any_element()
+            })
+            .into_any_element(),
+    )
+}
+
 /// A lane's header: its colour, title, count and points, the fold and the
 /// lane menu. It drags to reorder the lanes.
 fn lane_header(
@@ -395,6 +485,19 @@ fn lane_header(
             )
         })
         .child(div().flex_1())
+        .child({
+            let lane = title.clone();
+            lane_control(
+                ("sprint-lane-add", ix),
+                format!("sprint-lane-add-{ix}"),
+                format!("Add a card to {title}"),
+                "plus",
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.start_adding(lane.clone(), window, cx);
+                cx.stop_propagation();
+            }))
+        })
         .child(
             lane_control(
                 ("sprint-lane-fold", ix),
@@ -454,15 +557,58 @@ fn folded_lane(
         .hover(|s| s.bg(content(0.06)))
         .child(div().size(px(8.)).rounded_full().bg(color))
         .child(
-            div()
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(content(0.6))
-                .child(shown.to_string()),
+            gpui::svg()
+                .data(vertical_label(&title, shown).as_bytes())
+                .w(px(VERTICAL_LABEL.0))
+                .h(px(VERTICAL_LABEL.1))
+                .flex_shrink_0()
+                .text_color(content(0.6)),
         )
-        .child(icon("unfold-vertical", 12.).text_color(content(0.45)))
-        .on_click(cx.listener(move |this, _, _, cx| this.toggle_lane(title.clone(), cx)));
+        .on_click(cx.listener(move |this, _, _, cx| this.toggle_lane(title.clone(), cx)))
+        // A card dropped here goes to the lane's end.
+        .on_drag_move::<card::DraggedCard>(cx.listener(
+            move |this, event: &DragMoveEvent<card::DraggedCard>, _, cx| {
+                if event.bounds.contains(&event.event.position) {
+                    this.begin_drag(event.drag(cx));
+                    this.target_folded(ix, cx);
+                }
+            },
+        ))
+        .on_drop(
+            cx.listener(|this, dragged: &card::DraggedCard, _, cx| this.drop_card(dragged, cx)),
+        );
     lane_drop_target(strip, at, cx).into_any_element()
+}
+
+/// The folded strip's label box: GPUI lays text out across only, so the
+/// lane's title and count are an SVG whose text reads top to bottom.
+const VERTICAL_LABEL: (f32, f32) = (14., 260.);
+
+/// "IN TEST  0" turned a quarter clockwise, in [`VERTICAL_LABEL`]; a long
+/// title is cut short with an ellipsis. No SF family: usvg finds macOS's
+/// ".SF NS" and draws nothing with it.
+pub(super) fn vertical_label(title: &str, count: usize) -> String {
+    const MAX: usize = 26;
+    let title = title.to_uppercase();
+    let title = if title.chars().count() > MAX {
+        format!(
+            "{}…",
+            title.chars().take(MAX - 1).collect::<String>().trim_end()
+        )
+    } else {
+        title
+    };
+    let text = format!("{title}\u{a0}\u{a0}{count}")
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let (w, h) = VERTICAL_LABEL;
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" \
+         viewBox=\"0 0 {w} {h}\"><text transform=\"translate(3 0) rotate(90)\" \
+         font-family=\"'Helvetica Neue', Helvetica, Arial, sans-serif\" font-size=\"11.5\" font-weight=\"600\" letter-spacing=\"0.9\" \
+         fill=\"black\">{text}</text></svg>"
+    )
 }
 
 /// The strip after the lanes when some are hidden; it lists them.
@@ -610,11 +756,11 @@ fn full_lane(
     let shown = view.cell_cards(lane, None).len();
     let lane_target = (view.lane_drag.as_ref())
         .is_some_and(|(title, to)| *to == Some(at) && title != lane.title());
-    if view.collapsed.contains(lane.title()) {
-        return folded_lane(ix, at, lane, shown, lane_target, cx);
+    let over = view.drag.target.as_ref().is_some_and(|t| t.lane == ix);
+    if view.folded(lane) {
+        return folded_lane(ix, at, lane, shown, lane_target || over, cx);
     }
     let color = swatch(lane.color.as_deref());
-    let over = view.drag.target.as_ref().is_some_and(|t| t.lane == ix);
     let lifted = (view.lane_drag.as_ref()).is_some_and(|(title, _)| title == lane.title());
     let cards = cell(view, ix, lane, None, cx);
     let title = lane.title().to_owned();
@@ -646,6 +792,7 @@ fn full_lane(
         })
         .when(lifted, |d| d.opacity(0.5))
         .child(lane_header(ix, lane, shown, cx))
+        .children(add_card_field(view, lane, cx))
         .child(
             div()
                 .id(("sprint-lane-cards", ix))
@@ -681,8 +828,9 @@ fn swimlanes(
         let lane = &lanes[ix];
         let count = view.cell_cards(lane, None).len();
         let target = (view.lane_drag.as_ref())
-            .is_some_and(|(title, to)| *to == Some(at) && title != lane.title());
-        if view.collapsed.contains(lane.title()) {
+            .is_some_and(|(title, to)| *to == Some(at) && title != lane.title())
+            || view.drag.target.as_ref().is_some_and(|t| t.lane == ix);
+        if view.folded(lane) {
             headers.push(
                 div()
                     .w(px(FOLDED_WIDTH))
@@ -705,7 +853,8 @@ fn swimlanes(
             } else {
                 gpui::transparent_black()
             })
-            .child(lane_header(ix, lane, count, cx));
+            .child(lane_header(ix, lane, count, cx))
+            .children(add_card_field(view, lane, cx));
         headers.push(lane_drop_target(el, at, cx).into_any_element());
     }
     if hidden > 0 {
@@ -745,7 +894,7 @@ fn swimlanes(
             .copied()
             .map(|ix| {
                 let lane = &lanes[ix];
-                if view.collapsed.contains(lane.title()) {
+                if view.folded(lane) {
                     return div().w(px(FOLDED_WIDTH)).flex_shrink_0().into_any_element();
                 }
                 let over =

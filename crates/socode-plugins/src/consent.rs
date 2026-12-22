@@ -52,7 +52,20 @@ pub fn lines(manifest: &Manifest, context: &Context<'_>) -> BTreeSet<String> {
         lines.insert(format!("contrib:modes:{}", mode.id));
     }
     for panel in &c.panels {
-        lines.insert(format!("contrib:panels:{}|{:?}", panel.id, panel.area).to_lowercase());
+        // HTML panels say so; tree panels keep the line they always had.
+        let page = if panel.entry.is_some() { "|html" } else { "" };
+        lines.insert(format!("contrib:panels:{}|{:?}{page}", panel.id, panel.area).to_lowercase());
+    }
+    for button in &c.buttons {
+        lines.insert(format!(
+            "contrib:buttons:{}|{}|{}",
+            button.id,
+            button.place.as_str(),
+            button.command
+        ));
+    }
+    for service in &c.services {
+        lines.insert(format!("contrib:services:{}", service.id));
     }
     for tool in &c.agent_tools {
         lines.insert(format!(

@@ -33,8 +33,9 @@ build() {
   say 'Building… (the current app stays open)'
   if [ "$mac" = 1 ]; then
     cargo build --manifest-path "$manifest" --locked --profile "$profile" \
-      -p socode-gpui -p socode-cef -p socode-core \
-      --bin socode-gpui --bin socode-cef-helper --bin socode-pty-exec || return 1
+      -p socode-gpui -p socode-cef -p socode-core -p socode-emulator \
+      --bin socode-gpui --bin socode-cef-helper --bin socode-pty-exec \
+      --bin socode-sim-helper || return 1
     bash scripts/bundle-macos.sh "$profile" "$target" "" "$data_mode" || return 1
     executable="$target/$profile/$SOCODE_APP_NAME.app/Contents/MacOS/socode-gpui"
   else

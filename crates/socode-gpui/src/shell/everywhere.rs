@@ -151,6 +151,13 @@ impl Shell {
                 .highest_precedence_binding_for_action_in_context(action, context)
                 .map(|b| keys_label(&b))
         };
+        // Hidden while the mobile emulator is off (F3).
+        let emulator = self.emulator_available(cx);
+        let emulator_rows = if emulator {
+            self.emulator_palette_rows(cx)
+        } else {
+            Vec::new()
+        };
         let mut items: Vec<ActionItem> = vec![];
         let mut add = |group: &'static str,
                        title: &'static str,
@@ -218,6 +225,11 @@ impl Shell {
         add("Project", "Sleep Other Projects", "moon", || {
             Box::new(SleepOtherProjects)
         });
+        if emulator {
+            add("Tab", "New Mobile Emulator", "smart-phone", || {
+                Box::new(NewMobileEmulator)
+            });
+        }
         add("Tab", "Close Tab", "x", || Box::new(CloseTab));
         add("Tab", "Close Other Tabs", "x", || Box::new(CloseOtherTabs));
         add("Tab", "Close All Tabs", "x", || Box::new(CloseAllTabs));
@@ -304,6 +316,7 @@ impl Shell {
         add("App", "Reload", "refresh-cw", || Box::new(Reload));
         add("App", "About SOCode", "sparkles", || Box::new(About));
         add("App", "What's New", "sparkles", || Box::new(WhatsNew));
+        add("App", "Feature Tour", "sparkles", || Box::new(FeatureTour));
         add("Window", "Minimize", "minus-sign", || {
             Box::new(MinimizeWindow)
         });
@@ -332,6 +345,21 @@ impl Shell {
                             view.update(cx, |v, cx| v.toggle_mode(mode, cx));
                         }
                     });
+                }),
+            });
+        }
+        // Each open mobile emulator, with its device and worktree.
+        for (pane, note) in emulator_rows {
+            let weak = weak.clone();
+            items.push(ActionItem {
+                id: format!("Tab: Go to Mobile Emulator {pane}").into(),
+                group: "Tab".into(),
+                title: "Go to Mobile Emulator".into(),
+                keys: None,
+                note: Some(note.into()),
+                glyph: "smart-phone",
+                run: Rc::new(move |window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.open_emulator_pane(pane, window, cx));
                 }),
             });
         }
@@ -384,7 +412,7 @@ impl Shell {
                 group: "Browser".into(),
                 title: "Import from Another Browser…".into(),
                 keys: None,
-                note: Some("Chrome, Arc or Brave: cookies and passwords".into()),
+                note: Some("Chrome, Arc or Brave: cookies, passwords, bookmarks and tabs".into()),
                 glyph: "globe",
                 run: Rc::new(move |window, cx| {
                     let _ = weak.update(cx, |this, cx| {

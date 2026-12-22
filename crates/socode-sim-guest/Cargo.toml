@@ -1,0 +1,36 @@
+# Programs that run inside the iOS Simulator (task.md "Round 2 → R3").
+#
+# This crate is its own workspace on purpose: the app's workspace
+# (crates/socode-gpui/Cargo.toml) does not list it, so the normal app build
+# never compiles it. `scripts/build-sim-guest.sh` builds it for
+# `aarch64-apple-ios-sim`, strips and ad-hoc signs the results and copies
+# them, pinned by SHA-256, to crates/socode-emulator/assets/sim-guest/.
+# `cargo test --manifest-path crates/socode-sim-guest/Cargo.toml` runs the
+# protocol tests on the host.
+[workspace]
+
+[package]
+name = "socode-sim-guest"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "SOCode's in-simulator helpers: accessibility settings and the iPhone Duo hinge service."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "socode-sim-ax"
+path = "src/bin/socode-sim-ax.rs"
+
+[[bin]]
+name = "socode-sim-duo"
+path = "src/bin/socode-sim-duo.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

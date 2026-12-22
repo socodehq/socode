@@ -30,19 +30,19 @@ fn appends_and_display_repairs_match_full_parses_at_every_character() {
             parser.set_text(text);
             assert_eq!(
                 content(parser.tree()),
-                content(&parse_full(text)),
+                content(&parse_full_hard_breaks(text)),
                 "canonical {text:?}"
             );
             assert_eq!(
                 content(&parser.display_tree()),
-                content(&parse_full(&mend_stream(text))),
+                content(&parse_full_hard_breaks(&mend_stream(text))),
                 "display {text:?}"
             );
         }
         parser.set_text("replacement **open");
         assert_eq!(
             content(parser.tree()),
-            content(&parse_full("replacement **open"))
+            content(&parse_full_hard_breaks("replacement **open"))
         );
     }
 }
@@ -80,12 +80,12 @@ fn mixed_markdown_appends_preserve_canonical_and_display_semantics() {
             parser.set_text(&source);
             assert_eq!(
                 content(parser.tree()),
-                content(&parse_full(&source)),
+                content(&parse_full_hard_breaks(&source)),
                 "{source:?}"
             );
             assert_eq!(
                 content(&parser.display_tree()),
-                content(&parse_full(&mend_stream(&source))),
+                content(&parse_full_hard_breaks(&mend_stream(&source))),
                 "display {source:?}"
             );
         }

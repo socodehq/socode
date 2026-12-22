@@ -32,20 +32,24 @@ impl Terminal {
             startup.push(text.trim().to_owned());
             return true;
         }
-        if !text.is_empty() {
-            let multiline = text.contains(['\n', '\r']);
-            let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
-            let bytes = if multiline && bracketed {
-                let text = text.replace("\x1b[201~", "");
-                format!("\x1b[200~{text}\x1b[201~").into_bytes()
-            } else {
-                text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
-            };
-            self.input(bytes, cx);
-        }
-        if enter {
-            self.input(b"\r".to_vec(), cx);
-        }
+        // Through plugins' `terminal.send` hook; a denied text is dropped,
+        // Return included.
+        self.send_programmatic(text.to_owned(), "plugin", cx, move |this, text, cx| {
+            if !text.is_empty() {
+                let multiline = text.contains(['\n', '\r']);
+                let bracketed = this.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+                let bytes = if multiline && bracketed {
+                    let text = text.replace("\x1b[201~", "");
+                    format!("\x1b[200~{text}\x1b[201~").into_bytes()
+                } else {
+                    text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+                };
+                this.input(bytes, cx);
+            }
+            if enter {
+                this.input(b"\r".to_vec(), cx);
+            }
+        });
         true
     }
 

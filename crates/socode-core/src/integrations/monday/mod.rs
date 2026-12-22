@@ -1,13 +1,13 @@
 //! monday.com's GraphQL API (`api.monday.com/v2`), pinned to one version.
 //!
-//! Besides the provider-neutral [`Tracker`], [`Monday`] has monday-only
-//! calls the Sprint board needs (inherent methods, not on the trait, since
-//! other trackers have no groups, board relations or column JSON):
-//! [`Monday::change_column_value`], [`Monday::set_people`],
-//! [`Monday::set_number`], [`Monday::set_date`], [`Monday::set_relation`],
-//! [`Monday::move_item_to_group`], [`Monday::move_item_to_board`],
-//! [`Monday::create_item`], [`Monday::post_update`] (with replies),
-//! [`Monday::updates`], [`Monday::item_detail`] and [`Monday::schema`].
+//! [`Monday`] answers the provider-neutral [`Tracker`] and, in [`sprint`],
+//! [`super::sprint::SprintTracker`]. Calls only monday has stay inherent
+//! methods (other trackers have no groups, board relations or column JSON):
+//! [`Monday::change_column_value`], [`Monday::set_relation`],
+//! [`Monday::move_item_to_group`], [`Monday::move_item_to_board`] and
+//! [`Monday::create_item`].
+pub mod sprint;
+
 use super::{
     Account, BoardSchema, BoardSnapshot, Cell, Column, Comment, Container, FileRef, Group,
     ItemDetail, PeopleCell, Provider, StatusCell, StatusOption, SubItem, Tracker, TrackerError,
@@ -69,10 +69,8 @@ fn unsupported(message: &str) -> bool {
     .any(|needle| message.contains(needle))
 }
 
-/// Sends one GraphQL request: `(http status, json body)`.
-pub trait Transport: Send + Sync {
-    fn post(&self, token: &str, body: &Value) -> Result<(u16, Value), String>;
-}
+use super::Offline;
+pub use super::Transport;
 
 struct Http(ureq::Agent);
 
@@ -124,6 +122,12 @@ impl Monday {
         }
     }
 
+    /// A client that never reaches monday.com: every read falls back to
+    /// the cache, every write fails.
+    pub fn offline() -> Self {
+        Self::with_transport(String::new(), Box::new(Offline))
+    }
+
     /// A client signed in with the saved token.
     pub fn connect() -> Result<Self, TrackerError> {
         let token = super::token(Provider::Monday)
@@ -144,18 +148,92 @@ impl Monday {
         Ok(value.get("data").cloned().unwrap_or(Value::Null))
     }
 
+    /// `params` is an `ItemsQuery`: monday filters the items server-side.
     fn schema_and_first_page(
         &self,
         id: &str,
         settings: &str,
         fields: &str,
+        params: Option<&Value>,
     ) -> Result<Value, TrackerError> {
+        let Some(params) = params else {
+            let query = format!(
+                "query ($ids: [ID!], $limit: Int!) {{ boards(ids: $ids) {{ id name url \
+                   columns {{ id title type {settings} }} groups {{ id title color }} \
+                   items_page(limit: $limit) {{ cursor items {{ {fields} }} }} }} }}"
+            );
+            return self.query(&query, json!({ "ids": [id], "limit": PAGE }));
+        };
         let query = format!(
-            "query ($ids: [ID!], $limit: Int!) {{ boards(ids: $ids) {{ id name url \
+            "query ($ids: [ID!], $limit: Int!, $params: ItemsQuery) {{ boards(ids: $ids) {{ id name url \
                columns {{ id title type {settings} }} groups {{ id title color }} \
-               items_page(limit: $limit) {{ cursor items {{ {fields} }} }} }} }}"
+               items_page(limit: $limit, query_params: $params) {{ cursor items {{ {fields} }} }} }} }}"
         );
-        self.query(&query, json!({ "ids": [id], "limit": PAGE }))
+        self.query(
+            &query,
+            json!({ "ids": [id], "limit": PAGE, "params": params }),
+        )
+    }
+
+    /// A board with only the items matching `rules` (monday's
+    /// `ItemsQueryRule`s, all of them): a sprint's cards without the
+    /// whole board, which may hold more than [`MAX_ITEMS`].
+    pub fn board_where(&self, id: &str, rules: Value) -> Result<BoardSnapshot, TrackerError> {
+        self.fetch_board(id, Some(&json!({ "rules": rules })))
+    }
+
+    fn fetch_board(&self, id: &str, params: Option<&Value>) -> Result<BoardSnapshot, TrackerError> {
+        // `settings_str` gave way to the typed `settings` in 2025-10; an
+        // account still answering the old shape gets the old field.
+        // The richer item fields fall back the same way.
+        let (mut settings, mut fields) = ("settings", self.item_fields());
+        let data = loop {
+            match self.schema_and_first_page(id, settings, fields, params) {
+                Err(TrackerError::Api(message))
+                    if settings == "settings" && message.contains("settings") =>
+                {
+                    settings = "settings_str";
+                }
+                Err(TrackerError::Api(message))
+                    if fields == ITEM_FIELDS && unsupported(&message) =>
+                {
+                    fields = BASIC_ITEM_FIELDS;
+                    self.basic.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                other => break other?,
+            }
+        };
+        let board = first_board(&data)?;
+        let schema = parse_schema(board);
+        let (mut items, mut cursor) = board
+            .get("items_page")
+            .map(|page| items_and_cursor(page, id))
+            .unwrap_or_default();
+        while let Some(next) = cursor.take() {
+            if items.len() >= MAX_ITEMS {
+                cursor = Some(next);
+                break;
+            }
+            let data = self.query(
+                &format!(
+                    "query ($cursor: String!, $limit: Int!) {{ next_items_page(cursor: $cursor, limit: $limit) \
+                       {{ cursor items {{ {fields} }} }} }}"
+                ),
+                json!({ "cursor": next, "limit": PAGE }),
+            )?;
+            let (more, after) = data
+                .get("next_items_page")
+                .map(|page| items_and_cursor(page, id))
+                .unwrap_or_default();
+            items.extend(more);
+            cursor = after;
+        }
+        Ok(BoardSnapshot {
+            schema,
+            items,
+            fetched_at: crate::time::now_ms(),
+            truncated: cursor.is_some(),
+        })
     }
 
     fn item_fields(&self) -> &'static str {
@@ -372,6 +450,23 @@ impl Monday {
             .and_then(|items| items.first())
             .map(|item| comments(item.get("updates")))
             .unwrap_or_default())
+    }
+
+    /// The address of item `id`; `None` when the account sees no such item
+    /// (deleted, or on a board it cannot open).
+    pub fn item_url(&self, id: &str) -> Result<Option<String>, TrackerError> {
+        let data = self.query(
+            "query ($ids: [ID!]) { items(ids: $ids) { url } }",
+            json!({ "ids": [id] }),
+        )?;
+        Ok(data
+            .get("items")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .and_then(|item| item.get("url"))
+            .and_then(Value::as_str)
+            .filter(|url| !url.is_empty())
+            .map(str::to_owned))
     }
 
     /// An item with its description, newest `updates` updates (with
@@ -948,6 +1043,83 @@ impl Tracker for Monday {
         Provider::Monday
     }
 
+    fn schema(&self, board: &str) -> Result<BoardSchema, TrackerError> {
+        Monday::schema(self, board)
+    }
+
+    fn views(&self, board: &str) -> Result<Vec<super::views::BoardView>, TrackerError> {
+        Monday::views(self, board)
+    }
+
+    fn item_detail(&self, id: &str, updates: usize) -> Result<ItemDetail, TrackerError> {
+        Monday::item_detail(self, id, updates)
+    }
+
+    fn updates(&self, item: &str, limit: usize) -> Result<Vec<Comment>, TrackerError> {
+        Monday::updates(self, item, limit)
+    }
+
+    fn post_update(
+        &self,
+        item: &str,
+        body: &str,
+        parent: Option<&str>,
+    ) -> Result<String, TrackerError> {
+        Monday::post_update(self, item, body, parent)
+    }
+
+    fn set_value(
+        &self,
+        board: &str,
+        item: &str,
+        column: &str,
+        value: &str,
+    ) -> Result<(), TrackerError> {
+        self.change_simple_value(board, item, column, value)
+    }
+
+    fn set_people(
+        &self,
+        board: &str,
+        item: &str,
+        column: &str,
+        users: &[String],
+    ) -> Result<(), TrackerError> {
+        Monday::set_people(self, board, item, column, users)
+    }
+
+    fn set_number(
+        &self,
+        board: &str,
+        item: &str,
+        column: &str,
+        value: Option<f64>,
+    ) -> Result<(), TrackerError> {
+        Monday::set_number(self, board, item, column, value)
+    }
+
+    fn set_date(
+        &self,
+        board: &str,
+        item: &str,
+        column: &str,
+        value: Option<chrono::NaiveDate>,
+    ) -> Result<(), TrackerError> {
+        Monday::set_date(self, board, item, column, value)
+    }
+
+    fn set_title(&self, board: &str, item: &str, title: &str) -> Result<(), TrackerError> {
+        self.change_simple_value(board, item, "name", title)
+    }
+
+    fn delete_item(&self, _board: &str, item: &str) -> Result<(), TrackerError> {
+        self.query(
+            "mutation ($item: ID!) { delete_item(item_id: $item) { id } }",
+            json!({ "item": item }),
+        )
+        .map(drop)
+    }
+
     fn me(&self) -> Result<Account, TrackerError> {
         let data = self.query(
             "query { me { id name email account { id name slug } } }",
@@ -1001,57 +1173,7 @@ impl Tracker for Monday {
     }
 
     fn board(&self, id: &str) -> Result<BoardSnapshot, TrackerError> {
-        // `settings_str` gave way to the typed `settings` in 2025-10; an
-        // account still answering the old shape gets the old field.
-        // The richer item fields fall back the same way.
-        let (mut settings, mut fields) = ("settings", self.item_fields());
-        let data = loop {
-            match self.schema_and_first_page(id, settings, fields) {
-                Err(TrackerError::Api(message))
-                    if settings == "settings" && message.contains("settings") =>
-                {
-                    settings = "settings_str";
-                }
-                Err(TrackerError::Api(message))
-                    if fields == ITEM_FIELDS && unsupported(&message) =>
-                {
-                    fields = BASIC_ITEM_FIELDS;
-                    self.basic.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                other => break other?,
-            }
-        };
-        let board = first_board(&data)?;
-        let schema = parse_schema(board);
-        let (mut items, mut cursor) = board
-            .get("items_page")
-            .map(|page| items_and_cursor(page, id))
-            .unwrap_or_default();
-        while let Some(next) = cursor.take() {
-            if items.len() >= MAX_ITEMS {
-                cursor = Some(next);
-                break;
-            }
-            let data = self.query(
-                &format!(
-                    "query ($cursor: String!, $limit: Int!) {{ next_items_page(cursor: $cursor, limit: $limit) \
-                       {{ cursor items {{ {fields} }} }} }}"
-                ),
-                json!({ "cursor": next, "limit": PAGE }),
-            )?;
-            let (more, after) = data
-                .get("next_items_page")
-                .map(|page| items_and_cursor(page, id))
-                .unwrap_or_default();
-            items.extend(more);
-            cursor = after;
-        }
-        Ok(BoardSnapshot {
-            schema,
-            items,
-            fetched_at: crate::time::now_ms(),
-            truncated: cursor.is_some(),
-        })
+        self.fetch_board(id, None)
     }
 
     fn item(&self, id: &str) -> Result<ItemDetail, TrackerError> {
@@ -1144,6 +1266,43 @@ mod tests {
             (me.id.as_str(), me.team.as_str(), me.slug.as_str()),
             ("7", "Acme", "acme")
         );
+    }
+
+    #[test]
+    fn an_items_url_is_asked_for_by_its_id() {
+        let url = "https://t.monday.com/boards/9/pulses/3405434706";
+        let (monday, script) = client(vec![
+            (200, json!({ "data": { "items": [ { "url": url } ] } })),
+            (200, json!({ "data": { "items": [] } })),
+        ]);
+        assert_eq!(monday.item_url("3405434706").unwrap().as_deref(), Some(url));
+        assert_eq!(
+            script.sent.lock().unwrap()[0]["variables"]["ids"],
+            json!(["3405434706"])
+        );
+        assert_eq!(monday.item_url("1").unwrap(), None);
+    }
+
+    #[test]
+    fn a_filtered_board_sends_its_rules_and_follows_the_cursor() {
+        let first = json!({ "data": { "boards": [ {
+            "id": "9", "name": "Tasks", "url": "https://t.monday.com/boards/9",
+            "columns": [], "groups": [],
+            "items_page": { "cursor": "c1", "items": [ item_json("1", "Done", "7") ] }
+        } ] } });
+        let second = json!({ "data": { "next_items_page": { "cursor": null, "items": [ item_json("2", "Done", "8") ] } } });
+        let (monday, script) = client(vec![(200, first), (200, second)]);
+        let rule = json!([{ "column_id": "sprint", "compare_value": [42], "operator": "any_of" }]);
+        let snapshot = monday.board_where("9", rule.clone()).unwrap();
+        assert_eq!(snapshot.items.len(), 2);
+        assert!(!snapshot.truncated);
+        let sent = script.sent.lock().unwrap();
+        assert!(sent[0]["query"]
+            .as_str()
+            .unwrap()
+            .contains("query_params: $params"));
+        assert_eq!(sent[0]["variables"]["params"], json!({ "rules": rule }));
+        assert_eq!(sent[1]["variables"]["cursor"], "c1");
     }
 
     #[test]

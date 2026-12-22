@@ -1,7 +1,7 @@
 //! A Chromium profile's saved passwords: `Login Data`, and `Login Data For
 //! Account` (the passwords kept in the Google account).
 
-use super::cookies::{columns, open};
+use super::cookies::{bytes, columns, integer, open, text};
 use super::crypto::{self, Decrypted, SafeStorageKey};
 use super::{chrome_time_to_unix_ms, ImportError};
 use std::path::{Path, PathBuf};
@@ -117,26 +117,22 @@ pub fn read_logins(db: &Path, key: &SafeStorageKey) -> Result<LoginRead, ImportE
         pick("scheme", "0"),
     );
     let mut stmt = conn.prepare(&sql).map_err(unreadable)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok(Row {
-                origin_url: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                signon_realm: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                username: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                password: row.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default(),
-                created: row.get::<_, Option<i64>>(4)?.unwrap_or_default(),
-                last_used: row.get::<_, Option<i64>>(5)?.unwrap_or_default(),
-                modified: row.get::<_, Option<i64>>(6)?.unwrap_or_default(),
-                times_used: row.get::<_, Option<i64>>(7)?.unwrap_or_default(),
-                never_save: row.get::<_, Option<i64>>(8)?.unwrap_or_default() != 0,
-                scheme: row.get::<_, Option<i64>>(9)?.unwrap_or_default(),
-            })
-        })
-        .map_err(unreadable)?;
+    let mut rows = stmt.query([]).map_err(unreadable)?;
     let mut read = LoginRead::default();
     let mut logins = Vec::new();
-    for row in rows {
-        let row = row.map_err(unreadable)?;
+    while let Some(row) = rows.next().map_err(unreadable)? {
+        let row = Row {
+            origin_url: text(row, 0),
+            signon_realm: text(row, 1),
+            username: text(row, 2),
+            password: bytes(row, 3),
+            created: integer(row, 4),
+            last_used: integer(row, 5),
+            modified: integer(row, 6),
+            times_used: integer(row, 7),
+            never_save: integer(row, 8) != 0,
+            scheme: integer(row, 9),
+        };
         let origin = origin_of(if row.origin_url.is_empty() {
             &row.signon_realm
         } else {

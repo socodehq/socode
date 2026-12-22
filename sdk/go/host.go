@@ -23,6 +23,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"time"
 )
 
 // CommandContext is where the user was when a command ran.
@@ -32,10 +33,84 @@ type CommandContext struct {
 }
 
 // CommandFunc handles command.invoke. args is the command's arguments as
-// sent (nil when there are none). A non-empty message is shown as a notice.
-// ctx is cancelled when the host cancels the call (after 30 s, or when the
-// user abandons it) or the plugin stops.
+// sent (nil when there are none; a button sends its place and target,
+// contribution-points.md section 19). A non-empty message is shown as a
+// notice. ctx is cancelled when the host cancels the call (after 30 s, or
+// when the user abandons it) or the plugin stops.
 type CommandFunc func(ctx context.Context, args json.RawMessage, c CommandContext) (message string, err error)
+
+// CommandAnswer is a command's full answer: Message is shown as a notice,
+// InsertText is inserted where the command ran (a composer.toolbar or
+// editor button).
+type CommandAnswer struct {
+	Message    string `json:"message,omitempty"`
+	InsertText string `json:"insertText,omitempty"`
+}
+
+// CommandAnswerFunc is a CommandFunc that may also answer text to insert.
+type CommandAnswerFunc func(ctx context.Context, args json.RawMessage, c CommandContext) (CommandAnswer, error)
+
+// HookAnswer is a hook's decision (hook.run). The zero value continues
+// unchanged. Decision is "continue" (or empty) or "deny"; Reason says why
+// it denied; Changes holds the payload fields to change, of those the hook
+// lets a plugin change (contribution-points.md section 15).
+type HookAnswer struct {
+	Decision string         `json:"decision,omitempty"`
+	Reason   string         `json:"reason,omitempty"`
+	Changes  map[string]any `json:"changes,omitempty"`
+}
+
+// Deny is a HookAnswer that blocks the action with reason.
+func Deny(reason string) HookAnswer {
+	return HookAnswer{Decision: "deny", Reason: reason}
+}
+
+// HookFunc handles one hook the manifest declares in contributes.hooks.
+// payload is the hook's payload; ctx ends at the hook's deadline
+// (deadlineMs after the host asked). A returned error counts as a failure,
+// which the manifest's onError turns into continue or deny.
+type HookFunc func(ctx context.Context, payload json.RawMessage, deadlineMs int64) (HookAnswer, error)
+
+// ToolContent is one part of an agent tool's answer; Type is "text".
+type ToolContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// ToolResult is an agent tool's answer, an MCP tool result.
+type ToolResult struct {
+	Content []ToolContent `json:"content"`
+	IsError bool          `json:"isError,omitempty"`
+}
+
+// TextResult is a ToolResult of one text.
+func TextResult(text string) ToolResult {
+	return ToolResult{Content: []ToolContent{{Type: "text", Text: text}}}
+}
+
+// ToolFunc handles one agent tool the manifest declares in
+// contributes.agentTools. input is the agent's input (an object, checked
+// against inputSchema by the agent only); session is the agent session
+// that called it, when the host knows it. A returned error becomes a
+// result with IsError set and the error's text. The host waits 120 s.
+type ToolFunc func(ctx context.Context, input json.RawMessage, session string) (ToolResult, error)
+
+// ServiceFunc handles one service the manifest declares in
+// contributes.services, called by another plugin through plugins.call.
+// caller is that plugin's key. The result is sent as JSON. The host waits
+// 30 s.
+type ServiceFunc func(ctx context.Context, input json.RawMessage, caller string) (any, error)
+
+// ProviderFunc answers one editor provider kind the manifest declares in
+// contributes.editorProviders (completion, hover, ...). params and the
+// result have the shapes of that kind (ProviderMap in the TypeScript SDK).
+// Answers that come late are dropped.
+type ProviderFunc func(ctx context.Context, params json.RawMessage) (any, error)
+
+// PanelMessageFunc handles a message from one of the plugin's HTML panels
+// (a panel with an entry); view is the open panel's view id, which
+// Panel.Post answers to. The result is sent back to the page as JSON.
+type PanelMessageFunc func(ctx context.Context, message json.RawMessage, view string) (any, error)
 
 // EventFunc handles one event the manifest subscribes to (event.deliver).
 type EventFunc func(ctx context.Context, payload json.RawMessage) error
@@ -98,6 +173,12 @@ type Host struct {
 	Code          CodeAPI
 	Editor        EditorAPI
 	Agents        AgentsAPI
+	Browser       BrowserAPI
+	DB            DBAPI
+	App           AppAPI
+	Plugins       PluginsAPI
+	Panel         PanelAPI
+	Git           GitAPI
 
 	out      *FrameWriter
 	stderr   io.Writer
@@ -112,9 +193,14 @@ type Host struct {
 
 	mu         sync.Mutex
 	sealed     bool
-	commands   map[string]CommandFunc
+	commands   map[string]CommandAnswerFunc
 	events     map[string]EventFunc
 	views      map[string]ViewFactory
+	hooks      map[string]HookFunc
+	tools      map[string]ToolFunc
+	services   map[string]ServiceFunc
+	providers  map[string]ProviderFunc
+	panels     map[string]PanelMessageFunc
 	ui         *uiHub
 	onData     []func(area string, keys []string)
 	onTheme    []func(scheme string)
@@ -141,9 +227,14 @@ func newHost(ctx context.Context, w io.Writer) *Host {
 		stderr:       os.Stderr,
 		base:         base,
 		stopBase:     stop,
-		commands:     map[string]CommandFunc{},
+		commands:     map[string]CommandAnswerFunc{},
 		events:       map[string]EventFunc{},
 		views:        map[string]ViewFactory{},
+		hooks:        map[string]HookFunc{},
+		tools:        map[string]ToolFunc{},
+		services:     map[string]ServiceFunc{},
+		providers:    map[string]ProviderFunc{},
+		panels:       map[string]PanelMessageFunc{},
 		ui:           newUIHub(),
 		pending:      map[uint64]chan Message{},
 		running:      map[uint64]context.CancelFunc{},
@@ -164,6 +255,12 @@ func newHost(ctx context.Context, w io.Writer) *Host {
 	h.Code = CodeAPI{h: h}
 	h.Editor = EditorAPI{h: h}
 	h.Agents = AgentsAPI{h: h}
+	h.Browser = BrowserAPI{h: h}
+	h.DB = DBAPI{h: h}
+	h.App = AppAPI{h: h}
+	h.Plugins = PluginsAPI{h: h}
+	h.Panel = PanelAPI{h: h}
+	h.Git = GitAPI{h: h}
 	return h
 }
 
@@ -294,6 +391,9 @@ type handlerLists struct {
 	Views      []string `json:"views"`
 	AgentTools []string `json:"agentTools"`
 	Hooks      []string `json:"hooks"`
+	Services   []string `json:"services"`
+	Providers  []string `json:"providers"`
+	Panels     []string `json:"panels"`
 }
 
 type readyResult struct {
@@ -352,8 +452,11 @@ func (h *Host) handshake(m Message, setup func(*Host) error) error {
 		Commands:   sortedKeys(h.commands),
 		Events:     sortedKeys(h.events),
 		Views:      sortedKeys(h.views),
-		AgentTools: []string{},
-		Hooks:      []string{},
+		AgentTools: sortedKeys(h.tools),
+		Hooks:      sortedKeys(h.hooks),
+		Services:   sortedKeys(h.services),
+		Providers:  sortedKeys(h.providers),
+		Panels:     sortedKeys(h.panels),
 	}
 	starts := slices.Clone(h.onStart)
 	h.mu.Unlock()
@@ -367,6 +470,21 @@ func (h *Host) handshake(m Message, setup func(*Host) error) error {
 		go h.guard("OnStart", func() { fn(h.base) })
 	}
 	return nil
+}
+
+// hookWire is a HookAnswer as hook.run answers it: continue with its
+// changes, or deny with its reason.
+func hookWire(a HookAnswer) HookAnswer {
+	if a.Decision == "deny" {
+		return HookAnswer{Decision: "deny", Reason: a.Reason}
+	}
+	return HookAnswer{Decision: "continue", Changes: a.Changes}
+}
+
+// valueResult is { result } for service.call and panel.message; nil is
+// sent as null.
+type valueResult struct {
+	Result any `json:"result"`
 }
 
 func sortedKeys[V any](m map[string]V) []string {
@@ -413,13 +531,151 @@ func (h *Host) serveRequest(m Message) {
 		}
 		args := nonNull(p.Args)
 		run = func(ctx context.Context) (any, error) {
-			message, err := fn(ctx, args, p.Context)
+			answer, err := fn(ctx, args, p.Context)
 			if err != nil {
 				return nil, err
 			}
-			return struct {
-				Message string `json:"message,omitempty"`
-			}{message}, nil
+			return answer, nil
+		}
+	case "hook.run":
+		var p struct {
+			Hook       string          `json:"hook"`
+			Payload    json.RawMessage `json:"payload"`
+			DeadlineMs int64           `json:"deadlineMs"`
+		}
+		if err := unmarshalParams(m.Params, &p); err != nil {
+			_ = h.respond(m.ID, nil, Errorf(CodeInvalidParams, "hook.run: %v", err))
+			return
+		}
+		h.mu.Lock()
+		fn := h.hooks[p.Hook]
+		h.mu.Unlock()
+		if fn == nil {
+			_ = h.respond(m.ID, nil, Errorf(CodeUnknownMethod, "the plugin has no handler for the %s hook", p.Hook))
+			return
+		}
+		payload := p.Payload
+		if isNull(payload) {
+			payload = json.RawMessage("{}")
+		}
+		run = func(ctx context.Context) (any, error) {
+			if p.DeadlineMs > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, time.Duration(p.DeadlineMs)*time.Millisecond)
+				defer cancel()
+			}
+			answer, err := fn(ctx, payload, p.DeadlineMs)
+			if err != nil {
+				return nil, err
+			}
+			return hookWire(answer), nil
+		}
+	case "tool.call":
+		var p struct {
+			Tool    string          `json:"tool"`
+			Input   json.RawMessage `json:"input"`
+			Session string          `json:"session"`
+		}
+		if err := unmarshalParams(m.Params, &p); err != nil {
+			_ = h.respond(m.ID, nil, Errorf(CodeInvalidParams, "tool.call: %v", err))
+			return
+		}
+		h.mu.Lock()
+		fn := h.tools[p.Tool]
+		h.mu.Unlock()
+		if fn == nil {
+			_ = h.respond(m.ID, nil, Errorf(CodeUnknownMethod, "the plugin has no handler for the %s tool", p.Tool))
+			return
+		}
+		input := p.Input
+		if isNull(input) {
+			input = json.RawMessage("{}")
+		}
+		run = func(ctx context.Context) (any, error) {
+			result, err := fn(ctx, input, p.Session)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, err
+				}
+				return ToolResult{Content: []ToolContent{{Type: "text", Text: err.Error()}}, IsError: true}, nil
+			}
+			if result.Content == nil {
+				result.Content = []ToolContent{}
+			}
+			return result, nil
+		}
+	case "service.call":
+		var p struct {
+			Service string          `json:"service"`
+			Input   json.RawMessage `json:"input"`
+			Caller  string          `json:"caller"`
+		}
+		if err := unmarshalParams(m.Params, &p); err != nil {
+			_ = h.respond(m.ID, nil, Errorf(CodeInvalidParams, "service.call: %v", err))
+			return
+		}
+		h.mu.Lock()
+		fn := h.services[p.Service]
+		h.mu.Unlock()
+		if fn == nil {
+			_ = h.respond(m.ID, nil, Errorf(CodeUnknownMethod, "the plugin has no %s service", p.Service))
+			return
+		}
+		input := nonNull(p.Input)
+		run = func(ctx context.Context) (any, error) {
+			result, err := fn(ctx, input, p.Caller)
+			if err != nil {
+				return nil, err
+			}
+			return valueResult{result}, nil
+		}
+	case "provider.request":
+		var p struct {
+			Kind   string          `json:"kind"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := unmarshalParams(m.Params, &p); err != nil {
+			_ = h.respond(m.ID, nil, Errorf(CodeInvalidParams, "provider.request: %v", err))
+			return
+		}
+		h.mu.Lock()
+		fn := h.providers[p.Kind]
+		h.mu.Unlock()
+		if fn == nil {
+			_ = h.respond(m.ID, nil, Errorf(CodeUnknownMethod, "the plugin has no %s provider", p.Kind))
+			return
+		}
+		params := p.Params
+		if isNull(params) {
+			params = json.RawMessage("{}")
+		}
+		run = func(ctx context.Context) (any, error) {
+			return fn(ctx, params)
+		}
+	case "panel.message":
+		var p struct {
+			View         string          `json:"view"`
+			Contribution string          `json:"contribution"`
+			Message      json.RawMessage `json:"message"`
+		}
+		if err := unmarshalParams(m.Params, &p); err != nil {
+			_ = h.respond(m.ID, nil, Errorf(CodeInvalidParams, "panel.message: %v", err))
+			return
+		}
+		h.mu.Lock()
+		fn := h.panels[p.Contribution]
+		h.mu.Unlock()
+		if fn == nil {
+			_ = h.respond(m.ID, nil, Errorf(CodeUnknownMethod, "the plugin has no message handler for the %s panel", p.Contribution))
+			return
+		}
+		message := nonNull(p.Message)
+		run = func(ctx context.Context) (any, error) {
+			result, err := fn(ctx, message, p.View)
+			if err != nil {
+				return nil, err
+			}
+			return valueResult{result}, nil
 		}
 	case "event.deliver":
 		var p struct {
@@ -660,7 +916,71 @@ func (h *Host) Command(id string, fn CommandFunc) {
 	if _, dup := h.commands[id]; dup {
 		panic(fmt.Sprintf("socode: command %q registered twice", id))
 	}
+	h.commands[id] = func(ctx context.Context, args json.RawMessage, c CommandContext) (CommandAnswer, error) {
+		message, err := fn(ctx, args, c)
+		return CommandAnswer{Message: message}, err
+	}
+}
+
+// CommandWithAnswer is Command for a handler that may also answer text to
+// insert where the command ran.
+func (h *Host) CommandWithAnswer(id string, fn CommandAnswerFunc) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.checkOpen("command", id)
+	if fn == nil {
+		panic(fmt.Sprintf("socode: command %q has a nil handler", id))
+	}
+	if _, dup := h.commands[id]; dup {
+		panic(fmt.Sprintf("socode: command %q registered twice", id))
+	}
 	h.commands[id] = fn
+}
+
+// register adds fn under name to handlers, refusing late, nil and
+// duplicate registrations.
+func register[F any](h *Host, kind string, handlers map[string]F, name string, fn F, isNil bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.checkOpen(kind, name)
+	if isNil {
+		panic(fmt.Sprintf("socode: %s %q has a nil handler", kind, name))
+	}
+	if _, dup := handlers[name]; dup {
+		panic(fmt.Sprintf("socode: %s %q registered twice", kind, name))
+	}
+	handlers[name] = fn
+}
+
+// Hook registers the handler for a hook the manifest declares in
+// contributes.hooks (agent.prompt.before, editor.save.before, ...).
+func (h *Host) Hook(name string, fn HookFunc) {
+	register(h, "hook", h.hooks, name, fn, fn == nil)
+}
+
+// Tool registers the handler for an agent tool the manifest declares in
+// contributes.agentTools, by its name there (not the <plugin id>__ name
+// agents see).
+func (h *Host) Tool(name string, fn ToolFunc) {
+	register(h, "agent tool", h.tools, name, fn, fn == nil)
+}
+
+// Service registers the handler for a service the manifest declares in
+// contributes.services.
+func (h *Host) Service(id string, fn ServiceFunc) {
+	register(h, "service", h.services, id, fn, fn == nil)
+}
+
+// Provider registers the handler for an editor provider kind the manifest
+// declares in contributes.editorProviders.
+func (h *Host) Provider(kind string, fn ProviderFunc) {
+	register(h, "provider", h.providers, kind, fn, fn == nil)
+}
+
+// PanelMessage registers the handler for messages from the HTML panel the
+// manifest declares as contribution (a panel with an entry).
+func (h *Host) PanelMessage(contribution string, fn PanelMessageFunc) {
+	register(h, "panel", h.panels, contribution, fn, fn == nil)
 }
 
 // On registers the handler for an event the manifest subscribes to in

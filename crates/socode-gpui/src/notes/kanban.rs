@@ -1,9 +1,9 @@
 //! A kanban note: Blitzit's four columns of task cards. Cards move by drag
 //! and drop or their arrows, carry an estimate and the time taken, and open
-//! in a dialog for their notes. The board lives in the note's body as JSON.
-//! A task that came from a monday.com card opens that card's detail (the
-//! Sprint board's sheet, `sprint_board::card_detail`) as an inspector on a
-//! click; a double click still edits the task itself.
+//! in a dialog for their notes on a single click. The board lives in the
+//! note's body as JSON. A task that came from a monday.com card opens that
+//! card's detail (the Sprint board's sheet, `sprint_board::card_detail`) as
+//! an inspector on a single click; a double click opens its task dialog.
 use crate::{
     input::{self, Input},
     popover::{Anchor, AnchorSlot, popover},
@@ -34,6 +34,11 @@ struct Inspector {
     view: Entity<CardDetail>,
     _events: Subscription,
 }
+
+/// Content ink alpha of a resting kanban column.
+const COLUMN_FILL: f32 = 0.03;
+/// Content ink alpha of a hovered kanban card.
+const CARD_HOVER_FILL: f32 = 0.08;
 
 /// The gradient Blitzit marks Today and finished work with.
 fn teal() -> Hsla {
@@ -157,8 +162,11 @@ impl KanbanBoard {
         let add_estimate = time_field("Estimated time", cx);
         let time_input = time_field("Time", cx);
         let dialog_title = cx.new(|cx| {
-            let mut input = Input::field("Task title", "Task title", content(0.35), cx);
+            let mut input = Input::title_field("Task title", "Task title", content(0.35), cx);
             input.set_font_size(18.);
+            input.set_line_height(24.);
+            input.set_min_height(24.);
+            input.set_max_height(24. * 6.);
             input.set_max_chars(kanban::MAX_TASK_TITLE);
             input
         });
@@ -242,14 +250,24 @@ impl KanbanBoard {
         self.inspector.as_ref().map(|i| i.view.clone())
     }
 
+    fn is_monday_task(&self, id: &str) -> bool {
+        self.board
+            .task(id)
+            .and_then(|t| t.source.as_ref())
+            .is_some_and(|s| s.provider == "monday" && !s.item_id.is_empty())
+    }
+
     /// Opens task `id`'s monday card in the inspector; a task from nowhere
     /// does nothing.
     fn open_inspector(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(source) = (self.board.tasks.iter())
             .find(|t| t.id == id)
             .and_then(|t| t.source.clone())
-            .filter(|s| s.provider == "monday" && !s.item_id.is_empty())
+            .filter(|s| !s.item_id.is_empty())
         else {
+            return;
+        };
+        let Some(provider) = crate::sprint_board::provider_named(&source.provider) else {
             return;
         };
         if self.inspector.as_ref().is_some_and(|i| i.task == id) {
@@ -257,7 +275,14 @@ impl KanbanBoard {
         }
         let (data_dir, project) = (self.data_dir.clone(), self.project.clone());
         let view = cx.new(|cx| {
-            CardDetail::standalone(source.item_id, source.board_id, data_dir, project, cx)
+            CardDetail::standalone(
+                provider,
+                source.item_id,
+                source.board_id,
+                data_dir,
+                project,
+                cx,
+            )
         });
         let events = cx.subscribe(
             &view,
@@ -272,6 +297,7 @@ impl KanbanBoard {
                 }),
                 // The task keeps its own title; the sheet shows monday's.
                 card_detail::Event::Changed { .. }
+                | card_detail::Event::Delete { .. }
                 | card_detail::Event::Edit { .. }
                 | card_detail::Event::Notice(_) => {}
             },
@@ -300,6 +326,21 @@ impl KanbanBoard {
 
     pub(crate) fn board(&self) -> &Board {
         &self.board
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dialog_title(&self, cx: &App) -> String {
+        self.dialog_title.read(cx).content.to_string()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dialog_notes(&self, cx: &App) -> String {
+        self.dialog_notes.read(cx).content.to_string()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dialog_title_focused(&self, window: &Window, cx: &App) -> bool {
+        self.dialog_title.focus_handle(cx).is_focused(window)
     }
 
     /// Closes the innermost open thing; false when nothing was open, so
@@ -403,25 +444,36 @@ impl KanbanBoard {
         self.changed(cx);
     }
 
-    fn open_dialog(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_dialog(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.board.task(&id).cloned() else {
             return;
         };
         self.menu = None;
         self.commit_time(cx);
-        self.dialog_title
-            .update(cx, |input, cx| input.set_text(task.title.clone(), cx));
+        self.dialog_title.update(cx, |input, cx| {
+            input.set_text(task.title.clone(), cx);
+            // Put the caret at the start so long titles open at their first word.
+            input.select_range(0..0, cx);
+        });
         self.dialog_estimate.update(cx, |input, cx| {
             input.set_text(kanban::hhmm(task.estimate_min), cx)
         });
         self.dialog_taken.update(cx, |input, cx| {
             input.set_text(kanban::hhmm(task.taken_min), cx)
         });
-        self.dialog_notes
-            .update(cx, |input, cx| input.set_text(task.notes.clone(), cx));
+        self.dialog_notes.update(cx, |input, cx| {
+            input.set_text(task.notes.clone(), cx);
+            // Put the caret at the start so long notes open at their first line.
+            input.select_range(0..0, cx);
+        });
         self.dialog = Some(id);
         window.focus(&self.dialog_title.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn dialog_fields(&self) -> (&Entity<Input>, &Entity<Input>) {
+        (&self.dialog_title, &self.dialog_notes)
     }
 
     fn save_dialog(&mut self, cx: &mut Context<Self>) {
@@ -528,6 +580,7 @@ impl KanbanBoard {
         };
         if editing {
             return div()
+                .debug_selector(|| "kanban-time-edit".into())
                 .w(px(56.))
                 .h(px(24.))
                 .px_1()
@@ -537,6 +590,7 @@ impl KanbanBoard {
                 .border_1()
                 .border_color(content(0.2))
                 .bg(content(0.05))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(self.time_input.clone())
                 .into_any_element();
         }
@@ -592,11 +646,16 @@ impl KanbanBoard {
         let open_id = id.clone();
         let action = |name: &'static str, label: &'static str, glyph: &'static str| {
             icon_button(name, label, glyph)
+                .debug_selector(move || name.into())
                 .size(px(22.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         let actions =
             div()
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("kanban-actions-{id}")
+                })
                 .absolute()
                 .top(px(8.))
                 .right(px(8.))
@@ -604,7 +663,7 @@ impl KanbanBoard {
                 .items_center()
                 .gap(px(2.))
                 .rounded_md()
-                .bg(pane_fill())
+                .bg(opaque_ink(1. - (1. - COLUMN_FILL) * (1. - CARD_HOVER_FILL)))
                 .pl_1()
                 .child(
                     action("kanban-notes", "Notes", "note").on_click(cx.listener({
@@ -663,7 +722,7 @@ impl KanbanBoard {
             .rounded(px(10.))
             .border_1()
             .border_color(content(0.08))
-            .bg(content(if hovered { 0.08 } else { 0.05 }))
+            .bg(content(if hovered { CARD_HOVER_FILL } else { 0.05 }))
             .cursor(CursorStyle::OpenHand)
             .child(slot.probe())
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -676,7 +735,10 @@ impl KanbanBoard {
             }))
             .on_drag(dragged, |task, _, _, cx| cx.new(|_| task.clone()))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                if event.click_count() >= 2 {
+                if this.dialog.as_deref() == Some(open_id.as_str()) {
+                    return;
+                }
+                if event.click_count() >= 2 || !this.is_monday_task(&open_id) {
                     this.open_dialog(open_id.clone(), window, cx);
                 } else {
                     this.open_inspector(&open_id, cx);
@@ -1021,7 +1083,7 @@ impl KanbanBoard {
             .rounded(px(16.))
             .border_1()
             .border_color(if over { content(0.25) } else { content(0.08) })
-            .bg(content(if over { 0.06 } else { 0.03 }))
+            .bg(content(if over { 0.06 } else { COLUMN_FILL }))
             .overflow_hidden()
             // Today wears Blitzit's gradient along its top edge.
             .when(today, |d| {
@@ -1234,6 +1296,7 @@ impl KanbanBoard {
                     .width(width)
                     .gap(0.)
                     .priority(60)
+                    .when_some(self.cards.get(id).cloned(), |p, slot| p.ignore(slot))
                     .on_dismiss(move |_, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.dialog = None;
@@ -1280,9 +1343,10 @@ impl KanbanBoard {
                                     ),
                             )
                             .child(
-                                div()
-                                    .child(label("Notes"))
-                                    .child(field(self.dialog_notes.clone(), true)),
+                                div().child(label("Notes")).child(
+                                    field(self.dialog_notes.clone(), true)
+                                        .debug_selector(|| "kanban-dialog-notes".into()),
+                                ),
                             )
                             .child(
                                 div()
@@ -1295,9 +1359,13 @@ impl KanbanBoard {
                                             .hover(|s| s.bg(content(0.08)))
                                             .child(icon("trash", 14.).text_color(danger()))
                                             .child("Delete")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.remove(&remove, cx)
-                                            })),
+                                            .on_click(cx.listener(
+                                                move |this, event: &ClickEvent, _, cx| {
+                                                    if event.click_count() == 1 {
+                                                        this.remove(&remove, cx);
+                                                    }
+                                                },
+                                            )),
                                     )
                                     .child(div().flex_1())
                                     .child(
@@ -1305,10 +1373,14 @@ impl KanbanBoard {
                                             .text_color(content(0.7))
                                             .hover(|s| s.bg(content(0.08)))
                                             .child("Cancel")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.dialog = None;
-                                                cx.notify();
-                                            })),
+                                            .on_click(cx.listener(
+                                                |this, event: &ClickEvent, _, cx| {
+                                                    if event.click_count() == 1 {
+                                                        this.dialog = None;
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            )),
                                     )
                                     .child(
                                         button("kanban-dialog-save", "Save")
@@ -1316,9 +1388,13 @@ impl KanbanBoard {
                                             .text_color(ink)
                                             .hover(move |s| s.bg(content(0.85)).text_color(ink))
                                             .child("Save")
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| this.save_dialog(cx)),
-                                            ),
+                                            .on_click(cx.listener(
+                                                |this, event: &ClickEvent, _, cx| {
+                                                    if event.click_count() == 1 {
+                                                        this.save_dialog(cx);
+                                                    }
+                                                },
+                                            )),
                                     ),
                             ),
                     ),
@@ -1327,17 +1403,21 @@ impl KanbanBoard {
     }
 }
 
-/// The mark of a card made from a monday item; clicking it opens the item
-/// on monday.com (a click on the card opens it in the inspector).
+/// The mark of a card made from a tracker's item; clicking it opens the
+/// item in its tracker (a click on the card opens it in the inspector).
 fn source_badge(task: &str, source: TaskSource) -> AnyElement {
     let task = task.to_owned();
     let url = source.url.clone();
+    let provider = crate::sprint_board::provider_named(&source.provider);
+    let open = provider.map_or("Open the item", |p| {
+        crate::sprint_board::provider_labels(p).open_card
+    });
     let badge = div()
         .id("kanban-source")
         .debug_selector(move || format!("kanban-source-{task}"))
         .role(Role::Link)
-        .aria_label("Open in monday.com")
-        .tooltip(tip("Open in monday.com"))
+        .aria_label(open)
+        .tooltip(tip(open))
         .h(px(18.))
         .px_1p5()
         .rounded_sm()
@@ -1349,12 +1429,14 @@ fn source_badge(task: &str, source: TaskSource) -> AnyElement {
         .text_color(content(0.6))
         .hover(|s| s.bg(content(0.12)).text_color(content(1.)))
         .cursor_pointer()
-        .child(icon("inbox-monday", 10.).text_color(content(0.7)))
-        .child(if source.provider == "monday" {
-            "monday".to_owned()
-        } else {
-            source.provider.clone()
-        })
+        .child(
+            icon(
+                provider.map_or("inbox-monday", crate::sprint_board::provider_icon),
+                10.,
+            )
+            .text_color(content(0.7)),
+        )
+        .child(source.provider.clone())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .when(!url.is_empty(), |d| {
             d.on_click(move |_, _, cx| {

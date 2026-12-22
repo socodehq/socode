@@ -615,6 +615,21 @@ static CATALOG: &[Component] = &[
             ("onExit", P::Callback),
         ],
     ),
+    // A live agent conversation of the user's, drawn by the host (ui.md
+    // §7.6): its status, its latest reply as it streams, the tool running
+    // and any approval waiting, with the conversation's own controls.
+    c(
+        "AgentView",
+        Children::None,
+        &["session"],
+        &[
+            ("width", P::Length),
+            ("height", P::Length),
+            ("session", P::String),
+            ("composer", P::Bool),
+            ("onOpen", P::Callback),
+        ],
+    ),
     c(
         "CodeView",
         Children::None,

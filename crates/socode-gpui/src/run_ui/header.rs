@@ -10,6 +10,7 @@ use crate::{
         launch, settings,
     },
     popover::{MenuAction, MenuItem},
+    theme::{RunTint, run_tint},
 };
 use gpui::{App, KeyBinding, Window, actions};
 use socode_core::{
@@ -218,9 +219,9 @@ impl RunHeader {
         debug: bool,
         target: Option<&str>,
     ) -> HeaderAction {
-        let (id, icon, name, key) = match debug {
-            false => ("run-file", "play", "Run", RUN_KEY),
-            true => ("debug-file", "bug", "Debug", DEBUG_KEY),
+        let (id, icon, name, key, tint) = match debug {
+            false => ("run-file", "play", "Run", RUN_KEY, RunTint::Run),
+            true => ("debug-file", "bug", "Debug", DEBUG_KEY, RunTint::Debug),
         };
         let (clicked, listed, picked) = (doc.clone(), doc.clone(), doc.clone());
         let carets = carets.clone();
@@ -242,6 +243,7 @@ impl RunHeader {
                 });
             },
         )
+        .tinted(run_tint(tint))
         .with_menu(
             move |cx| {
                 let caret = carets.borrow().get(&listed.path).copied();

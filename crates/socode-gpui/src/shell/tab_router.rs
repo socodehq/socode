@@ -70,6 +70,11 @@ pub(super) enum ClosedTab {
         owner: i64,
         url: String,
     },
+    /// A mobile emulator, with the device it showed (reattached on reopen).
+    Emulator {
+        owner: i64,
+        device: Option<String>,
+    },
     /// An app view, Search or a Mono.
     View(TitleTab),
 }
@@ -463,6 +468,15 @@ impl Shell {
                 url: page.url.clone(),
             });
         }
+        if let Some(pane) = self.workspace.emulator_panes.get(&id) {
+            let device = (self.emulator_views.get(&id))
+                .and_then(|slot| slot.view.read(cx).device())
+                .or_else(|| pane.device.clone());
+            return Some(ClosedTab::Emulator {
+                owner: pane.owner,
+                device,
+            });
+        }
         (id > 0 && self.session_summaries.contains_key(&id)).then_some(ClosedTab::Session(id))
     }
 
@@ -474,6 +488,11 @@ impl Shell {
         let near = (self.workspace.group_tabs(id).into_iter())
             .filter(|member| *member != id)
             .collect();
+        self.remember_closed(scope, tab, near);
+    }
+
+    /// Puts `tab` on top of `scope`'s closed tabs.
+    pub(super) fn remember_closed(&mut self, scope: String, tab: ClosedTab, near: Vec<i64>) {
         let stack = self.closed_tabs.entry(scope).or_default();
         stack.retain(|entry| entry.tab != tab);
         stack.push(ClosedEntry { tab, near });
@@ -533,6 +552,12 @@ impl Shell {
                         view => view,
                     };
                     self.open_view_tab(view, how, window, cx);
+                }
+                ClosedTab::Emulator { owner, device } => {
+                    if !known(self, owner) || !self.emulator_available(cx) {
+                        continue;
+                    }
+                    self.reopen_emulator(owner, device, how, window, cx);
                 }
                 ClosedTab::Browser { owner, url } => {
                     if !known(self, owner) {

@@ -1,7 +1,10 @@
+use super::bookmarks::read_bookmarks;
 use super::cookies::{is_non_transplantable, read_cookies};
 use super::crypto::{decrypt, strip_host_hash, Decrypted};
 use super::fixtures::*;
 use super::logins::read_logins;
+use super::tabs::build::SessionFile;
+use super::tabs::{parse_session, read_tabs, Session};
 use super::*;
 
 fn login(origin: &str, user: &str, password: &str, created: i64, modified: i64) -> ImportedLogin {
@@ -242,6 +245,47 @@ fn a_version_24_value_without_its_host_hash_fails() {
 }
 
 #[test]
+fn a_value_stored_as_text_fails_alone_and_the_rest_are_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("Cookies");
+    write_cookies(
+        &db,
+        24,
+        &[
+            CookieRow::default(),
+            CookieRow {
+                name: "odd",
+                ..Default::default()
+            },
+            CookieRow {
+                name: "plain",
+                value: "kept",
+                ..Default::default()
+            },
+        ],
+    );
+    // Arc's database holds rows whose encrypted value has the storage
+    // class TEXT (SQLite columns take any), and ones kept in `value`.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute(
+        "UPDATE cookies SET encrypted_value = 'v10 not sixteen bytes' WHERE name = 'odd'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE cookies SET encrypted_value = '', value = 'kept' WHERE name = 'plain'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let read = read_cookies(&db, &key(), now()).unwrap();
+    let names: Vec<&str> = read.cookies.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["sid", "plain"]);
+    assert_eq!(read.cookies[1].value, "kept");
+    assert_eq!(read.failed, 1);
+}
+
+#[test]
 fn expired_app_bound_google_and_partitioned_cookies_are_skipped() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("Cookies");
@@ -389,6 +433,8 @@ fn read_profile_copies_reads_both_and_asks_the_keychain_once() {
         profile,
         cookies: true,
         passwords: true,
+        bookmarks: false,
+        tabs: false,
     };
     let data = read_profile_at(&request, &storage, now()).unwrap();
     assert_eq!(storage.times_asked(), 1);
@@ -418,6 +464,8 @@ fn read_profile_reports_keychain_and_missing_data_plainly() {
         profile: profile.clone(),
         cookies: true,
         passwords: false,
+        bookmarks: false,
+        tabs: false,
     };
     let denied = FakeStorage::failing(KeychainError::Denied);
     let error = read_profile_at(&request, &denied, now()).unwrap_err();
@@ -535,4 +583,493 @@ fn the_summary_says_what_was_skipped_and_why() {
         summary.lines(),
         ["Cookies: 10 imported, 5 skipped (3 Google, 2 expired), 1 failed"]
     );
+}
+
+// ---- tabs -----------------------------------------------------------
+
+fn tab(url: &str, title: &str, pinned: bool) -> ImportedTab {
+    ImportedTab {
+        url: url.into(),
+        title: title.into(),
+        pinned,
+    }
+}
+
+fn tabs_of(file: &SessionFile) -> TabRead {
+    match parse_session(&file.0) {
+        Session::Tabs(read) => read,
+        other => panic!("not a session: {other:?}"),
+    }
+}
+
+#[test]
+fn the_last_session_gives_each_open_tab_its_shown_page_in_window_order() {
+    let file = SessionFile::new(3)
+        .window_type(1, 0)
+        // The second tab of the window first: the place decides, not the id.
+        .tab(1, 11, 1)
+        .page(11, 0, "https://b.example/", "B")
+        .tab(1, 10, 0)
+        .page(10, 0, "https://a.example/first", "First")
+        .page(10, 1, "https://a.example/second", "Second \u{15f}")
+        .page(10, 2, "https://a.example/third", "Third")
+        .shown(10, 1)
+        .pinned(10)
+        // Not web pages.
+        .tab(1, 12, 2)
+        .page(12, 0, "chrome://newtab/", "New Tab")
+        // A tab with no page yet.
+        .tab(1, 13, 3)
+        // An app's window (not a normal one) and a closed window.
+        .window_type(2, 1)
+        .tab(2, 20, 0)
+        .page(20, 0, "https://app.example/", "App")
+        .tab(3, 30, 0)
+        .page(30, 0, "https://closed-window.example/", "Gone")
+        .marker()
+        // After the initial state: a navigation, a new tab and two closes.
+        .page(11, 1, "https://b.example/next", "B next")
+        .shown(11, 1)
+        .tab(1, 14, 4)
+        .page(14, 0, "http://new.example/", "")
+        .tab(1, 15, 5)
+        .page(15, 0, "https://closed-tab.example/", "Gone")
+        .tab_closed(15)
+        .window_closed(3);
+    let read = tabs_of(&file);
+    assert_eq!(
+        read.tabs,
+        [
+            tab("https://a.example/second", "Second \u{15f}", true),
+            tab("https://b.example/next", "B next", false),
+            tab("http://new.example/", "", false),
+        ]
+    );
+    assert_eq!(read.skipped_unsupported, 1);
+}
+
+#[test]
+fn pruned_history_moves_the_shown_page_as_chromium_does() {
+    let pages = |file: SessionFile| {
+        file.tab(1, 10, 0)
+            .page(10, 0, "https://a.example/0", "0")
+            .page(10, 1, "https://a.example/1", "1")
+            .page(10, 2, "https://a.example/2", "2")
+            .page(10, 3, "https://a.example/3", "3")
+    };
+    // The two oldest pages go: the shown one keeps its page, two lower.
+    let file = pages(SessionFile::new(3))
+        .shown(10, 3)
+        .marker()
+        .pruned(10, 0, 2);
+    assert_eq!(tabs_of(&file).tabs[0].url, "https://a.example/3");
+    // The shown page goes: the one before the gap is shown.
+    let file = pages(SessionFile::new(3))
+        .shown(10, 2)
+        .marker()
+        .pruned(10, 1, 2);
+    assert_eq!(tabs_of(&file).tabs[0].url, "https://a.example/0");
+    // A page written again at an index replaces the one there.
+    let file = pages(SessionFile::new(3)).shown(10, 3).marker().page(
+        10,
+        3,
+        "https://a.example/redirected",
+        "R",
+    );
+    assert_eq!(tabs_of(&file).tabs[0].url, "https://a.example/redirected");
+}
+
+#[test]
+fn a_session_needs_its_marker_and_survives_a_cut_off_tail() {
+    let whole = SessionFile::new(3)
+        .tab(1, 10, 0)
+        .page(10, 0, "https://a.example/", "A")
+        .marker();
+    // The browser is appending a command: the tail is cut off.
+    let mut cut = SessionFile::new(3)
+        .tab(1, 10, 0)
+        .page(10, 0, "https://a.example/", "A")
+        .marker()
+        .tab(1, 11, 1)
+        .page(11, 0, "https://b.example/", "B");
+    cut.0.truncate(cut.0.len() - 9);
+    assert_eq!(tabs_of(&cut).tabs, tabs_of(&whole).tabs);
+    let unmarked = SessionFile::new(3)
+        .tab(1, 10, 0)
+        .page(10, 0, "https://a.example/", "A");
+    assert_eq!(parse_session(&unmarked.0), Session::Invalid);
+    assert_eq!(
+        parse_session(&SessionFile::new(5).marker().0),
+        Session::Encrypted
+    );
+    assert_eq!(
+        parse_session(&SessionFile::new(1).marker().0),
+        Session::Invalid
+    );
+    assert_eq!(parse_session(b"not a session"), Session::Invalid);
+    assert_eq!(parse_session(b""), Session::Invalid);
+
+    // The newest file with a marker is the last session.
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(read_tabs(dir.path()).unwrap(), TabRead::default());
+    whole.write(dir.path(), 100);
+    SessionFile::new(3)
+        .tab(1, 10, 0)
+        .page(10, 0, "https://newer.example/", "Newer")
+        .marker()
+        .write(dir.path(), 200);
+    unmarked.write(dir.path(), 300);
+    std::fs::write(dir.path().join("Sessions/Tabs_400"), b"SNSS").unwrap();
+    let read = read_tabs(dir.path()).unwrap();
+    assert_eq!(read.tabs, [tab("https://newer.example/", "Newer", false)]);
+    // Only an encrypted session: said, not failed.
+    let dir = tempfile::tempdir().unwrap();
+    SessionFile::new(5).marker().write(dir.path(), 100);
+    let read = read_tabs(dir.path()).unwrap();
+    assert!(read.encrypted && read.tabs.is_empty());
+}
+
+#[test]
+fn an_encrypted_copy_beside_the_session_is_fine_but_a_newer_one_alone_is_said() {
+    const HOUR: i64 = 3_600_000_000;
+    let session = |url: &str| {
+        SessionFile::new(3)
+            .tab(1, 10, 0)
+            .page(10, 0, url, "A")
+            .marker()
+    };
+    let encrypted = |dir: &std::path::Path, time: i64| {
+        std::fs::create_dir_all(dir.join("Sessions_Encrypted")).unwrap();
+        std::fs::write(
+            dir.join(format!("Sessions_Encrypted/Session_{time}")),
+            SessionFile::new(5).0,
+        )
+        .unwrap();
+    };
+    // Chromium writes both copies of a session moments apart: the clear
+    // one is current.
+    let dir = tempfile::tempdir().unwrap();
+    session("https://now.example/").write(dir.path(), 10 * HOUR);
+    encrypted(dir.path(), 10 * HOUR + 5);
+    let read = read_tabs(dir.path()).unwrap();
+    assert_eq!(read.tabs.len(), 1);
+    assert!(!read.encrypted);
+    // Only the encrypted copy went on: the clear one is from an old
+    // session, and its tabs are not opened.
+    encrypted(dir.path(), 40 * HOUR);
+    let read = read_tabs(dir.path()).unwrap();
+    assert!(read.tabs.is_empty() && read.encrypted);
+    // No clear session at all.
+    let dir = tempfile::tempdir().unwrap();
+    encrypted(dir.path(), 10 * HOUR);
+    let read = read_tabs(dir.path()).unwrap();
+    assert!(read.tabs.is_empty() && read.encrypted);
+}
+
+#[test]
+fn tabs_alone_need_no_keychain_and_come_with_the_rest() {
+    let home = tempfile::tempdir().unwrap();
+    let root = SourceBrowser::Chrome.user_data_dir(home.path());
+    write_local_state(&root, &[("Default", "Me")]);
+    SessionFile::new(3)
+        .tab(1, 10, 0)
+        .page(10, 0, "https://a.example/", "A")
+        .marker()
+        .write(&root.join("Default"), 100);
+    let profile = discover(home.path()).remove(0).profiles.remove(0);
+    assert!(profile.has_tabs && !profile.has_cookies);
+    let storage = FakeStorage::failing(KeychainError::Denied);
+    let request = ImportRequest {
+        profile,
+        cookies: true,
+        passwords: true,
+        bookmarks: false,
+        tabs: true,
+    };
+    let data = read_profile_at(&request, &storage, now()).unwrap();
+    assert_eq!(storage.times_asked(), 0);
+    assert_eq!(data.tabs.as_ref().unwrap().tabs.len(), 1);
+    assert_eq!(data.cookies, Some(CookieRead::default()));
+    let mut summary = ImportSummary::of_read(&data);
+    summary.tabs_opened = 1;
+    assert_eq!(summary.lines()[2], "Tabs: 1 opened");
+    // With cookies there too, one read brings both.
+    write_cookies(
+        &root.join("Default/Network/Cookies"),
+        24,
+        &[CookieRow::default()],
+    );
+    let storage = FakeStorage::ok();
+    let data = read_profile_at(&request, &storage, now()).unwrap();
+    assert_eq!(storage.times_asked(), 1);
+    assert_eq!(data.cookies.as_ref().unwrap().cookies.len(), 1);
+    assert_eq!(data.tabs.as_ref().unwrap().tabs.len(), 1);
+    // Not asked for: not read.
+    let no_tabs = ImportRequest {
+        tabs: false,
+        ..request.clone()
+    };
+    assert!(read_profile_at(&no_tabs, &storage, now())
+        .unwrap()
+        .tabs
+        .is_none());
+}
+
+// ---- bookmarks ------------------------------------------------------
+
+fn page(title: &str, url: &str) -> ImportedBookmark {
+    ImportedBookmark::Page {
+        title: title.into(),
+        url: url.into(),
+    }
+}
+
+fn folder(title: &str, children: Vec<ImportedBookmark>) -> ImportedBookmark {
+    ImportedBookmark::Folder {
+        title: title.into(),
+        children,
+    }
+}
+
+fn write_bookmarks(profile_dir: &std::path::Path, roots: serde_json::Value) {
+    std::fs::create_dir_all(profile_dir).unwrap();
+    let file = serde_json::json!({ "checksum": "x", "roots": roots, "version": 1 });
+    std::fs::write(profile_dir.join("Bookmarks"), file.to_string()).unwrap();
+}
+
+fn chrome_bookmarks() -> serde_json::Value {
+    let url =
+        |name: &str, url: &str| serde_json::json!({ "type": "url", "name": name, "url": url });
+    serde_json::json!({
+        "bookmark_bar": { "type": "folder", "name": "Bookmarks bar", "children": [
+            url("Mail", "https://mail.example/"),
+            { "type": "folder", "name": "Work", "children": [
+                url("Docs \u{15f}", "https://docs.example/a?b=1"),
+                url("Bookmarklet", "javascript:alert(1)"),
+                { "type": "folder", "name": "Empty", "children": [] },
+            ]},
+            url("Settings", "chrome://settings/"),
+        ]},
+        "other": { "type": "folder", "name": "Other bookmarks", "children": [
+            url("Later", "http://later.example/"),
+        ]},
+        "synced": { "type": "folder", "name": "Mobile bookmarks", "children": [] },
+    })
+}
+
+#[test]
+fn bookmarks_keep_their_folders_and_order_and_leave_out_what_is_not_a_web_page() {
+    let dir = tempfile::tempdir().unwrap();
+    write_bookmarks(dir.path(), chrome_bookmarks());
+    let read = read_bookmarks(&dir.path().join("Bookmarks")).unwrap();
+    assert_eq!(
+        read.bookmarks,
+        [
+            page("Mail", "https://mail.example/"),
+            folder(
+                "Work",
+                vec![
+                    page("Docs \u{15f}", "https://docs.example/a?b=1"),
+                    folder("Empty", vec![]),
+                ]
+            ),
+            // The other roots that hold something, as folders of their name.
+            folder(
+                "Other bookmarks",
+                vec![page("Later", "http://later.example/")]
+            ),
+        ]
+    );
+    assert_eq!((read.pages, read.skipped_unsupported), (3, 2));
+    // Not a bookmarks file.
+    std::fs::write(dir.path().join("Bookmarks"), b"{ not json").unwrap();
+    assert!(matches!(
+        read_bookmarks(&dir.path().join("Bookmarks")),
+        Err(ImportError::Unreadable(_))
+    ));
+    std::fs::write(dir.path().join("Bookmarks"), b"{}").unwrap();
+    assert!(matches!(
+        read_bookmarks(&dir.path().join("Bookmarks")),
+        Err(ImportError::Unreadable(_))
+    ));
+}
+
+#[test]
+fn bookmarks_alone_need_no_keychain() {
+    let home = tempfile::tempdir().unwrap();
+    let root = SourceBrowser::Chrome.user_data_dir(home.path());
+    write_local_state(&root, &[("Default", "Me")]);
+    write_bookmarks(&root.join("Default"), chrome_bookmarks());
+    let profile = discover(home.path()).remove(0).profiles.remove(0);
+    assert!(profile.has_bookmarks && !profile.has_tabs && !profile.has_cookies);
+    let storage = FakeStorage::failing(KeychainError::Denied);
+    let request = ImportRequest {
+        profile,
+        cookies: true,
+        passwords: true,
+        bookmarks: true,
+        tabs: true,
+    };
+    let data = read_profile_at(&request, &storage, now()).unwrap();
+    assert_eq!(storage.times_asked(), 0);
+    assert_eq!(data.bookmarks.as_ref().unwrap().pages, 3);
+    let mut summary = ImportSummary::of_read(&data);
+    summary.bookmarks_added = 2;
+    assert!(summary
+        .lines()
+        .contains(&"Bookmarks: 2 added, 1 already there, 2 skipped (not web pages)".to_owned()));
+    // Not asked for: not read; and asked of a profile without any: none.
+    let without = ImportRequest {
+        bookmarks: false,
+        ..request.clone()
+    };
+    assert!(matches!(
+        read_profile_at(&without, &storage, now()),
+        Err(ImportError::ProfileMissing(_))
+    ));
+}
+
+#[test]
+fn arcs_bookmarks_are_its_sidebar_favorites_and_each_spaces_pinned_tabs() {
+    let home = tempfile::tempdir().unwrap();
+    let root = SourceBrowser::Arc.user_data_dir(home.path());
+    write_local_state(&root, &[("Default", "Me"), ("Profile 1", "Work")]);
+    std::fs::create_dir_all(root.join("Profile 1")).unwrap();
+    // What Arc once imported from another browser: not the sidebar.
+    write_bookmarks(&root.join("Default"), chrome_bookmarks());
+    let tab = |id: &str, title: Option<&str>, saved: &str, url: &str| {
+        serde_json::json!({ "id": id, "title": title, "childrenIds": [],
+            "data": { "tab": { "savedTitle": saved, "savedURL": url } } })
+    };
+    let group = |id: &str, kind: &str, title: Option<&str>, children: &[&str]| {
+        serde_json::json!({ "id": id, "title": title, "childrenIds": children,
+            "data": { kind: {} } })
+    };
+    let mut items = Vec::new();
+    for item in [
+        group("fav", "itemContainer", None, &["f1"]),
+        tab("f1", None, "Mail", "https://mail.example/"),
+        group(
+            "pin-a",
+            "itemContainer",
+            None,
+            &["a1", "folder", "a2", "gone"],
+        ),
+        tab("a1", Some("Renamed"), "Docs", "https://docs.example/"),
+        group(
+            "folder",
+            "list",
+            Some("Work \u{15f}"),
+            &["w1", "split", "w3"],
+        ),
+        tab("w1", None, "Wiki", "https://wiki.example/"),
+        group("split", "splitView", None, &["s1", "s2"]),
+        tab("s1", None, "Left", "https://left.example/"),
+        tab("s2", None, "Right", "https://right.example/"),
+        tab("w3", None, "Settings", "arc://settings"),
+        tab("a2", None, "", "https://untitled.example/"),
+        group("open-a", "itemContainer", None, &["o1"]),
+        tab("o1", None, "Open", "https://open.example/"),
+        group("pin-b", "itemContainer", None, &[]),
+        group("pin-work", "itemContainer", None, &["k1"]),
+        tab("k1", None, "Job", "https://job.example/"),
+        // Items that name each other end, and do not hang the read.
+        group("pin-loop", "itemContainer", None, &["loop"]),
+        group("loop", "list", Some("Loop"), &["loop"]),
+    ] {
+        items.push(item["id"].clone());
+        items.push(item);
+    }
+    let default = serde_json::json!({ "default": true });
+    let work = serde_json::json!({ "custom": { "_0": { "directoryBasename": "Profile 1" } } });
+    let sidebar = serde_json::json!({ "sidebar": { "containers": [
+        { "global": {} },
+        {
+            "topAppsContainerIDs": [default, "fav"],
+            "spaces": [
+                "space-a",
+                { "id": "space-a", "title": "Home", "profile": default,
+                  "newContainerIDs": [{ "pinned": {} }, "pin-a",
+                      { "unpinned": { "_0": { "shared": {} } } }, "open-a"] },
+                "space-b",
+                { "id": "space-b", "title": "Empty", "profile": default,
+                  "newContainerIDs": [{ "pinned": {} }, "pin-b"] },
+                "space-work",
+                // An older file: the word, then the container.
+                { "id": "space-work", "title": "", "profile": work,
+                  "containerIDs": ["unpinned", "open-a", "pinned", "pin-work"] },
+                "space-loop",
+                { "id": "space-loop", "title": "Loop", "profile": work,
+                  "newContainerIDs": [{ "pinned": {} }, "pin-loop"] },
+            ],
+            "items": items,
+        },
+    ] } });
+    std::fs::write(
+        root.parent().unwrap().join("StorableSidebar.json"),
+        sidebar.to_string(),
+    )
+    .unwrap();
+
+    let profiles = discover(home.path()).remove(0).profiles;
+    assert!(profiles.iter().all(|profile| profile.has_bookmarks));
+    let request = |profile: &SourceProfile| ImportRequest {
+        profile: profile.clone(),
+        cookies: false,
+        passwords: false,
+        bookmarks: true,
+        tabs: false,
+    };
+    let storage = FakeStorage::ok();
+    let read = read_profile_at(&request(&profiles[0]), &storage, now())
+        .unwrap()
+        .bookmarks
+        .unwrap();
+    // As the sidebar is: the Favorites, and the one Space's pinned tabs
+    // and folders with no folder around them.
+    assert!(read.sidebar);
+    assert_eq!(read.favorites, [page("Mail", "https://mail.example/")]);
+    assert_eq!(
+        read.bookmarks,
+        [
+            // The user's name for a tab wins over the page's.
+            page("Renamed", "https://docs.example/"),
+            folder(
+                "Work \u{15f}",
+                vec![
+                    page("Wiki", "https://wiki.example/"),
+                    page("Left", "https://left.example/"),
+                    page("Right", "https://right.example/"),
+                ]
+            ),
+            page("", "https://untitled.example/"),
+        ]
+    );
+    assert_eq!((read.pages, read.skipped_unsupported), (6, 1));
+    // The other profile gets its own Spaces, a folder each since two have
+    // pinned tabs, and no Favorites of the first.
+    let read = read_profile_at(&request(&profiles[1]), &storage, now())
+        .unwrap()
+        .bookmarks
+        .unwrap();
+    assert_eq!(read.pages, 1);
+    assert!(read.favorites.is_empty());
+    assert!(matches!(
+        &read.bookmarks[0],
+        ImportedBookmark::Folder { title, children }
+            if title == "Space" && children == &[page("Job", "https://job.example/")]
+    ));
+    assert!(
+        matches!(&read.bookmarks[1], ImportedBookmark::Folder { title, .. } if title == "Loop")
+    );
+    assert_eq!(storage.times_asked(), 0);
+    // Another browser with a file of that name beside it reads its own
+    // Bookmarks file, and an Arc without a sidebar falls back to it.
+    std::fs::remove_file(root.parent().unwrap().join("StorableSidebar.json")).unwrap();
+    let read = read_profile_at(&request(&profiles[0]), &storage, now())
+        .unwrap()
+        .bookmarks
+        .unwrap();
+    assert_eq!(read.pages, 3);
+    assert!(!read.sidebar);
 }

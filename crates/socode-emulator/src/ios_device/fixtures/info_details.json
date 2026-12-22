@@ -1,0 +1,268 @@
+{
+  "info": {
+    "arguments": [
+      "devicectl",
+      "device",
+      "info",
+      "details",
+      "--device",
+      "00008140-0000000000000001",
+      "--json-output",
+      "/tmp/socode-devicectl/details.json",
+      "--quiet",
+      "--timeout",
+      "30"
+    ],
+    "commandType": "devicectl.device.info.details",
+    "environment": {},
+    "jsonVersion": 5,
+    "outcome": "success",
+    "version": "651.32"
+  },
+  "result": {
+    "_deprecationNotice": {
+      "deprecatedFields": [
+        "hardwareProperties",
+        "deviceProperties",
+        "connectionProperties"
+      ],
+      "message": "The 'hardwareProperties', 'deviceProperties', 'connectionProperties' fields are deprecated and will be removed in a future release. Use the 'properties' dictionary instead.",
+      "replacement": "properties"
+    },
+    "capabilities": [
+      {
+        "featureIdentifier": "com.apple.coredevice.feature.acquireusageassertion",
+        "name": "Acquire Usage Assertion"
+      },
+      {
+        "featureIdentifier": "com.apple.dt.serviceconnection.create",
+        "name": "Create Service Connection"
+      },
+      {
+        "featureIdentifier": "com.apple.dt.servicesocket.create",
+        "name": "Create Service Socket"
+      },
+      {
+        "featureIdentifier": "com.apple.coredevice.feature.disconnectdevice",
+        "name": "Disconnect from Device"
+      },
+      {
+        "featureIdentifier": "com.apple.coredevice.feature.enableddiservices",
+        "name": "Enable Developer Disk Image Services"
+      },
+      {
+        "featureIdentifier": "com.apple.coredevice.feature.fetchdyldsharecache",
+        "name": "Fetch dyld Shared Cache Files"
+      },
+      {
+        "featureIdentifier": "com.apple.coredevice.feature.getlockstate",
+        "name": "Get Lock State"
+      },
+      {
+        "featureIdentifier": "com.apple.coredevice.feature.installapp",
+        "name": "Install Application"
+      },
+      {
+        "featureIdentifier": "com.apple.coredevice.feature.default.user.credentials",
+        "name": "Modify Credentials for Default Users for a Device"
+      },
+      {
+        "featureIdentifier": "com.apple.coredevice.feature.tags",
+        "name": "Modify Tags"
+      },
+      {
+        "featureIdentifier": "com.apple.dt.customer.postdarwinnotification",
+        "name": "Post Darwin Notification"
+      },
+      {
+        "featureIdentifier": "com.apple.coredevice.feature.provisioningprofiles",
+        "name": "Provisioning Profile Management"
+      },
+      {
+        "featureIdentifier": "com.apple.dt.profile",
+        "name": "Service Hub Profile"
+      },
+      {
+        "featureIdentifier": "com.apple.coredevice.feature.servicexpcpeerconnection",
+        "name": "Service XPC Peer Connection"
+      },
+      {
+        "featureIdentifier": "com.apple.coredevice.feature.unpairdevice",
+        "name": "Unpair Device"
+      },
+      {
+        "featureIdentifier": "com.apple.coredevice.feature.viewdevicescreen",
+        "name": "View Device Screen"
+      }
+    ],
+    "connectionProperties": {
+      "authenticationType": "manualPairing",
+      "isMobileDeviceOnly": false,
+      "lastConnectionDate": "2026-12-19T22:29:00.000Z",
+      "localHostnames": [
+        "Test-iPhone.coredevice.local",
+        "11111111-2222-4333-8444-555555555555.coredevice.local",
+        "00008140-0000000000000001.coredevice.local"
+      ],
+      "pairingState": "paired",
+      "potentialHostnames": [
+        "Test-iPhone.coredevice.local",
+        "11111111-2222-4333-8444-555555555555.coredevice.local",
+        "00008140-0000000000000001.coredevice.local"
+      ],
+      "transportType": "localNetwork",
+      "tunnelIPAddress": "fd00::1",
+      "tunnelState": "connected",
+      "tunnelTransportProtocol": "tcp"
+    },
+    "deviceProperties": {
+      "bootState": "booted",
+      "ddiServicesAvailable": false,
+      "developerModeStatus": "enabled",
+      "hasInternalOSBuild": false,
+      "name": "Test iPhone",
+      "osBuildUpdate": "24A437",
+      "osVersionNumber": "27.0",
+      "screenViewingURL": "devices://device/open?id=11111111-2222-4333-8444-555555555555"
+    },
+    "hardwareProperties": {
+      "cpuType": {
+        "name": "arm64e",
+        "subType": -2147483646,
+        "type": 16777228
+      },
+      "deviceType": "iPhone",
+      "ecid": 1000000000000001,
+      "hardwareModel": "D93AP",
+      "isProductionFused": true,
+      "marketingName": "iPhone 16 Pro",
+      "platform": "iOS",
+      "productType": "iPhone17,1",
+      "reality": "physical",
+      "serialNumber": "TESTSERIAL",
+      "supportedCPUTypes": [
+        {
+          "name": "arm64e",
+          "subType": -2147483646,
+          "type": 16777228
+        },
+        {
+          "name": "arm64",
+          "subType": 0,
+          "type": 16777228
+        }
+      ],
+      "supportedDeviceFamilies": [
+        1
+      ],
+      "thinningProductType": "iPhone17,1",
+      "udid": "00008140-0000000000000001"
+    },
+    "identifier": "11111111-2222-4333-8444-555555555555",
+    "properties": {
+      "connection": {
+        "authenticationType": "manualPairing",
+        "lastConnectionDate": 819412140,
+        "pairingState": "paired",
+        "screenViewingURL": {
+          "relative": "devices://device/open?id=11111111-2222-4333-8444-555555555555"
+        },
+        "state": "connected",
+        "transportType": "localNetwork",
+        "tunnelIPAddressString": "fd00::1",
+        "tunnelTransportProtocol": "tcp"
+      },
+      "hardware": {
+        "cpuType": {
+          "subtype": 18446744071562067970,
+          "type": 16777228
+        },
+        "deviceType": "iPhone",
+        "ecid": 1000000000000001,
+        "marketingName": "iPhone 16 Pro",
+        "platform": "iOS",
+        "productType": "iPhone17,1",
+        "reality": "physical",
+        "serialNumber": "TESTSERIAL",
+        "supportedCPUTypes": [
+          {
+            "subtype": 18446744071562067970,
+            "type": 16777228
+          },
+          {
+            "subtype": 0,
+            "type": 16777228
+          }
+        ],
+        "supportedDeviceFamilies": [
+          1
+        ],
+        "thinningProductType": "iPhone17,1",
+        "udid": "00008140-0000000000000001"
+      },
+      "software": {
+        "osBuildVersions": {
+          "buildVersion": {
+            "majorLetterComponent": "A",
+            "majorNumberComponent": 24,
+            "name": "24A437",
+            "revisionVersion": {
+              "components": [
+                24,
+                1,
+                437,
+                0,
+                0
+              ],
+              "originalComponentsCount": 5,
+              "stringValue": "24.1.437.0.0"
+            },
+            "trainProgram": "iOS",
+            "updateNumberComponent": 437
+          },
+          "supplementalBuildVersion": {
+            "majorLetterComponent": "A",
+            "majorNumberComponent": 24,
+            "name": "24A437",
+            "revisionVersion": {
+              "components": [
+                24,
+                1,
+                437,
+                0,
+                0
+              ],
+              "originalComponentsCount": 5,
+              "stringValue": "24.1.437.0.0"
+            },
+            "trainProgram": "iOS",
+            "updateNumberComponent": 437
+          }
+        },
+        "osVersionNumber": {
+          "components": [
+            27,
+            0,
+            0,
+            0,
+            0
+          ],
+          "originalComponentsCount": 2,
+          "stringValue": "27.0"
+        }
+      },
+      "state": {
+        "bootState": "booted",
+        "developerModeStatus": {
+          "enabled": {
+            "mode": 1
+          }
+        },
+        "name": "Test iPhone",
+        "preparednessState": 1
+      }
+    },
+    "propertyDisplayNames": null,
+    "visibilityClass": "default"
+  }
+}

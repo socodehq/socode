@@ -1,9 +1,11 @@
 //! `agents.*` host methods (docs/native/plugins/host-api.md §3).
 //!
 //! `agents.providers` is answered here; the rest need the shell's sessions
-//! and are served by `shell/plugin_agents.rs`, which also emits
-//! `agent.statusChanged`. Plugins see sessions, their metadata and status,
-//! never conversation contents (security.md).
+//! (or its focused project, for `agents.ask`) and are served by
+//! `shell/plugin_agents.rs`, which also emits `agent.statusChanged` and
+//! `agent.turnFinished`. Plugins see sessions, their metadata and status;
+//! conversation contents only through `agents.transcript`, which needs
+//! `agent:transcripts` (security.md).
 
 use gpui::App;
 use serde_json::{Value, json};
@@ -15,7 +17,9 @@ use super::Request;
 pub(super) fn call(request: Request, cx: &mut App) {
     match request.method.as_str() {
         "agents.providers" => providers(request, cx),
-        "agents.sessions" | "agents.launch" | "agents.send" => on_shell(request, cx),
+        "agents.sessions" | "agents.launch" | "agents.send" | "agents.transcript"
+        | "agents.stop" | "agents.archive" | "agents.focus" | "agents.ask" | "agents.usage"
+        | "agents.limits" => on_shell(request, cx),
         _ => request.unknown(),
     }
 }

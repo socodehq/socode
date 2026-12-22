@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 1,
+  "id": "hello-web-panel",
+  "name": "Hello Web Panel",
+  "version": "0.1.0",
+  "description": "A web plugin with no program of its own: a dock panel drawn from its HTML page, with a counter that the page keeps in its own storage.",
+  "categories": ["other"],
+  "engines": { "socode": ">=0.1.0" },
+  "execution": "web",
+  "contributes": {
+    "panels": [
+      { "id": "counter", "title": "Counter", "icon": "rocket", "area": "dock", "entry": "panel.html" }
+    ]
+  }
+}

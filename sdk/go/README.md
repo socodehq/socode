@@ -70,6 +70,24 @@ func main() {
   declared in the manifest (commands in `contributes.commands`, events in
   `contributes.events`, views in `contributes.modes` or
   `contributes.panels`), or SOCode stops the plugin.
+- Commands get their `args` (a button's place and target). A
+  `CommandWithAnswer(id, fn)` handler answers a `socode.CommandAnswer`
+  whose `InsertText` is inserted where the command ran (composer and editor
+  buttons) and whose `Message` shows as a notice.
+- What SOCode asks the plugin besides commands, events and views, each
+  declared in the manifest as well:
+
+  | Register | Manifest | Request | Handler answers |
+  |---|---|---|---|
+  | `Hook(name, fn)` | `contributes.hooks` | `hook.run` | `socode.HookAnswer{}` (continue), `{Changes: ...}`, or `socode.Deny(reason)`; `ctx` ends at the hook's deadline |
+  | `Tool(name, fn)` | `contributes.agentTools` | `tool.call` | `socode.TextResult(text)` or a `ToolResult`; an error becomes a result with `IsError` |
+  | `Service(id, fn)` | `contributes.services` | `service.call` | any JSON value; `caller` is the calling plugin's key |
+  | `Provider(kind, fn)` | `contributes.editorProviders` | `provider.request` | the kind's result (`{"markdown": ...}` for `hover`, ...) |
+  | `PanelMessage(id, fn)` | `contributes.panels` (with `entry`) | `panel.message` | any JSON value, sent back to the page |
+
+  The `ready` answer lists them under `hooks`, `agentTools`, `services`,
+  `providers` and `panels`. Agent tool input and plugin output are
+  untrusted: an agent wrote the input, and agents read the output as data.
 - Each host request runs on its own goroutine with a `context.Context` that
   is cancelled when SOCode cancels the call (`cancel`), when the call times
   out on the host's side, or when the plugin stops. Return `ctx.Err()` and
@@ -101,14 +119,20 @@ func main() {
 | `h.Settings` | `Get(key)`, `Values()` |
 | `h.Notifications` | `Show` |
 | `h.Clipboard` | `Write` (needs a user gesture) |
-| `h.Workspace` | `ReadContext`, `OpenFile`, `Reveal`, `OpenURL` |
+| `h.Workspace` | `ReadContext`, `OpenFile`, `Reveal`, `OpenURL`, `Worktrees`; `CreateWorktree`, `MergeWorktree`, `RemoveWorktree` (`workspace:worktrees`; a forced remove asks the user, and their no is `not_permitted`) |
 | `h.Project` | `List` |
 | `h.StatusItem` | `Update` (items declared in `contributes.statusItems`) |
 | `h.Terminal` | `Open`, `List`, `Send`, `Read`, `Focus`, `Close` |
 | `h.Run` | `List`, `Start`, `Output`, `Stop` |
 | `h.Code` | `Diagnostics`, `Symbols`, `Definition`, `References`, `Hover` |
 | `h.Editor` | `Documents`, `Read`, `Edit`, `Decorate` |
-| `h.Agents` | `Providers`, `Sessions`, `Launch`, `Send` |
+| `h.Agents` | `Providers`, `Sessions`, `Launch` (in a `NewWorktree`, with a `Model`, `Access`, `Plan`, `Title`), `Send`, `Ask`, `Transcript`; `Stop`, `Archive`, `Focus` (`agent:control`); `OnTurnFinished(fn)` registers a typed `agent.turnFinished` handler |
+| `h.Browser` | `Tabs`, `Read`, `Snapshot` (`browser:read`); `Goto`, `Click`, `Fill`, `Press`, `Eval` (`browser:control`) |
+| `h.DB` | `Sources`, `Query` (`db:read`); `Execute` (`db:write`, the user approves each write) |
+| `h.App` | `Themes`, `Theme`; `SetTheme`, `Settings`, `SetSettings` (`app:settings`) |
+| `h.Plugins` | `List`; `Call(plugin, service, input, &result)` (`plugins:call` naming the plugin) |
+| `h.Panel` | `Post(view, message)` to one of the plugin's own HTML panels |
+| `h.Git` | `Diff(checkout, base)`: changed files and a unified patch (cut at 1 MiB), against `HEAD` or the merge base with `base` |
 
 Each needs its capability in the manifest. `h.Call(ctx, method, params,
 &result)` calls any method by name. `fs.*`, `net.fetch` and `process.run`
@@ -199,7 +223,8 @@ h.View("dashboard", func(v *socode.View) socode.Renderer {
 - **Nodes.** `socode.N(type, socode.P{...}, children...)` builds any
   component; helpers cover the common ones: `Stack`, `Row`, `Text`,
   `Heading`, `Badge`, `Button`, `Input`, `Switch`, `Select`, `Tabs`/`Tab`,
-  `KeyValue`, `Callout`, `EmptyState`, `List`/`ListItem`, `Table`, `LogView`.
+  `KeyValue`, `Callout`, `EmptyState`, `List`/`ListItem`, `Table`, `LogView`,
+  `AgentView` (a live agent conversation).
   Children are nodes or strings; nil children are skipped
   (`socode.If(cond, node)`). Give nodes a key (`.WithKey("k")` or
   `P{"key": "k"}`) wherever siblings come and go: keys keep patches small and
@@ -273,7 +298,7 @@ it draws; without credit a log stream keeps the newest 1 MiB and sends a
 streams (`StreamBytes`, `Bytes`, or use the stream as an `io.Writer`) keep
 the newest 1 MiB. `s.Context()` ends when the stream ends or is cancelled.
 
-## Not yet
+## Requests without a handler
 
-Agent tools (`tool.call`) and hooks (`hook.run`) come with later phases;
-the SDK answers their requests with `unknown_method`.
+A request for a hook, tool, service, provider kind or panel the plugin did
+not register is answered with `unknown_method`.

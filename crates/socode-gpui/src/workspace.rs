@@ -244,6 +244,15 @@ pub(crate) struct Workspace {
         serialize_with = "saved_browser_panes"
     )]
     pub browser_panes: HashMap<i64, BrowserPane>,
+    /// Mobile emulator panes, by their negative pane IDs. Like browser panes,
+    /// each borrows its owner session's project and worktree scope; one per
+    /// scope. A pane shown in its own window (B15) stays here without a tab.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub emulator_panes: HashMap<i64, EmulatorPane>,
+    /// Where each device's separate emulator window was last, by device id:
+    /// `[x, y, width, height]` in points.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub emulator_window_bounds: HashMap<String, [f32; 4]>,
     /// App views, Search and Monos as panes, by their negative pane IDs.
     /// They have no owner session. `TitleTab::ProjectApp` never goes here:
     /// see its note on older builds.
@@ -492,6 +501,39 @@ pub(crate) struct BrowserPane {
     pub project: Option<String>,
 }
 
+/// Where a mobile emulator pane shows (B15).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EmulatorPlacement {
+    /// A tab of a group, by default split right of the conversation.
+    #[default]
+    Pane,
+    /// A window of its own.
+    Window,
+}
+
+impl EmulatorPlacement {
+    fn is_pane(&self) -> bool {
+        *self == EmulatorPlacement::Pane
+    }
+}
+
+/// A mobile emulator in the pane tree (or in its own window). The device's
+/// stream is not saved: the pane attaches again when it is shown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct EmulatorPane {
+    pub owner: i64,
+    /// The device it showed last (UDID or AVD name), for the label and
+    /// reattaching.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// Its tab label: the device name, or "Mobile Emulator".
+    pub label: String,
+    #[serde(skip_serializing_if = "EmulatorPlacement::is_pane")]
+    pub placement: EmulatorPlacement,
+}
+
 /// `browser_panes` as saved: without the pages of throwaway profiles, whose
 /// panes then drop out of the layout at restore.
 fn saved_browser_panes<S: serde::Serializer>(
@@ -670,6 +712,8 @@ impl Default for Workspace {
             review_owners: Default::default(),
             terminal_panes: Default::default(),
             browser_panes: Default::default(),
+            emulator_panes: Default::default(),
+            emulator_window_bounds: Default::default(),
             mono_panes: Default::default(),
             view_panes: Default::default(),
             view_scopes: Default::default(),
@@ -799,8 +843,9 @@ impl Workspace {
     pub fn normalize_modes(&mut self) {
         self.mode_bar.normalize();
         // A plugin mode the bar does not show is never the mode on screen
-        // (it opens as a tab).
-        if !self.mode_bar.shown.contains(&self.mode) {
+        // (it opens as a tab). Sprint is on a project's bar without being
+        // in `shown`; the shell leaves it where the project has no board.
+        if !self.mode_bar.shown.contains(&self.mode) && self.mode != crate::modes::AppMode::Sprint {
             self.mode = self.mode_bar.shown[0];
         }
         let panes = &self.browser_panes;
@@ -960,12 +1005,29 @@ impl Workspace {
             &state.terminal_panes,
             &state.browser_panes,
         );
+        state.emulator_panes.retain(|id, pane| {
+            *id < 0
+                && !owners.contains_key(id)
+                && !monos.contains_key(id)
+                && !terminals.contains_key(id)
+                && !browsers.contains_key(id)
+                && sessions.iter().any(|(known, _)| *known == pane.owner)
+        });
+        known.extend(state.emulator_panes.keys().copied());
+        let (owners, monos, terminals, browsers, emulators) = (
+            &state.review_owners,
+            &state.mono_panes,
+            &state.terminal_panes,
+            &state.browser_panes,
+            &state.emulator_panes,
+        );
         state.view_panes.retain(|id, view| {
             *id < 0
                 && !owners.contains_key(id)
                 && !monos.contains_key(id)
                 && !terminals.contains_key(id)
                 && !browsers.contains_key(id)
+                && !emulators.contains_key(id)
                 && !matches!(view, TitleTab::Session(_) | TitleTab::ProjectApp { .. })
         });
         known.extend(state.view_panes.keys().copied());
@@ -1033,6 +1095,7 @@ impl Workspace {
         state.settle_mono_panes();
         state.prune_terminal_panes();
         state.prune_browser_panes();
+        state.prune_emulator_panes();
         state.prune_view_panes();
         state.normalize_title_order();
         state.normalize_modes();
@@ -1410,16 +1473,19 @@ impl Workspace {
             .copied()
             .or_else(|| self.terminal_panes.get(&id).map(|t| t.owner))
             .or_else(|| self.browser_panes.get(&id).map(|b| b.owner))
+            .or_else(|| self.emulator_panes.get(&id).map(|e| e.owner))
             .unwrap_or(id)
     }
-    /// A file, terminal or browser pane standing in for its owner session.
+    /// A file, terminal, browser or emulator pane standing in for its
+    /// owner session.
     pub fn is_detached_pane(&self, id: i64) -> bool {
         self.review_owners.contains_key(&id)
             || self.terminal_panes.contains_key(&id)
             || self.browser_panes.contains_key(&id)
+            || self.emulator_panes.contains_key(&id)
     }
-    /// File, Mono, terminal, browser and view panes share the negative IDs
-    /// below every session.
+    /// File, Mono, terminal, browser, emulator and view panes share the
+    /// negative IDs below every session.
     pub fn next_pane_id(&self) -> i64 {
         self.review_owners
             .keys()
@@ -1427,6 +1493,7 @@ impl Workspace {
             .chain(self.view_panes.keys())
             .chain(self.terminal_panes.keys())
             .chain(self.browser_panes.keys())
+            .chain(self.emulator_panes.keys())
             .copied()
             .min()
             .unwrap_or(0)
@@ -1757,6 +1824,19 @@ impl Workspace {
             .collect();
         for id in &gone {
             self.browser_panes.remove(id);
+        }
+        gone
+    }
+    /// Emulator panes no tab holds any more, forgotten; a pane shown in its
+    /// own window has no tab and stays. The caller lets their devices go.
+    pub fn prune_emulator_panes(&mut self) -> Vec<i64> {
+        let open: HashSet<_> = self.open_sessions().into_iter().collect();
+        let gone: Vec<_> = (self.emulator_panes.iter())
+            .filter(|(id, pane)| pane.placement.is_pane() && !open.contains(id))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &gone {
+            self.emulator_panes.remove(id);
         }
         gone
     }
@@ -2096,6 +2176,7 @@ impl Workspace {
                 || self.view_panes.contains_key(id)
                 || self.terminal_panes.contains_key(id)
                 || self.browser_panes.contains_key(id)
+                || self.emulator_panes.contains_key(id)
         };
         let mut seen = HashSet::new();
         let mut groups = Vec::new();
@@ -3428,5 +3509,88 @@ mod tests {
         for gone in ["keep_awake", "zoom_percent", "user_agent"] {
             assert!(!pane.contains(gone), "{gone}: {pane}");
         }
+    }
+
+    #[test]
+    fn emulator_panes_survive_a_restart_with_their_device_and_placement() {
+        let mut state = Workspace::default();
+        state.add_project("/p");
+        state.tabs = vec![1];
+        state.layouts.insert(
+            1,
+            PaneNode::Split {
+                dir: SplitDir::Right,
+                children: vec![PaneNode::Leaf { id: 1 }, PaneNode::Leaf { id: -3 }],
+                sizes: vec![0.6, 0.4],
+            },
+        );
+        state.emulator_panes.insert(
+            -3,
+            EmulatorPane {
+                owner: 1,
+                device: Some("FA4E0000-0000-4000-8000-000000000001".into()),
+                label: "iPhone 17 Pro".into(),
+                placement: EmulatorPlacement::Pane,
+            },
+        );
+        // A pane in its own window has no tab and still comes back.
+        state.emulator_panes.insert(
+            -4,
+            EmulatorPane {
+                owner: 1,
+                device: Some("avd:Pixel_9".into()),
+                label: "Pixel 9".into(),
+                placement: EmulatorPlacement::Window,
+            },
+        );
+        // One whose owner is gone does not.
+        state.emulator_panes.insert(
+            -5,
+            EmulatorPane {
+                owner: 9,
+                ..Default::default()
+            },
+        );
+        state
+            .emulator_window_bounds
+            .insert("avd:Pixel_9".into(), [10., 20., 400., 820.]);
+        let json = serde_json::to_string(&state).unwrap();
+        // The default placement is not written.
+        assert_eq!(json.matches("\"placement\"").count(), 1, "{json}");
+        let restored = Workspace::restore(Some(&json), &[(1, "/p".into())], "/p");
+        assert_eq!(restored.layout(1).leaf_ids(), vec![1, -3]);
+        assert_eq!(restored.emulator_panes.len(), 2);
+        assert_eq!(restored.emulator_panes[&-3], state.emulator_panes[&-3]);
+        assert_eq!(restored.emulator_panes[&-4], state.emulator_panes[&-4]);
+        assert_eq!(
+            restored.emulator_window_bounds["avd:Pixel_9"],
+            [10., 20., 400., 820.]
+        );
+        assert_eq!(restored.session_for_pane(-3), 1);
+        assert!(restored.is_detached_pane(-4));
+        assert!(restored.next_pane_id() < -4);
+    }
+
+    #[test]
+    fn a_closed_emulator_pane_is_pruned_unless_it_shows_in_a_window() {
+        let mut state = Workspace {
+            tabs: vec![1],
+            ..Default::default()
+        };
+        for (id, placement) in [
+            (-2, EmulatorPlacement::Pane),
+            (-3, EmulatorPlacement::Window),
+        ] {
+            state.emulator_panes.insert(
+                id,
+                EmulatorPane {
+                    owner: 1,
+                    placement,
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(state.prune_emulator_panes(), vec![-2]);
+        assert!(state.emulator_panes.contains_key(&-3));
     }
 }

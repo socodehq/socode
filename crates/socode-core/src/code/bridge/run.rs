@@ -1,5 +1,6 @@
 //! The run tools: what can be run in the session's checkout, starting it
-//! without a terminal, and following it. Runs live in the shared registry,
+//! in a terminal tab of the user's dock (without a terminal when the app
+//! has none), and following it. Runs live in the shared registry,
 //! so the user sees an agent's runs and an agent sees the user's.
 use super::tools::{one_line, tail, untrusted, Call};
 use crate::code::environments::apply_interpreter_environment;
@@ -14,6 +15,9 @@ use std::time::{Duration, Instant, SystemTime};
 /// How much output one answer carries.
 const OUTPUT_BYTES: usize = 12_000;
 const FINISHED_SHOWN: usize = 8;
+/// How long `run_start` waits for the app to open the run's tab before it
+/// starts the run without one.
+const TAB_WAIT: Duration = Duration::from_secs(15);
 
 fn command_line(spawn: &Spawn) -> String {
     let mut words = vec![spawn.command.clone()];
@@ -349,12 +353,22 @@ pub(super) fn start(call: &Call) -> Result<String, String> {
     let (spawn, toolchain) = target(call)?;
     let line = command_line(&spawn);
     let runs = call.services.runs();
-    let id = runs.start_headless(
-        spawn,
-        &call.context.checkout,
-        StartedBy::Agent(call.scope.session),
-        &toolchain,
-    )?;
+    let by = StartedBy::Agent(call.scope.session);
+    // What the agent does not wait for keeps running (a server, a watcher):
+    // it goes to a tab of the user's dock when the app has one, so the user
+    // keeps it once the turn is over. What it waits for (a test) stays
+    // headless rather than piling up tabs.
+    let in_tab = match wait.is_zero() {
+        true => runs.start_in_tab(spawn.clone(), &call.context.checkout, by, TAB_WAIT),
+        false => None,
+    };
+    let (id, tab) = match in_tab {
+        Some(started) => (started?, true),
+        None => (
+            runs.start_headless(spawn, &call.context.checkout, by, &toolchain)?,
+            false,
+        ),
+    };
     let deadline = Instant::now() + wait;
     let info = loop {
         let Some(info) = runs.get(id) else {
@@ -366,6 +380,11 @@ pub(super) fn start(call: &Call) -> Result<String, String> {
         std::thread::sleep(Duration::from_millis(40));
     };
     let mut text = format!("Started run {}: {line}\n", id.0);
+    if tab {
+        text.push_str(
+            "It runs in a terminal tab of the user's dock; it is theirs to keep after your turn.\n",
+        );
+    }
     if wait.is_zero() {
         text.push_str(&format!(
             "It is running (pid {}). Read it with run_output run={}.",

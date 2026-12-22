@@ -161,6 +161,7 @@ fn command(binding: &KeyBinding) -> Option<&'static str> {
         "workspace::SwitchModel" => "App: Switch Model",
         "workspace::NewCodex" if keys.ends_with("-t") => "Tab: New",
         "workspace::NewBrowser" => "Tab: New Browser",
+        "workspace::NewMobileEmulator" => "Tab: New Mobile Emulator",
         "workspace::CloseOtherTabs" => "Tab: Close Others",
         "workspace::CloseAllTabs" => "Tab: Close All",
         "workspace::ReopenClosedTab" => "Tab: Reopen Closed",
@@ -194,6 +195,7 @@ fn command(binding: &KeyBinding) -> Option<&'static str> {
         "file_editor::NavigateBack" => "Editor: Back",
         "file_editor::NavigateForward" => "Editor: Forward",
         "file_editor::Replace" => "Editor: Replace",
+        "commit_form::ShowDiff" => "Git: Show Diff",
         "workspace::ZoomIn" | "image_lightbox::ZoomIn" | "browser::ZoomIn" => "View: Zoom In",
         "workspace::ZoomOut" | "image_lightbox::ZoomOut" | "browser::ZoomOut" => "View: Zoom Out",
         "workspace::ResetZoom" | "image_lightbox::ResetZoom" | "browser::ResetZoom" => {

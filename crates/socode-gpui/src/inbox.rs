@@ -12,13 +12,13 @@ pub(crate) use ui::{label_badge, relative_time};
 use crate::{
     diff_view::{DiffEvent, DiffView},
     input::{self, Input},
-    popover::AnchorSlot,
+    popover::{Anchor, AnchorSlot, Menu, MenuAction, MenuEvent, menu_popover},
     runtime::{Database, locked},
     theme::*,
 };
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment,
-    ListState, Pixels, Subscription, px,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    IntoElement, ListAlignment, ListState, Pixels, Point, Subscription, Window, px,
 };
 use socode_core::{
     inbox::{self as model, Checks, Details, Diff, Item, Service, Snapshot, Thread, ViewState},
@@ -28,6 +28,21 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+
+pub(crate) const DIFF_KEY_CONTEXT: &str = "InboxDiff";
+
+pub(crate) fn bind(cx: &mut App) {
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.bind_keys([gpui::KeyBinding::new(
+        &format!("{modifier}-d"),
+        crate::commit_form::ShowDiff,
+        Some(DIFF_KEY_CONTEXT),
+    )]);
+}
 
 pub(crate) enum Event {
     Close,
@@ -60,6 +75,29 @@ enum Tab {
     Checks,
 }
 
+struct OpenDiffMenu {
+    path: String,
+    anchor: Point<Pixels>,
+    menu: Entity<Menu>,
+    _events: Subscription,
+}
+
+/// Files of `diff` in the changed-files tree order (nothing folded), mapped to
+/// their ready models in `files`.
+fn ordered_diff_files(
+    diff: &Diff,
+    files: &[crate::diff_view::DiffFile],
+) -> Vec<crate::diff_view::DiffFile> {
+    diff::tree_rows(diff, &std::collections::HashSet::new())
+        .into_iter()
+        .filter(|row| !row.dir)
+        .filter_map(|row| {
+            let id = diff::file_id(&row.path);
+            files.iter().find(|file| file.id == id).cloned()
+        })
+        .collect()
+}
+
 pub(crate) struct Inbox {
     store: Database,
     service: Service,
@@ -71,6 +109,8 @@ pub(crate) struct Inbox {
     sessions: Vec<Session>,
     focus: FocusHandle,
     search: Entity<Input>,
+    /// Narrows the people of the filter menu's author section.
+    author_search: Entity<Input>,
     comment: Entity<Input>,
     summary_scroll: ListState,
     summary_width: std::rc::Rc<std::cell::Cell<Pixels>>,
@@ -81,6 +121,9 @@ pub(crate) struct Inbox {
     selected: Option<String>,
     /// The address last copied and the press that copied it, until the tick fades.
     copied_link: Option<(String, u64)>,
+    /// The monday.com card whose address is being asked for (see
+    /// `check_on_monday`), so a second press does not ask again.
+    opening_card: Option<String>,
     details: Option<Details>,
     thread: Option<Thread>,
     document: Option<Entity<document::InboxDocument>>,
@@ -90,6 +133,7 @@ pub(crate) struct Inbox {
     /// Folders folded in the changed-files tree, and the file last opened from it.
     diff_collapsed: std::collections::HashSet<String>,
     diff_selected: Option<String>,
+    diff_menu: Option<OpenDiffMenu>,
     /// Every file of the pull request; the review shows only the selected one.
     diff_files: Vec<crate::diff_view::DiffFile>,
     /// The pull request's commits (oldest first), the one the review is
@@ -285,6 +329,74 @@ impl Inbox {
             None => &self.diff_files,
         }
     }
+    fn diff_window_files(&self) -> Vec<crate::diff_view::DiffFile> {
+        let Some(diff) = self.scope_diff() else {
+            return vec![];
+        };
+        ordered_diff_files(diff, self.scope_files())
+    }
+    fn can_open_diff_window(&self) -> bool {
+        if self.extra_loading || self.commit_loading {
+            return false;
+        }
+        let Some(selected) = self.diff_selected.as_deref() else {
+            return false;
+        };
+        let id = diff::file_id(selected);
+        self.scope_files().iter().any(|file| file.id == id)
+    }
+    fn open_diff_window(&self, path: &str, window: &Window, cx: &mut Context<Self>) {
+        if self.extra_loading || self.commit_loading {
+            return;
+        }
+        let files = self.diff_window_files();
+        let id = diff::file_id(path);
+        let Some(index) = files.iter().position(|file| file.id == id) else {
+            return;
+        };
+        let root = self
+            .item()
+            .map(|item| item.project_path)
+            .filter(|path| !path.is_empty());
+        crate::diff_window::open_files(root, files, index, window, cx);
+    }
+    fn open_diff_menu(
+        &mut self,
+        path: String,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = vec![MenuAction::new("diff", "Show Diff").into()];
+        self.diff_menu = None;
+        let menu = cx.new(|cx| Menu::new("File actions", items, window, cx));
+        let events = cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {
+            let Some(open) = this.diff_menu.take() else {
+                return;
+            };
+            if let MenuEvent::Picked(id, _) = event
+                && id == "diff"
+            {
+                this.open_diff_window(&open.path, window, cx);
+            }
+            cx.notify();
+        });
+        self.diff_menu = Some(OpenDiffMenu {
+            path,
+            anchor: at,
+            menu,
+            _events: events,
+        });
+        cx.notify();
+    }
+    fn diff_menu_overlay(&self, cx: &App) -> Option<AnyElement> {
+        let open = self.diff_menu.as_ref()?;
+        Some(
+            menu_popover(&open.menu, Anchor::Point(open.anchor), cx)
+                .gap(0.)
+                .into_any_element(),
+        )
+    }
     /// Review one commit (`Some`) or all of them together (`None`).
     fn select_scope(&mut self, sha: Option<String>, cx: &mut Context<Self>) {
         if self.commit_scope == sha {
@@ -292,6 +404,7 @@ impl Inbox {
         }
         self.commit_scope = sha.clone();
         self.diff_collapsed.clear();
+        self.diff_menu = None;
         self.extra_error = None;
         let Some(sha) = sha else {
             self.diff_selected = self
@@ -493,6 +606,8 @@ impl Inbox {
         // Each project has its own filters; a new one opens scoped to itself.
         state.open_project(&cwd, &projects);
         let search = cx.new(|cx| Input::field("Filter inbox", "Filter inbox", content(0.4), cx));
+        let author_search =
+            cx.new(|cx| Input::field("Search people", "Search people…", content(0.4), cx));
         let comment = cx.new(Input::inbox_comment);
         let connect_url = cx.new(|cx| Input::field("Instance URL", "https://", content(0.4), cx));
         let connect_email = cx.new(|cx| Input::field("Email", "you@example.com", content(0.4), cx));
@@ -505,6 +620,7 @@ impl Inbox {
         });
         let subscriptions = vec![
             cx.subscribe(&search, |_, _, _: &input::Changed, cx| cx.notify()),
+            cx.subscribe(&author_search, |_, _, _: &input::Changed, cx| cx.notify()),
             cx.subscribe(&comment, |this, _, _: &input::Changed, cx| {
                 let count = this.summary_scroll.item_count();
                 this.summary_scroll
@@ -580,6 +696,7 @@ impl Inbox {
             sessions: vec![],
             focus: cx.focus_handle(),
             search,
+            author_search,
             comment,
             summary_scroll: ListState::new(0, ListAlignment::Top, px(200.)),
             summary_width: Default::default(),
@@ -589,6 +706,7 @@ impl Inbox {
             focus_comment: false,
             selected: None,
             copied_link: None,
+            opening_card: None,
             details: None,
             thread: None,
             document: None,
@@ -597,6 +715,7 @@ impl Inbox {
             diff_view,
             diff_collapsed: Default::default(),
             diff_selected: None,
+            diff_menu: None,
             diff_files: vec![],
             commits: vec![],
             commit_scope: None,
@@ -994,6 +1113,7 @@ impl Inbox {
         self.diff = None;
         self.diff_collapsed.clear();
         self.diff_selected = None;
+        self.diff_menu = None;
         self.diff_files.clear();
         self.commits.clear();
         self.commit_scope = None;
@@ -1296,6 +1416,50 @@ impl Inbox {
             });
         }
     }
+    /// The monday.com card the selected pull request's branch was named for
+    /// (`…/#3405434706`), `None` when it names none.
+    pub(crate) fn pr_monday_card(&self) -> Option<String> {
+        let details = self.details.as_ref()?;
+        socode_core::inbox::monday::branch_item(&details.head_ref_name)
+    }
+
+    /// Opens the branch's monday.com card in SOCode's browser. Its address
+    /// (which board it is on) is monday's to tell, so it is asked first.
+    pub(crate) fn check_on_monday(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.pr_monday_card() else {
+            return;
+        };
+        if self.opening_card.as_ref() == Some(&id) {
+            return;
+        }
+        self.opening_card = Some(id.clone());
+        self.detail_error = None;
+        cx.notify();
+        let handle = window.window_handle();
+        let lookup = id.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { socode_core::inbox::monday::monday_item_url(&lookup) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.opening_card.as_ref() == Some(&id) {
+                    this.opening_card = None;
+                }
+                if let Err(error) = &result {
+                    this.detail_error = Some(error.clone());
+                }
+                cx.notify();
+            });
+            if let Ok(url) = result {
+                let _ = cx.update_window(handle, |_, window, cx| {
+                    crate::shell::browser_links::open_in_app(&url, window, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
     fn show_on_sprint_board(&mut self, cx: &mut Context<Self>) {
         if let Some(item) = self.item().filter(|item| item.provider == "monday") {
             cx.emit(Event::ShowOnSprintBoard(Box::new(item)));

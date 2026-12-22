@@ -192,6 +192,11 @@ fn tool_environment(
     if let Ok(environment) = socode_core::db_bridge::environment(session, project, &executable) {
         settings.environment.extend(environment);
     }
+    // The project's sprint, through its Sprint board binding.
+    if let Ok(environment) = socode_core::sprint_bridge::environment(session, project, &executable)
+    {
+        settings.environment.extend(environment);
+    }
     // The code tools, for a session in a local folder: the capability
     // holds the folder it runs in and its project, and opens only those.
     if socode_core::code::bridge::enabled() && cwd != "~" {
@@ -201,6 +206,18 @@ fn tool_environment(
         {
             settings.environment.extend(environment);
         }
+    }
+    // The mobile emulator, for a local session: the capability holds the
+    // folder it runs in, whose device its tools drive.
+    if cwd != "~"
+        && socode_core::emulator_bridge::enabled()
+        && let Ok(environment) = socode_core::emulator_bridge::environment(
+            session,
+            std::path::Path::new(cwd),
+            &executable,
+        )
+    {
+        settings.environment.extend(environment);
     }
     // The app's browser, for a local session: the capability holds its
     // project, whose pages it sees with those it opens. With the
@@ -260,6 +277,9 @@ fn run_turn_using(
     let mut initial_delivery = None;
     let mut accepted_messages = Vec::new();
     let mut provider_id = summary.provider_id.clone();
+    if let Some(id) = &provider_id {
+        socode_core::plugin_hooks::link_session(id, summary.id);
+    }
     let mut turn_start = 0;
     let mut turn_receipt: Option<(usize, socode_core::agent::TurnInfo)> = None;
     let mut mono_fingerprint = None;
@@ -769,7 +789,8 @@ fn run_turn_using(
             model: settings.model.clone(),
             settings,
         };
-        let mut tool_rows = std::collections::HashMap::new();
+        let mut tool_rows: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         // The running-work list attributes the provider and its tools to this session.
         let result = socode_core::process::owned_by(summary.id, || {
             provider::run_with_controls(request, cancel.clone(), Some(controls), |events| {
@@ -918,6 +939,46 @@ fn run_turn_using(
                                 }
                                 .into();
                             }
+                            // Plugins' `agent.tool.after`, once per call,
+                            // for every provider; it only observes, so
+                            // nothing waits for it.
+                            if tool.state != socode_core::tool::ToolState::Running
+                                && socode_core::plugin_hooks::subscribed(
+                                    socode_core::plugins::socode_plugins::hooks::TOOL_AFTER,
+                                )
+                                && tool_rows
+                                    .get(&tool.id)
+                                    .and_then(|ix| {
+                                        serde_json::from_str::<socode_core::tool::ToolCall>(
+                                            &transcript.rows[*ix].text,
+                                        )
+                                        .ok()
+                                    })
+                                    .is_none_or(|before| {
+                                        before.state == socode_core::tool::ToolState::Running
+                                    })
+                            {
+                                let input = serde_json::from_str::<serde_json::Value>(&tool.input)
+                                    .unwrap_or_else(|_| tool.input.clone().into());
+                                let payload = serde_json::json!({
+                                    "session": summary.id.to_string(),
+                                    "agentSession": provider_id.clone().unwrap_or_default(),
+                                    "provider": summary.provider,
+                                    "cwd": summary.cwd,
+                                    "tool": tool.name,
+                                    "input": input,
+                                    "output": tool.output,
+                                    "isError": tool.state == socode_core::tool::ToolState::Failed,
+                                });
+                                let _ = std::thread::Builder::new()
+                                    .name("plugin-hook".into())
+                                    .spawn(move || {
+                                        socode_core::plugin_hooks::run(
+                                            socode_core::plugins::socode_plugins::hooks::TOOL_AFTER,
+                                            payload,
+                                        );
+                                    });
+                            }
                             let ix = *tool_rows
                                 .entry(tool.id.clone())
                                 .or_insert_with(|| transcript.begin("tool"));
@@ -946,6 +1007,7 @@ fn run_turn_using(
                                 {
                                     store.provider_id(summary.id, &id)?;
                                 }
+                                socode_core::plugin_hooks::link_session(&id, summary.id);
                                 provider_id = Some(id.clone());
                                 changed_id = Some(id);
                             }

@@ -1,0 +1,27 @@
+{
+  "info": {
+    "arguments": [
+      "devicectl",
+      "device",
+      "info",
+      "lockState",
+      "--device",
+      "00008140-0000000000000001",
+      "--json-output",
+      "/tmp/socode-devicectl/lockState.json",
+      "--quiet",
+      "--timeout",
+      "30"
+    ],
+    "commandType": "devicectl.device.info.lockState",
+    "environment": {},
+    "jsonVersion": 5,
+    "outcome": "success",
+    "version": "651.32"
+  },
+  "result": {
+    "deviceIdentifier": "11111111-2222-4333-8444-555555555555",
+    "passcodeRequired": true,
+    "unlockedSinceBoot": true
+  }
+}

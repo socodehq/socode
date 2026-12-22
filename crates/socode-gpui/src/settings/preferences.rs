@@ -91,6 +91,11 @@ pub(crate) struct Preferences {
     /// to showing ignored files by default reaches saved preferences once.
     #[serde(default)]
     pub show_excluded_files_rev: u32,
+    /// The project tools and the terminal dock as icons on a bar along the
+    /// window's right edge, instead of in the title bar's corner.
+    pub tool_window_bar: bool,
+    /// What the bar's menu took off it, by key (`shell::tool_bar`).
+    pub tool_bar_hidden: Vec<String>,
     // Chat
     pub transcript_layout: String,
     pub anchor_prompts: bool,
@@ -112,7 +117,12 @@ pub(crate) struct Preferences {
     // Providers
     pub show_remaining_usage: bool,
     pub mask_emails: bool,
+    /// Agent processes kept running between turns, across conversations
+    /// (Settings → Performance); 0 starts a process for every turn.
     pub idle_agents: u32,
+    /// Minutes an idle agent waits for its conversation's next turn before
+    /// it stops; 0 never stops it for being idle.
+    pub idle_agent_minutes: u32,
     pub claude_hooks: bool,
     /// Start Claude Code with its Chrome integration.
     pub claude_chrome: bool,
@@ -156,6 +166,22 @@ pub(crate) struct Preferences {
     /// Protected media sites whose offer to switch to WebKit was turned
     /// down: it does not come back.
     pub browser_webkit_declined: Vec<String>,
+    // Mobile emulator (task.md E1, B15)
+    /// Off hides the New Mobile Emulator action and answers every agent
+    /// tool with `emulator_disabled` (F3).
+    pub mobile_emulator_enabled: bool,
+    /// What a new emulator tab opens: "last-used", "ask" or "specific";
+    /// empty follows `mobile_emulator_device` (Orca's rule).
+    pub mobile_emulator_opening: String,
+    /// The "specific" device: a UDID, a serial or an AVD name.
+    pub mobile_emulator_device: Option<String>,
+    /// Devices chosen in the emulator tab, newest first (A9).
+    pub mobile_emulator_recent_devices: Vec<socode_emulator::hub::RecentDevice>,
+    /// The Android SDK folder the user chose; `None` finds it.
+    pub android_sdk_path: Option<String>,
+    /// Where a new emulator opens: "pane" beside the conversation (the
+    /// default) or "window" (B15).
+    pub mobile_emulator_placement: String,
     /// Experimental: report SOCode instead of `sdk-cli` as Claude's entrypoint.
     pub claude_entrypoint: bool,
     pub binary_paths: HashMap<String, String>,
@@ -258,6 +284,8 @@ impl Default for Preferences {
             ui_scale: 100,
             show_excluded_files: true,
             show_excluded_files_rev: SHOW_EXCLUDED_FILES_REV,
+            tool_window_bar: false,
+            tool_bar_hidden: Vec::new(),
             transcript_layout: "chat".into(),
             anchor_prompts: true,
             paced_reveal: true,
@@ -274,6 +302,7 @@ impl Default for Preferences {
             show_remaining_usage: false,
             mask_emails: true,
             idle_agents: 3,
+            idle_agent_minutes: socode_core::provider::DEFAULT_IDLE_MINUTES as u32,
             claude_hooks: true,
             claude_chrome: false,
             code_agents: true,
@@ -288,6 +317,12 @@ impl Default for Preferences {
             browser_auto_pip: true,
             browser_webkit_sites: Vec::new(),
             browser_webkit_declined: Vec::new(),
+            mobile_emulator_enabled: true,
+            mobile_emulator_opening: String::new(),
+            mobile_emulator_device: None,
+            mobile_emulator_recent_devices: Vec::new(),
+            android_sdk_path: None,
+            mobile_emulator_placement: "pane".into(),
             claude_entrypoint: false,
             binary_paths: HashMap::new(),
             disabled_skill_paths: Vec::new(),
@@ -427,6 +462,7 @@ impl Preferences {
             monos: false,
             mono_menu_bar_icon: false,
             onboarded: false,
+            idle_agents: 5,
             // A fresh install keeps Automations in the More menu, as its
             // workspace once switched the row off, and Redis there too.
             sidebar_apps: SidebarApp::defaults()
@@ -441,6 +477,11 @@ impl Preferences {
             sidebar_layout_rev: SIDEBAR_LAYOUT_REV,
             ..Self::default()
         }
+    }
+
+    /// A new emulator opens in a window of its own instead of a pane (B15).
+    pub(crate) fn emulator_in_window(&self) -> bool {
+        self.mobile_emulator_placement == "window"
     }
 
     /// Offers apps added since these preferences were saved. Runs once per
@@ -627,6 +668,7 @@ impl Preferences {
         self.body_glass = d.body_glass;
         self.inset_glass = d.inset_glass;
         self.show_excluded_files = d.show_excluded_files;
+        self.tool_window_bar = d.tool_window_bar;
         self.chat_background_empty = d.chat_background_empty;
         self.chat_background_session = d.chat_background_session;
         self.chat_background_scope = d.chat_background_scope;
@@ -672,6 +714,30 @@ impl Preferences {
         hidden.sort();
         hidden.dedup();
         hidden
+    }
+    /// saveRecentModelChoice: the pick moves to the front of the six recents.
+    pub(crate) fn remember_model(&mut self, kind: Kind, model: Option<String>) {
+        let choice = ModelChoice {
+            provider: kind.id().into(),
+            model,
+        };
+        self.recent_models.retain(|old| old != &choice);
+        self.recent_models.insert(0, choice);
+        self.recent_models.truncate(6);
+    }
+    /// Global Settings > Providers "Use by default": updates the default
+    /// provider and moves it to the front of recents so it decides the next
+    /// new session.
+    pub(crate) fn set_default_provider(&mut self, kind: Kind) {
+        self.default_provider = Some(kind.id().into());
+        let model = self.default_models.get(kind.id()).cloned();
+        self.remember_model(kind, model);
+    }
+    /// Global Settings > Providers model select: updates the provider's
+    /// default model and moves it to the front of recents.
+    pub(crate) fn set_default_model(&mut self, kind: Kind, model: String) {
+        self.default_models.insert(kind.id().into(), model.clone());
+        self.remember_model(kind, Some(model));
     }
 }
 
@@ -819,5 +885,19 @@ mod decoration_tests {
             serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
         again.migrate();
         assert!(!again.browser_external_cdp);
+    }
+
+    #[test]
+    fn the_mobile_emulator_is_on_and_opens_as_a_pane_by_default() {
+        let saved: Preferences = serde_json::from_str(r#"{"sounds":true}"#).unwrap();
+        assert!(saved.mobile_emulator_enabled);
+        assert!(!saved.emulator_in_window());
+        assert!(saved.mobile_emulator_recent_devices.is_empty());
+        let chosen: Preferences = serde_json::from_str(
+            r#"{"mobile_emulator_placement":"window","mobile_emulator_recent_devices":[{"platform":"ios","kind":"device","id":"A","name":"iPhone","last_used_at":"2026-12-19T00:00:00Z"}]}"#,
+        )
+        .unwrap();
+        assert!(chosen.emulator_in_window());
+        assert_eq!(chosen.mobile_emulator_recent_devices[0].name, "iPhone");
     }
 }

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Messages</title>
+    <style>
+      :root {
+        font: 13px/1.4 -apple-system, system-ui, sans-serif;
+        background: var(--socode-background);
+        color: var(--socode-foreground);
+      }
+      body {
+        margin: 0;
+        padding: 12px;
+      }
+      form {
+        display: flex;
+        gap: 6px;
+      }
+      input,
+      button {
+        font: inherit;
+        color: inherit;
+        background: transparent;
+        border: 1px solid var(--socode-border);
+        border-radius: 6px;
+        padding: 4px 8px;
+      }
+      input {
+        flex: 1;
+        min-width: 0;
+      }
+      ol {
+        padding-left: 18px;
+      }
+      .from-worker {
+        color: var(--socode-primary);
+      }
+      .error {
+        color: var(--socode-muted-foreground);
+      }
+    </style>
+  </head>
+  <body>
+    <form id="send">
+      <input id="text" placeholder="Say something to the worker" aria-label="Message" />
+      <button type="submit">Send</button>
+    </form>
+    <ol id="log"></ol>
+    <script src="panel.js"></script>
+  </body>
+</html>

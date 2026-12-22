@@ -263,6 +263,18 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+/// The login shell's values of `keys` (PATH and the Android SDK
+/// variables are kept). Blocking: the first call runs the shell.
+pub fn login_shell_vars_named(keys: &[&str]) -> HashMap<String, String> {
+    let Ok(mut cache) = LOGIN_SHELL_ENV.lock() else {
+        return HashMap::new();
+    };
+    let map = cache.get_or_insert_with(load_login_shell_env);
+    keys.iter()
+        .filter_map(|key| Some((key.to_string(), map.get(*key)?.clone())))
+        .collect()
+}
+
 fn login_shell_path() -> Option<String> {
     let mut cache = LOGIN_SHELL_ENV.lock().ok()?;
     if cache.is_none() {
@@ -301,7 +313,20 @@ fn load_login_shell_env() -> HashMap<String, String> {
 /// version managers initialize from there.
 #[cfg(not(windows))]
 fn load_unix_login_shell_env() -> HashMap<String, String> {
-    let mut map = login_shell_vars(None, &|key| key == "PATH").unwrap_or_default();
+    // The Android SDK variables too: a Dock-launched app does not inherit
+    // them, and the mobile emulator finds the SDK and AVDs through them.
+    let mut map = login_shell_vars(None, &|key| {
+        matches!(
+            key,
+            "PATH"
+                | "ANDROID_HOME"
+                | "ANDROID_SDK_ROOT"
+                | "ANDROID_USER_HOME"
+                | "ANDROID_EMULATOR_HOME"
+                | "ANDROID_AVD_HOME"
+        )
+    })
+    .unwrap_or_default();
     map.retain(|_, value| !value.is_empty());
     map
 }

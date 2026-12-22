@@ -12,6 +12,7 @@ pub mod contributions;
 pub mod discovery;
 pub mod error;
 pub mod hash;
+pub mod hooks;
 pub mod host_api;
 pub mod identity;
 pub mod install;

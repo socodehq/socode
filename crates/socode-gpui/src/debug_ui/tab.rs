@@ -10,7 +10,7 @@ use crate::{
     code_shell::dock::{self, DockPlacement, DockTab, DockTabHandle, TabClosed},
     input::{self, Input},
     popover::{Anchor, AnchorSlot, Menu, menu_popover},
-    right_panel::icon_action,
+    right_panel::{icon_action, icon_action_tinted},
     theme::*,
 };
 use gpui::{
@@ -86,12 +86,13 @@ impl Controls {
         name: &'static str,
         label: &'static str,
         icon: &'static str,
+        tint: RunTint,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let enabled = self.model.read(cx).can(control);
         let tip: SharedString = label.into();
         let id = self.id(name);
-        icon_action(id.clone(), label, icon, enabled)
+        icon_action_tinted(id.clone(), label, icon, enabled, Some(run_tint(tint)))
             .debug_selector(move || id.to_string())
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
             .when(enabled, |button| {
@@ -171,15 +172,30 @@ impl Render for Controls {
                     )
             }))
             .child(if running {
-                self.button(Control::Pause, "pause", "Pause (F5)", "queue-pause", cx)
+                self.button(
+                    Control::Pause,
+                    "pause",
+                    "Pause (F5)",
+                    "queue-pause",
+                    RunTint::Step,
+                    cx,
+                )
             } else {
-                self.button(Control::Continue, "continue", "Continue (F5)", "play", cx)
+                self.button(
+                    Control::Continue,
+                    "continue",
+                    "Continue (F5)",
+                    "play",
+                    RunTint::Run,
+                    cx,
+                )
             })
             .child(self.button(
                 Control::StepOver,
                 "step-over",
                 "Step over (F10)",
                 "arrow-right-2",
+                RunTint::Step,
                 cx,
             ))
             .child(self.button(
@@ -187,6 +203,7 @@ impl Render for Controls {
                 "step-into",
                 "Step into (F11)",
                 "arrow-down",
+                RunTint::Step,
                 cx,
             ))
             .child(self.button(
@@ -194,10 +211,25 @@ impl Render for Controls {
                 "step-out",
                 "Step out (Shift+F11)",
                 "arrow-up",
+                RunTint::Step,
                 cx,
             ))
-            .child(self.button(Control::Restart, "restart", restart, "rotate-ccw", cx))
-            .child(self.button(Control::Stop, "stop", "Stop (Shift+F5)", "square", cx))
+            .child(self.button(
+                Control::Restart,
+                "restart",
+                restart,
+                "rotate-ccw",
+                RunTint::Restart,
+                cx,
+            ))
+            .child(self.button(
+                Control::Stop,
+                "stop",
+                "Stop (Shift+F5)",
+                "square",
+                RunTint::Stop,
+                cx,
+            ))
             .child(
                 icon_action(
                     evaluate_id.clone(),

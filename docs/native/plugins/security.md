@@ -70,6 +70,7 @@ under the line.
 |---|---|---|---|
 | `workspace:read` | — | `workspace.*` and `project.*` reads, the focused checkout and file | See your projects, checkouts and the focused file |
 | `workspace:write` | — | open files and tabs, run built-in actions, rename | Open files, tabs and projects, and run built-in actions |
+| `workspace:worktrees` | — | `workspace.createWorktree`, `workspace.mergeWorktree`, `workspace.removeWorktree` in open projects, through the app's own worktree actions (busy worktrees refused, conversations moved); a forced delete that would lose uncommitted changes asks the user in a prompt naming the plugin | Create, merge and delete your projects' worktrees |
 | `fs:read` | `paths` | `fs.read`, `fs.list`, `fs.stat`, `fs.watch` (`script` only) | Read files in the folders listed |
 | `fs:write` | `paths` | `fs.write`, `fs.delete`, `fs.rename` (`script` only) | Change files in the folders listed |
 | `net` | `hosts` | `net.fetch` (`script` only) | Connect to the hosts listed |
@@ -80,15 +81,21 @@ under the line.
 | `run:read` | — | `run.list`, run output | See run configurations and their output |
 | `run:control` | — | `run.start`, `run.stop` | Start and stop run configurations |
 | `code:read` | — | diagnostics, symbols, definitions, references | See diagnostics, symbols and definitions from language servers |
-| `agent:read` | — | `agents.list`, session status (never the conversation) | See agent sessions and their status (not conversations) |
-| `agent:launch` | — | `agents.launch`, `agents.prompt` | Start agent sessions with a prompt |
+| `agent:read` | — | `agents.sessions`, session status (never the conversation: `agent.turnFinished` carries a finished turn's last reply only to plugins that also hold `agent:transcripts`) | See agent sessions and their status (not conversations) |
+| `agent:launch` | — | `agents.launch` (access only lowered to read-only, never raised; a new worktree also needs `workspace:worktrees`), `agents.send`, `agents.ask` (a text-only run: no tools, nothing saved) | Start agent sessions with a prompt |
 | `agent:tools` | — | `agentTools` contribution, served by `socode_plugins` | Give agents tools of its own |
 | `agent:hooks` | — | `hooks` on agent prompts and tool calls | Inspect and block agent prompts and tool calls |
 | `editor:read` | — | open documents' text and selection; `editorProviders` | Read open editor documents |
 | `editor:write` | — | edits to open documents, `editor.save.before` | Change open editor documents |
 | `browser:read` | — | tab list, URL, title, page text of project tabs | See the project's browser tabs and their pages |
 | `browser:open` | — | open a page in a project tab | Open pages in the project's browser |
-| `db:read` | — | read-only queries on the user's Database sources | Run read-only queries on your database connections |
+| `browser:control` | — | `browser.goto`, `browser.click`, `browser.fill`, `browser.press`, `browser.eval` on the focused project's tabs and the tabs it opened (no per-call prompt; the agents' browser tools' checks) | Use the project's browser tabs: go to pages, click, type and run scripts in them |
+| `db:read` | — | `db.sources`, `db.query`: read-only queries on the Database sources shared with agents in the focused project | Run read-only queries on your database connections |
+| `db:write` | — | `db.execute`, only on sources set to "Read & write"; the user approves each call in a dialog naming the plugin, unless the source never asks | Change data on connections you set to Read & write (you approve each change) |
+| `app:settings` | — | `app.theme.set`, `app.settings.get`, `app.settings.set`: the workspace theme and only the appearance keys host-api.md lists (never accounts, tokens, paths, agent access or plugin approvals); changes go through Settings and are saved | Change SOCode's theme and appearance settings |
+| `agent:transcripts` | — | `agents.transcript`: the saved messages of sessions `agents.sessions` lists (user, assistant, tool calls with input and output), each text cut at 32 KiB | Read your agent conversations |
+| `agent:control` | — | `agents.stop`, `agents.archive`, `agents.focus` on the user's sessions `agents.sessions` lists (never a Mono's); no per-call prompt | Stop, archive and open agent conversations |
+| `plugins:call` | `plugins` | `plugins.call` to the plugins listed, and only to services they declare; no calls to itself, chains at most 4 deep and never back to a plugin already in them. The called plugin acts with its own capabilities | Use the services of the plugins listed |
 | `notifications:show` | — | `notifications.show` | Show notifications |
 | `clipboard:read` | — | `clipboard.read` (needs a user gesture) | Read the clipboard |
 | `clipboard:write` | — | `clipboard.write` (needs a user gesture) | Write to the clipboard |
@@ -109,6 +116,8 @@ Scope syntax (1–32 entries per scope):
 - `programs`: program names resolved on `PATH`, or absolute paths. Arguments
   are passed as a list, never through a shell. Shells and interpreters are
   refused as programs, since they would turn the scope into "run anything".
+- `plugins`: plugin keys (`<publisher>.<id>`). Unlike the other scopes it
+  limits what the host does for the plugin, so `native` plugins may list it.
 
 Some contributions carry authority without a capability, and are listed on
 the consent screen from the manifest: `hooks` (and their `onError`),
@@ -253,6 +262,33 @@ The process is started with `posix_spawn` through `socode_core::process`,
 in its own process group, owned by the app (it is killed when the app
 quits), with stdin/stdout for the protocol and stderr into the plugin log.
 
+**CPU and memory** (`socode_core::plugin_limits`, macOS). One watchdog
+thread, running only while a native worker does, measures every 2 s the
+plugin's process tree: its program and its descendants (8 levels, 512
+processes at most), each read with `proc_pid_rusage` (physical footprint, as
+Activity Monitor shows; user + system time).
+
+- Memory over `limits.memoryMiB` (default 2048) on two samples in a row:
+  the worker is killed, its log says "socode: used N MiB, over its limit of
+  M MiB; stopped" and its card says why. A resident plugin restarts with the
+  usual backoff (3 times at most); events do not start it for 30 s.
+- CPU averaged over a minute above `limits.cpuPercent` (default 100, one
+  core): every process of the tree goes to nice 20 ("running at low
+  priority"). Still over twice the limit a minute later, or over the limit
+  for 5 minutes in all, the worker is stopped the same way. Back under for a
+  minute, SOCode tries to restore nice 10; macOS lets only root lower a nice
+  value, so in practice the tree stays at low priority until its worker
+  restarts.
+- The card and `plugin status` (`usage`) show the tree's current memory and
+  CPU.
+
+What is not bounded: disk and network use, open files, and what the
+process may read or write (still everything the user can). Processes that
+leave the tree (reparented to launchd by a double fork) escape the
+measurement. A plugin's `mcpServers` and `languageServers` entries are
+started by agents and the language server registry, not by its worker, and
+have no limits. Elsewhere than macOS nothing is measured yet.
+
 ## 9. Web tier isolation
 
 Each `web` plugin gets its own CEF request context (its own cookies, cache
@@ -287,9 +323,11 @@ Everything that crosses from a plugin to the host is validated before use:
 - **Size limits.** 64 KiB per request, 1 MiB per result, UI trees at most
   5 000 nodes, depth 64, 512 KiB; text props 16 KiB; theme files 64 KiB.
   Parsing is iterative, so a deep tree cannot overflow the stack.
-- **Rate limits.** 500 messages and 2 MiB per second sustained per plugin;
-  past that, calls fail with `rate_limited` and pushes are dropped and
-  logged.
+- **Rate limits.** 500 messages and 2 MiB per second per plugin, measured
+  over 10 s; past that, calls fail with `rate_limited` and pushes are
+  dropped and logged. At most 64 of a plugin's calls to the host run at
+  once (each on its own thread), and a plugin over budget for 30 s within a
+  minute is stopped (`crates/socode-core/src/plugin_rate.rs`).
 - **No raw strings into commands.** Program arguments are lists; terminal
   text is sent as typed text; paths are resolved and checked against scopes
   after following symlinks.
@@ -344,7 +382,7 @@ uninstalls are written to `<data>/Plugins/audit.log`. Both logs rotate at
 
 - **A `native` plugin can do anything your account can**: read your files and
   keys, use the network, start programs. Its capabilities limit only what it
-  asks SOCode to do. Install `native` plugins only from authors you trust;
+  asks SOCode to do; its `limits` bound only its CPU and memory (§8). Install `native` plugins only from authors you trust;
   the consent screen says "Full access" for this reason.
 - **An `mcpServers` or `languageServers` entry runs with the user's
   privileges**, which is why those points need the `native` tier.

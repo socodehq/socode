@@ -105,6 +105,7 @@ fn catalog_has_every_component_once() {
         "DiffView",
         "Terminal",
         "CodeView",
+        "AgentView",
     ];
     for name in names {
         assert!(catalog::find(name).is_some(), "{name} missing");

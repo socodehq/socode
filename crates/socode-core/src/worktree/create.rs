@@ -1,12 +1,14 @@
 //! The creation pipeline (spec §4).
 use super::{
-    base, config, content, git, git_live, git_ok, layout, lock,
+    base, config, content, events, git, git_live, git_ok, layout, lock,
     meta::{self, CreatedBy, StartKind, WorktreeMeta},
     naming::{self, BranchPrefix},
     setup::{self, SetupPlan},
     Phase,
 };
+use crate::plugin_hooks;
 use crate::store::Store;
+use socode_plugins::hooks::{self, Decision};
 use std::{
     path::{Path, PathBuf},
     sync::Mutex,
@@ -165,6 +167,44 @@ fn rollback(main: &Path, undo: &Undo, store: &Mutex<Store>) {
     }
 }
 
+/// `worktree.create.before`'s payload.
+fn before_payload(main: &Path, branch: &str, base: Option<&str>) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "project": main.to_string_lossy(),
+        "branch": branch,
+    });
+    if let Some(base) = base {
+        payload["base"] = base.into();
+    }
+    payload
+}
+
+/// The branch `worktree.create.before` asks for: `None` to keep `branch`,
+/// the new name when a plugin changed it to a valid one, and an error when a
+/// plugin refused or gave a name Git would not take.
+fn hooked_branch(main: &Path, branch: &str, decision: Decision) -> Result<Option<String>, String> {
+    match decision {
+        Decision::Deny { by, reason } => Err(format!(
+            "The plugin {by} stopped creating this worktree: {reason}"
+        )),
+        Decision::Continue { payload, .. } => {
+            let Some(renamed) = payload.get("branch").and_then(serde_json::Value::as_str) else {
+                return Ok(None);
+            };
+            let renamed = renamed.trim();
+            if renamed == branch {
+                return Ok(None);
+            }
+            crate::git::valid_branch(main, renamed).map_err(|e| {
+                format!(
+                    "A plugin renamed the branch to \"{renamed}\", which Git does not accept: {e}"
+                )
+            })?;
+            Ok(Some(renamed.to_owned()))
+        }
+    }
+}
+
 /// Create a worktree under the configured root. See spec §4 for the steps.
 pub fn create(
     req: &CreateRequest,
@@ -260,7 +300,7 @@ pub fn create(
     };
     let prefix = naming::resolve_prefix(req.prefix.as_ref().unwrap_or(&prefs.branch_prefix), &main);
     let repo_dir = layout::repo_dir(&root, &main);
-    let picked = naming::pick(&naming::PickRequest {
+    let mut picked = naming::pick(&naming::PickRequest {
         cwd: &main,
         repo_dir: &repo_dir,
         slug: &slug,
@@ -269,6 +309,36 @@ pub fn create(
         existing: req.existing_branch,
         allow_remote_name_clash: req.allow_remote_name_clash,
     })?;
+    let mut chosen = explicit.is_some();
+    // Plugins may rename a new branch or refuse the worktree. The chain
+    // blocks: every caller creates off the UI thread.
+    if plugin_hooks::subscribed(hooks::WORKTREE_CREATE_BEFORE) {
+        let base = (!matches!(mode, Mode::Existing)).then_some(base_ref.as_str());
+        let decision = plugin_hooks::run(
+            hooks::WORKTREE_CREATE_BEFORE,
+            before_payload(&main, &picked.branch, base),
+        );
+        if let Some(renamed) = hooked_branch(&main, &picked.branch, decision)? {
+            if req.existing_branch {
+                warnings.push(format!(
+                    "A plugin asked for the branch {renamed}; an existing branch keeps its name."
+                ));
+            } else {
+                // Release this claim first: the new pick takes the same path.
+                drop(picked);
+                picked = naming::pick(&naming::PickRequest {
+                    cwd: &main,
+                    repo_dir: &repo_dir,
+                    slug: &slug,
+                    prefix: prefix.as_deref(),
+                    branch: Some(renamed.as_str()),
+                    existing: false,
+                    allow_remote_name_clash: req.allow_remote_name_clash,
+                })?;
+                chosen = true;
+            }
+        }
+    }
     let branch = picked.branch.clone();
     let path = picked.path.clone();
     std::fs::create_dir_all(&repo_dir)
@@ -390,7 +460,7 @@ pub fn create(
         start_kind,
         created_at: now_ms(),
         created_by: req.created_by,
-        branch_user_chosen: explicit.is_some(),
+        branch_user_chosen: chosen,
         // A branch that existed before this worktree is the user's; never delete it.
         preserve_branch_on_delete: matches!(mode, Mode::Existing),
         pinned: false,
@@ -422,6 +492,18 @@ pub fn create(
         repo.setup_approved_hash.as_deref(),
     );
     drop(picked);
+    events::created(&main, &path, &branch);
+    if plugin_hooks::subscribed(hooks::WORKTREE_CREATE_AFTER) {
+        // Observes only: nobody waits for it.
+        let payload = serde_json::json!({
+            "project": main.to_string_lossy(),
+            "path": path.to_string_lossy(),
+            "branch": branch,
+        });
+        std::thread::spawn(move || {
+            let _ = plugin_hooks::run(hooks::WORKTREE_CREATE_AFTER, payload);
+        });
+    }
     progress(Phase::Done);
     Ok(Created {
         path,
@@ -446,6 +528,49 @@ mod tests {
             root: Some(root.to_path_buf()),
             ..CreateRequest::new(main, name)
         }
+    }
+
+    #[test]
+    fn worktree_hook_renames_only_to_valid_branches() {
+        let (_t, main, _root) = fixture::repo();
+        let keep = |payload: serde_json::Value| {
+            hooked_branch(
+                &main,
+                "feature",
+                Decision::Continue {
+                    payload,
+                    changed: true,
+                },
+            )
+        };
+        assert_eq!(keep(serde_json::json!({ "branch": "feature" })), Ok(None));
+        assert_eq!(keep(serde_json::json!({ "project": "/p" })), Ok(None));
+        assert_eq!(
+            keep(serde_json::json!({ "branch": " team/feature " })),
+            Ok(Some("team/feature".into()))
+        );
+        for bad in ["", "-x", "@", "a..b", "a b", "a~1", "ends.lock", "x/"] {
+            let error = keep(serde_json::json!({ "branch": bad })).unwrap_err();
+            assert!(error.contains("Git does not accept"), "{bad}: {error}");
+        }
+        let denied = hooked_branch(
+            &main,
+            "feature",
+            Decision::Deny {
+                by: "acme.guard".into(),
+                reason: "use a ticket number".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(denied.contains("acme.guard") && denied.contains("use a ticket number"));
+        assert_eq!(
+            before_payload(&main, "feature", None),
+            serde_json::json!({ "project": main.to_string_lossy(), "branch": "feature" })
+        );
+        assert_eq!(
+            before_payload(&main, "feature", Some("origin/main"))["base"],
+            "origin/main"
+        );
     }
 
     #[test]

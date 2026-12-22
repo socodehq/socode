@@ -985,15 +985,16 @@ fn quick_open_runs_what_is_offered_reruns_the_last_and_stops_what_runs(cx: &mut 
 fn an_agents_run_gets_a_tab_that_says_who_started_it(cx: &mut TestAppContext) {
     let mut fx = Fixture::new(&[], cx);
     let (checkout, session) = (fx.checkout(), fx.session);
-    let outcome = fx.visual.update(|_, cx| {
-        let context = targets::bare_context(&checkout);
-        start::start_for_agent(
-            session,
-            user("Check", "echo checked"),
-            context,
-            checkout,
-            cx,
-        )
+    // What the agents' `run_start` hands the app through the registry.
+    let (reply, outcome) = async_channel::bounded(1);
+    fx.visual.update(|_, cx| {
+        let request = socode_core::code::run::TabStart {
+            spawn: socode_core::code::run::shell_spawn("Check", "echo checked", &checkout.folder),
+            checkout: checkout.folder.clone().into(),
+            started_by: StartedBy::Agent(session),
+            reply,
+        };
+        start::start_tab_for_agent(request, cx)
     });
     let id = fx.outcome(outcome).unwrap();
     let info = fx.wait_for_end(id);

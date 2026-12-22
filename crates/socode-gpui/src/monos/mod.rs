@@ -118,6 +118,8 @@ pub(crate) struct Monos {
     habit_ui: scheduler::HabitUi,
     picker: Option<OpenPicker>,
     settings_anchor: AnchorSlot,
+    /// Where the open picker is drawn: a press there is not outside settings.
+    picker_region: AnchorSlot,
     model_anchor: AnchorSlot,
     subsession_model_anchor: AnchorSlot,
     subsession_effort_anchor: AnchorSlot,
@@ -366,6 +368,7 @@ impl Monos {
             habit_ui: scheduler::HabitUi::default(),
             picker: None,
             settings_anchor: AnchorSlot::default(),
+            picker_region: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
             subsession_model_anchor: AnchorSlot::default(),
             subsession_effort_anchor: AnchorSlot::default(),
@@ -1066,6 +1069,10 @@ impl Monos {
             self.save(cx);
         }
     }
+    /// Whether the Mono settings panel is open.
+    pub(crate) fn settings_open(&self) -> bool {
+        self.settings.is_some()
+    }
     pub(crate) fn dismiss_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.picker.take().is_some() || self.menu.take().is_some() {
             cx.notify();
@@ -1089,10 +1096,21 @@ impl Monos {
     ) {
         let id = self.roster.create(projects).id.clone();
         self.save(cx);
-        self.open(&id, window, cx);
+        self.open_settings(&id, window, cx);
+        self.changed(cx);
+    }
+    /// Show `id` with its settings open: from its options menu, from
+    /// Settings → Monos and for a Mono just made.
+    pub(crate) fn open_settings(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(id, window, cx);
+        if self.active.as_deref() != Some(id) {
+            return;
+        }
+        self.menu = None;
         self.settings = Some(SettingsSection::General);
         window.focus(&self.settings_focus, cx);
-        self.changed(cx);
+        self.reload_files(id, cx);
+        cx.notify();
     }
     fn reload_files(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.active.as_deref() != Some(id) {
@@ -1278,7 +1296,8 @@ impl Monos {
                 let context = id.clone();
                 let drag = id.clone();
                 let slot = self.rail_bounds[&id].clone();
-                div()
+                let card_id = id.clone();
+                let row = div()
                     .id(SharedString::from(format!("mono-rail-{id}")))
                     .debug_selector({
                         let id = id.clone();
@@ -1287,10 +1306,8 @@ impl Monos {
                     .group("mono-rail-row")
                     .role(Role::Button)
                     .aria_label(label)
-                    .h(px(32.))
-                    .when(original && !compact, |d| d.ml(px(6.)).mr_2())
-                    .when(original && !compact && index + 1 < count, |d| d.mb_px())
-                    .when(compact, |d| d.w(px(32.)))
+                    .when(compact, |d| d.size(px(32.)))
+                    .when(!compact, |d| d.size_full())
                     .px_2()
                     .rounded_md()
                     .relative()
@@ -1344,7 +1361,7 @@ impl Monos {
                             div()
                                 .absolute()
                                 .right_1()
-                                .top(px(4.))
+                                .top(px(6.))
                                 .size(px(24.))
                                 .flex()
                                 .items_center()
@@ -1383,7 +1400,7 @@ impl Monos {
                             div()
                                 .absolute()
                                 .right_1()
-                                .top(px(4.))
+                                .top(px(6.))
                                 .invisible()
                                 .group_hover("mono-rail-row", |s| s.visible())
                                 .child(
@@ -1421,7 +1438,34 @@ impl Monos {
                             this.skip_click = false;
                             this.drag = Some((drag.clone(), event.position, None));
                         }),
+                    );
+                if compact {
+                    return row.into_any_element();
+                }
+                // Each Mono is a card, like a project on the rail: a plate
+                // with a border, stronger for the one that is open.
+                let gap = if index > 0 { CARD_GAP } else { 0. };
+                let inset = if original { CARD_INSET } else { 0. };
+                div()
+                    .relative()
+                    .h(px(CARD_HEIGHT + gap))
+                    .pt(px(gap))
+                    .px(px(inset + 4.))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("mono-rail-card-{card_id}"))
+                            .absolute()
+                            .left(px(inset))
+                            .right(px(inset))
+                            .top(px(gap))
+                            .bottom_0()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(content(if active { 0.14 } else { 0.07 }))
+                            .bg(content(if active { 0.055 } else { 0.025 })),
                     )
+                    .child(row)
+                    .into_any_element()
             }))
             // MonoRailSection owns its menu and background dialog; the Mono
             // view paints them instead while it is open.
@@ -1432,6 +1476,12 @@ impl Monos {
             .into_any_element()
     }
 }
+/// A Mono's card on the rail matches a project's
+/// (`shell/project_rail_tree.rs`): its height, the gap between cards and its
+/// inset from the rail's edges.
+const CARD_HEIGHT: f32 = 36.;
+const CARD_GAP: f32 = 6.;
+const CARD_INSET: f32 = 8.;
 impl gpui::Render for Monos {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.hide_html(cx);

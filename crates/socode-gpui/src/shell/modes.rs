@@ -180,10 +180,7 @@ impl Shell {
     /// user on screen (docs/native/modes.md §Switching). Users are picked
     /// by pulling Browser's sidebar down, not by swiping.
     pub(super) fn mode_stops(&self) -> Stops {
-        Stops::new(
-            &self.workspace.mode_bar.shown,
-            self.workspace.browse.active_user(),
-        )
+        Stops::new(&self.bar_modes(), self.workspace.browse.active_user())
     }
 
     /// The stop on screen: the mode's, for Browser the user on screen's.
@@ -360,22 +357,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(mode) = self.workspace.mode_bar.shown.get(ix).copied() {
+        if let Some(mode) = self.bar_modes().get(ix).copied() {
             self.set_mode(mode, window, cx);
         }
     }
 
     /// The bar's next (`1`) or previous (`-1`) mode, wrapping.
     pub(super) fn step_mode(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = &self.workspace.mode_bar.shown;
+        let shown = self.bar_modes();
         let count = shown.len() as isize;
         if count < 2 {
             return;
         }
-        let ix = self
-            .workspace
-            .mode_bar
-            .index(self.workspace.mode)
+        let ix = (shown.iter())
+            .position(|m| *m == self.workspace.mode)
             .unwrap_or(0) as isize;
         let next = (ix + step).rem_euclid(count) as usize;
         self.switch_mode_at(next, window, cx);
@@ -487,7 +482,8 @@ impl Shell {
 
     pub(super) fn mode_menu(&self, mode: AppMode) -> (SharedString, Vec<MenuItem>, f32, MenuStyle) {
         let bar = &self.workspace.mode_bar;
-        let ix = bar.index(mode).unwrap_or(0);
+        let shown = self.bar_modes();
+        let ix = shown.iter().position(|m| *m == mode).unwrap_or(0);
         let mut items: Vec<MenuItem> = Vec::new();
         if self.workspace.mode != mode {
             items.push(
@@ -505,14 +501,20 @@ impl Shell {
                 .into(),
             MenuAction::new("right", "Move Right")
                 .icon("arrow-right-2")
-                .disabled(ix + 1 >= bar.shown.len())
+                .disabled(ix + 1 >= shown.len())
                 .into(),
             MenuAction::new("hide", format!("Hide {}", mode.label()))
                 .icon("eye")
-                .disabled(bar.shown.len() <= 1)
+                .disabled(shown.len() <= 1)
                 .into(),
         ]);
-        let hidden = bar.hidden();
+        // Sprint is the project's: offered while this project's bar leaves
+        // it out.
+        let mut hidden = bar.hidden();
+        hidden.retain(|m| *m != AppMode::Sprint);
+        if !shown.contains(&AppMode::Sprint) && shown.len() < crate::modes::MAX_MODES {
+            hidden.push(AppMode::Sprint);
+        }
         if !hidden.is_empty() {
             items.push(MenuItem::Separator);
             for other in hidden {
@@ -563,16 +565,24 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let shown = self.bar_modes();
+        let ix = shown.iter().position(|m| *m == mode);
         let bar = &mut self.workspace.mode_bar;
         match action {
             "switch" => return self.set_mode(mode, window, cx),
             "new-user" => return self.open_browse_user_form(window, cx),
             "left" => {
-                bar.shift(mode, -1);
+                if let Some(ix) = ix.filter(|ix| *ix > 0) {
+                    bar.place_among(&shown, mode, ix - 1);
+                }
             }
             "right" => {
-                bar.shift(mode, 1);
+                if let Some(ix) = ix.filter(|ix| ix + 1 < shown.len()) {
+                    bar.place_among(&shown, mode, ix + 1);
+                }
             }
+            "hide" if mode == AppMode::Sprint => self.hide_sprint_mode(window, cx),
+            "show:sprint" => self.show_sprint_mode(window, cx),
             "hide" => {
                 if bar.hide(mode) && self.workspace.mode == mode {
                     self.mode_slide = None;
@@ -580,7 +590,7 @@ impl Shell {
                         // Hidden while on screen: it moves into a tab.
                         self.plugin_mode_as_tab(id, window, cx);
                     } else {
-                        let first = self.workspace.mode_bar.shown[0];
+                        let first = self.bar_modes()[0];
                         self.set_mode(first, window, cx);
                     }
                 }
@@ -607,10 +617,11 @@ impl Shell {
 
     /// A mode button dropped on another's place.
     pub(super) fn move_mode(&mut self, mode: AppMode, to: usize, cx: &mut Context<Self>) {
-        if self.workspace.mode_bar.index(mode) == Some(to) {
+        let shown = self.bar_modes();
+        if shown.iter().position(|m| *m == mode) == Some(to) {
             return;
         }
-        self.workspace.mode_bar.place(mode, to);
+        self.workspace.mode_bar.place_among(&shown, mode, to);
         self.mode_slide = None;
         self.persist(cx);
         self.invalidate_chrome(cx);
@@ -915,6 +926,85 @@ impl Shell {
         let pane = self.workspace.browse.pane_of(tab)?;
         self.browse_select(pane, window, cx);
         Some(pane)
+    }
+
+    /// The index of the user an import goes to: the one with `profile`, or
+    /// the one on screen (`None`, or a user that is gone).
+    fn browse_import_user(
+        &self,
+        profile: Option<socode_browser::profiles::UserProfileId>,
+    ) -> usize {
+        let browse = &self.workspace.browse;
+        (profile)
+            .and_then(|profile| browse.users().into_iter().find(|u| u.profile == profile))
+            .map_or(browse.active_user(), |user| user.index)
+    }
+
+    /// Keeps another browser's bookmarks (Settings' and the onboarding's
+    /// import) as pinned tabs of the user with `profile`: in a pinned
+    /// folder named after `source` ("Google Chrome Bookmarks") with the
+    /// source's folders inside, or, for a sidebar (Arc's), its Favorites
+    /// as Favorites and its pinned tabs and folders directly among the
+    /// user's. Importing again adds only what is new. Returns how many
+    /// pages were added, or why none could be.
+    pub(crate) fn browse_import_bookmarks(
+        &mut self,
+        profile: Option<socode_browser::profiles::UserProfileId>,
+        source: &str,
+        read: &socode_core::browser::import::BookmarkRead,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        use socode_browser::import::{Bookmark, ImportedPage};
+        use socode_core::browser::import::ImportedBookmark;
+        fn node(bookmark: &ImportedBookmark) -> Bookmark {
+            match bookmark {
+                ImportedBookmark::Folder { title, children } => Bookmark::Folder {
+                    title: title.clone(),
+                    children: children.iter().map(node).collect(),
+                },
+                ImportedBookmark::Page { title, url } => Bookmark::Page(ImportedPage {
+                    title: title.clone(),
+                    url: url.clone(),
+                }),
+            }
+        }
+        let index = self.browse_import_user(profile);
+        let nodes: Vec<Bookmark> = read.bookmarks.iter().map(node).collect();
+        let favorites: Vec<ImportedPage> = (read.favorites.iter())
+            .filter_map(|favorite| match node(favorite) {
+                Bookmark::Page(page) => Some(page),
+                Bookmark::Folder { .. } => None,
+            })
+            .collect();
+        let folder = (!read.sidebar).then(|| format!("{source} Bookmarks"));
+        self.browse_edit(cx, |model, now| {
+            model.import_bookmarks(index, folder.as_deref(), &nodes, &favorites, now)
+        })
+        .map(|counts| counts.bookmarks)
+        .map_err(str::to_owned)
+    }
+
+    /// Opens another browser's open tabs (Settings' and the onboarding's
+    /// import) as tabs of the user with `profile` (`None`, or a user that
+    /// is gone: the one on screen), above its own and in their order. The
+    /// page on screen stays; a page the user has open already is not
+    /// opened twice. Returns how many were opened.
+    pub(crate) fn browse_import_tabs(
+        &mut self,
+        profile: Option<socode_browser::profiles::UserProfileId>,
+        tabs: &[socode_core::browser::import::ImportedTab],
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let index = self.browse_import_user(profile);
+        let tabs: Vec<socode_browser::import::ImportedTab> = tabs
+            .iter()
+            .map(|tab| socode_browser::import::ImportedTab {
+                title: tab.title.clone(),
+                url: tab.url.clone(),
+                pinned: tab.pinned,
+            })
+            .collect();
+        self.browse_edit(cx, |model, now| model.import_open_tabs(index, &tabs, now))
     }
 
     /// The user at `index` moves to `to` in the order.
@@ -1945,6 +2035,78 @@ impl Shell {
     }
 }
 
+/// Input the dev hook sends to the window itself, outside the shell's
+/// update (a keystroke may update the shell): `None` for other verbs.
+fn dev_window_input(
+    verb: &str,
+    arg: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Result<(), String>> {
+    let run = |window: &mut Window, cx: &mut App| -> Result<(), String> {
+        match verb {
+            // Keystrokes separated by spaces, as in a keymap: `keys cmd-p`.
+            "keys" => {
+                for key in arg.split_whitespace() {
+                    let keystroke = gpui::Keystroke::parse(key).map_err(|e| e.to_string())?;
+                    window.dispatch_keystroke(keystroke, cx);
+                }
+            }
+            // Text typed into what has focus, a character at a time.
+            "type" => {
+                for ch in arg.chars() {
+                    let key = if ch == ' ' {
+                        "space".to_string()
+                    } else {
+                        ch.to_string()
+                    };
+                    let mut keystroke = gpui::Keystroke::parse(&key).map_err(|e| e.to_string())?;
+                    keystroke.key_char = Some(ch.to_string());
+                    window.dispatch_keystroke(keystroke, cx);
+                }
+            }
+            // A left click at window coordinates: `click <x> <y>`.
+            "click" => {
+                let (x, y) = arg.split_once(' ').ok_or("click <x> <y>")?;
+                let x: f32 = x.trim().parse().map_err(|_| "not a number")?;
+                let y: f32 = y.trim().parse().map_err(|_| "not a number")?;
+                let position = gpui::point(px(x), px(y));
+                let modifiers = gpui::Modifiers::default();
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                        position,
+                        modifiers,
+                        pressed_button: None,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                        position,
+                        modifiers,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                        position,
+                        modifiers,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            }
+            _ => {}
+        }
+        Ok(())
+    };
+    matches!(verb, "keys" | "type" | "click").then(|| run(window, cx))
+}
+
 /// `[title](url)`, with the brackets in the title escaped.
 pub(super) fn markdown_link(title: &str, url: &str) -> String {
     let title = if title.is_empty() { url } else { title };
@@ -1960,8 +2122,14 @@ impl Shell {
     /// removes it, and appends what it did to `<file>.log`:
     /// `mode dev|browser`, `tab <url>`, `favorite`, `tint <name>`,
     /// `hold <position>` (holds the rail mid-swipe, as fingers would),
-    /// `release`, `compact on|off` and `shot <png>`, a picture of the window
-    /// drawn off screen (Chromium's pages are not in it).
+    /// `release`, `compact on|off`, `onboarded` (closes a fresh data
+    /// folder's onboarding), `tour`, `tour-next` (Help > Feature Tour and
+    /// its Next button) and `tour-at <step> <seconds>` (a step held at a
+    /// moment), `shot <png>`, a picture of the window drawn off
+    /// screen (Chromium's pages are not in it), and for setting up such
+    /// pictures `project <folder>`, `keys <keystrokes>`, `type <text>`,
+    /// `click <x> <y>`, `size <width> <height>`, `emulator-picker` and
+    /// `emulator-pick <device id>`.
     pub(super) fn start_modes_dev_hook(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(file) = std::env::var_os("SOCODE_MODES_DEV").filter(|f| !f.is_empty()) else {
             return;
@@ -1996,6 +2164,15 @@ impl Shell {
                         let result: Result<(), String> =
                             Err("build with --features selftest for pictures".into());
                         append(&log, &format!("shot {arg}: {result:?}"));
+                        continue;
+                    }
+                    if let Ok(Some(done)) =
+                        cx.update(|window, cx| dev_window_input(verb, &arg, window, cx))
+                    {
+                        append(&log, &format!("{line}: {done:?}"));
+                        cx.background_executor()
+                            .timer(Duration::from_millis(250))
+                            .await;
                         continue;
                     }
                     let done = this.update_in(cx, |this, window, cx| {
@@ -2033,6 +2210,25 @@ impl Shell {
             "mode" => {
                 let mode = AppMode::from_id(arg).ok_or("unknown mode")?;
                 self.set_mode(mode, window, cx);
+            }
+            "onboarded" => {
+                if self.onboarding.take().is_some() {
+                    self.workspace.preferences.onboarded = true;
+                    cx.notify();
+                }
+            }
+            "tour" => self.open_feature_tour(window, cx),
+            // The open tour stopped at a step and second: `tour-at 2 4.5`.
+            "tour-at" => {
+                let (step, time) = arg.split_once(' ').ok_or("tour-at <step> <seconds>")?;
+                let step: usize = step.trim().parse().map_err(|_| "not a step")?;
+                let time: f32 = time.trim().parse().map_err(|_| "not a number")?;
+                let tour = self.feature_tour.as_ref().ok_or("no tour is open")?;
+                tour.view.update(cx, |tour, cx| tour.hold(step, time, cx));
+            }
+            "tour-next" => {
+                let tour = self.feature_tour.as_ref().ok_or("no tour is open")?;
+                tour.view.update(cx, |tour, cx| tour.next(cx));
             }
             "tab" => {
                 self.browse_new_tab(Some(arg.to_string()), None, true, window, cx);
@@ -2170,6 +2366,43 @@ impl Shell {
             "user-remove" => {
                 let index = arg.parse().map_err(|_| "not an index")?;
                 (self.browse_remove_user(index, window, cx)).map_err(user_error)?;
+            }
+            // The window's content size in points: `size <width> <height>`.
+            "size" => {
+                let (w, h) = arg.split_once(' ').ok_or("size <width> <height>")?;
+                let w: f32 = w.trim().parse().map_err(|_| "not a number")?;
+                let h: f32 = h.trim().parse().map_err(|_| "not a number")?;
+                window.resize(gpui::size(px(w), px(h)));
+            }
+            // Opens a folder as a project, as File > Open Project does.
+            "project" => {
+                self.workspace.add_project(arg);
+                self.select_project(arg.to_string(), window, cx);
+            }
+            // The first emulator pane opens its device picker.
+            #[cfg(feature = "selftest")]
+            "emulator-picker" => {
+                let pane = *self
+                    .workspace
+                    .emulator_panes
+                    .keys()
+                    .next()
+                    .ok_or("no emulator pane")?;
+                let view = self.emulator_view(pane, cx).ok_or("no emulator view")?;
+                view.update(cx, |view, cx| view.open_device_picker(window, cx));
+            }
+            // The first emulator pane connects to a device id.
+            #[cfg(feature = "selftest")]
+            "emulator-pick" => {
+                let pane = *self
+                    .workspace
+                    .emulator_panes
+                    .keys()
+                    .next()
+                    .ok_or("no emulator pane")?;
+                let view = self.emulator_view(pane, cx).ok_or("no emulator view")?;
+                let id = arg.to_string();
+                view.update(cx, |view, cx| view.pick_device(&id, cx));
             }
             _ => return Err(format!("unknown command {verb}")),
         }

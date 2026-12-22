@@ -15,6 +15,7 @@ pub(crate) mod git_actions;
 mod history;
 mod mono;
 mod notifications;
+pub(crate) mod plugin_view;
 mod remote_control;
 mod response_menu;
 mod subagent_view;
@@ -607,6 +608,7 @@ impl Conversation {
             let mut view = TranscriptView::new();
             view.identity(&summary.provider, Kind::from_id(&summary.provider).label());
             view.file_link_base = Some(summary.cwd.clone());
+            view.plugin_session = Some(summary.id.to_string());
             view
         });
         let account = crate::accounts::get(cx)
@@ -1149,7 +1151,54 @@ impl Conversation {
             .spawn(async move { crate::runtime::prewarm(summary, settings) })
             .detach();
     }
+    /// Starts a turn with `prompt`, first through plugins'
+    /// `agent.prompt.before` when one listens: a deny keeps the message
+    /// back (in the composer, when that is empty) with a notice; a changed
+    /// text is what is sent. With no listener nothing waits.
     fn launch_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
+        use socode_core::plugins::socode_plugins::hooks::{Decision, PROMPT_BEFORE};
+        if self.stopping
+            || prompt.trim().is_empty()
+            || !socode_core::plugin_hooks::subscribed(PROMPT_BEFORE)
+        {
+            return self.launch_checked_prompt(prompt, cx);
+        }
+        let payload = serde_json::json!({
+            "session": self.summary.id.to_string(),
+            "agentSession": self.summary.provider_id.clone().unwrap_or_default(),
+            "provider": self.summary.provider,
+            "cwd": self.summary.cwd,
+            "text": prompt.clone(),
+        });
+        self.status = "Checking with plugins…".into();
+        cx.notify();
+        let check = cx
+            .background_executor()
+            .spawn(async move { socode_core::plugin_hooks::run(PROMPT_BEFORE, payload) });
+        cx.spawn(async move |this, cx| {
+            let decision = check.await;
+            let _ = this.update(cx, |this, cx| match decision {
+                Decision::Continue { payload, .. } => {
+                    let text = payload["text"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or(prompt);
+                    this.launch_checked_prompt(text, cx);
+                }
+                Decision::Deny { by, reason } => {
+                    if !this.input.read(cx).has_message_text() {
+                        this.input
+                            .update(cx, |input, cx| input.set_text(prompt, cx));
+                    }
+                    this.status = "Ready".into();
+                    crate::plugin_workers::hook_denied(&by, "this message", &reason, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn launch_checked_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
         if self.stopping {
             let mode = if self.settings.orchestrator {
                 Some("orchestrator")
@@ -1176,7 +1225,7 @@ impl Conversation {
             return;
         }
         if !self.history_ready() {
-            self.defer_history_action(move |this, cx| this.launch_prompt(prompt, cx), cx);
+            self.defer_history_action(move |this, cx| this.launch_checked_prompt(prompt, cx), cx);
             return;
         }
         if self.account_switching {
@@ -3288,6 +3337,7 @@ impl Conversation {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.))
+                                    .children(self.composer_plugin_buttons(cx))
                                     .child(self.history_button(cx))
                                     .child(self.action(has_value, window, cx)),
                             ),
@@ -3299,6 +3349,31 @@ impl Conversation {
             }))
             .child(self.workspace_bar(cx))
             .into_any_element()
+    }
+    /// Plugin buttons in the prompt box's toolbar (`composer.toolbar`). A
+    /// command's `insertText` answer goes in at the prompt's caret.
+    fn composer_plugin_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use crate::plugin_buttons::{self, Place};
+        let buttons = plugin_buttons::buttons(Place::ComposerToolbar, None, false, cx);
+        buttons
+            .into_iter()
+            .map(|button| {
+                plugin_buttons::icon_button(&button, 26.)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let args = serde_json::json!({
+                            "place": Place::ComposerToolbar.as_str(),
+                            "session": this.summary.id.to_string(),
+                            "text": this.input.read(cx).content.to_string(),
+                        });
+                        let input = this.input.downgrade();
+                        let window = window.window_handle();
+                        plugin_buttons::run(&button, args, cx, move |answer, cx| {
+                            plugin_buttons::insert_answer(&input, window, &answer, cx)
+                        });
+                    }))
+                    .into_any_element()
+            })
+            .collect()
     }
     /// A chat that belongs to no project (`crate::chats`): it has no working
     /// copy to choose and nothing to build.

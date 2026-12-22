@@ -1,0 +1,175 @@
+{
+  "devicetypes": [
+    {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro",
+      "name": "iPhone 18 Pro",
+      "productFamily": "iPhone",
+      "modelIdentifier": "iPhone19,2",
+      "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone 18 Pro.simdevicetype"
+    },
+    {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max",
+      "name": "iPhone 18 Pro Max",
+      "productFamily": "iPhone",
+      "modelIdentifier": "iPhone19,3",
+      "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone 18 Pro Max.simdevicetype"
+    },
+    {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17e",
+      "name": "iPhone 17e",
+      "productFamily": "iPhone",
+      "modelIdentifier": "iPhone18,5",
+      "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone 17e.simdevicetype"
+    },
+    {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Air",
+      "name": "iPhone Air",
+      "productFamily": "iPhone",
+      "modelIdentifier": "iPhone18,4",
+      "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone Air.simdevicetype"
+    },
+    {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
+      "name": "iPhone 17",
+      "productFamily": "iPhone",
+      "modelIdentifier": "iPhone18,3",
+      "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone 17.simdevicetype"
+    },
+    {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB",
+      "name": "iPad Pro 13-inch (M5)",
+      "productFamily": "iPad",
+      "modelIdentifier": "iPad17,4",
+      "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPad Pro 13-inch (M5).simdevicetype"
+    },
+    {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4",
+      "name": "iPad Air 11-inch (M4)",
+      "productFamily": "iPad",
+      "modelIdentifier": "iPad16,9",
+      "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPad Air 11-inch (M4).simdevicetype"
+    }
+  ],
+  "runtimes": [
+    {
+      "isAvailable": true,
+      "version": "18.1",
+      "isInternal": false,
+      "buildversion": "22B81",
+      "supportedArchitectures": [
+        "x86_64",
+        "arm64"
+      ],
+      "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-18-1",
+      "platform": "iOS",
+      "bundlePath": "/Library/Developer/CoreSimulator/Volumes/iOS_22B81/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 18.1.simruntime",
+      "runtimeRoot": "/Library/Developer/CoreSimulator/Volumes/iOS_22B81/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 18.1.simruntime/Contents/Resources/RuntimeRoot",
+      "lastUsage": {
+        "arm64": "2026-09-09T12:25:27Z",
+        "x86_64": "0001-01-01T00:00:00Z"
+      },
+      "name": "iOS 18.1"
+    },
+    {
+      "isAvailable": true,
+      "version": "27.0",
+      "isInternal": false,
+      "buildversion": "24A434",
+      "supportedArchitectures": [
+        "arm64"
+      ],
+      "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
+      "platform": "iOS",
+      "bundlePath": "/private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-v24.1.434.0.Ojiy5Z/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime",
+      "runtimeRoot": "/private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-v24.1.434.0.Ojiy5Z/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot",
+      "lastUsage": {
+        "arm64": "2026-12-19T16:25:26Z"
+      },
+      "name": "iOS 27.0"
+    }
+  ],
+  "devices": {
+    "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
+      {
+        "dataPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/4DDA5F76-1787-491B-BDB3-6A649B49B503/data",
+        "dataPathSize": 4356009984,
+        "logPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/4DDA5F76-1787-491B-BDB3-6A649B49B503",
+        "udid": "4DDA5F76-1787-491B-BDB3-6A649B49B503",
+        "lastUsedAt": "2026-12-19T16:25:26Z",
+        "isAvailable": true,
+        "logPathSize": 425984,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro",
+        "state": "Shutdown",
+        "name": "iPhone 18 Pro"
+      },
+      {
+        "dataPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/44EE75D9-A638-4341-A9CB-32D2426B3F31/data",
+        "dataPathSize": 18337792,
+        "logPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/44EE75D9-A638-4341-A9CB-32D2426B3F31",
+        "udid": "44EE75D9-A638-4341-A9CB-32D2426B3F31",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max",
+        "state": "Shutdown",
+        "name": "iPhone 18 Pro Max"
+      },
+      {
+        "dataPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/BBF5250E-58A3-4AB6-8CCC-38DCE8318D05/data",
+        "dataPathSize": 18337792,
+        "logPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/BBF5250E-58A3-4AB6-8CCC-38DCE8318D05",
+        "udid": "BBF5250E-58A3-4AB6-8CCC-38DCE8318D05",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17e",
+        "state": "Shutdown",
+        "name": "iPhone 17e"
+      },
+      {
+        "dataPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/37DAE158-296D-4A24-BC5B-513332792209/data",
+        "dataPathSize": 3079188480,
+        "logPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/37DAE158-296D-4A24-BC5B-513332792209",
+        "udid": "37DAE158-296D-4A24-BC5B-513332792209",
+        "lastUsedAt": "2026-10-12T08:09:29Z",
+        "isAvailable": true,
+        "logPathSize": 253952,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Air",
+        "state": "Shutdown",
+        "name": "iPhone Air"
+      },
+      {
+        "dataPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/8935C009-3440-4EF5-A0C4-D29AADCA2EBD/data",
+        "dataPathSize": 4727721984,
+        "logPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/8935C009-3440-4EF5-A0C4-D29AADCA2EBD",
+        "udid": "8935C009-3440-4EF5-A0C4-D29AADCA2EBD",
+        "lastUsedAt": "2026-12-19T16:09:38Z",
+        "isAvailable": true,
+        "logPathSize": 479232,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
+        "state": "Booted",
+        "name": "iPhone 17"
+      },
+      {
+        "dataPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/579AFF9F-B603-491B-9C47-EDFECBA601BC/data",
+        "dataPathSize": 5334667264,
+        "logPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/579AFF9F-B603-491B-9C47-EDFECBA601BC",
+        "udid": "579AFF9F-B603-491B-9C47-EDFECBA601BC",
+        "lastUsedAt": "2026-10-13T23:32:43Z",
+        "isAvailable": true,
+        "logPathSize": 614400,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB",
+        "state": "Shutdown",
+        "name": "Diavo iPad Pro 13"
+      },
+      {
+        "dataPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/3DC1C65E-48E5-4D22-8B2F-93F77ABD7E8E/data",
+        "dataPathSize": 18337792,
+        "logPath": "/Users/someone/Library/Developer/CoreSimulator/Devices/3DC1C65E-48E5-4D22-8B2F-93F77ABD7E8E",
+        "udid": "3DC1C65E-48E5-4D22-8B2F-93F77ABD7E8E",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4",
+        "state": "Shutdown",
+        "name": "iPad Air 11-inch (M4)"
+      }
+    ],
+    "com.apple.CoreSimulator.SimRuntime.iOS-18-1": []
+  },
+  "pairs": {}
+}

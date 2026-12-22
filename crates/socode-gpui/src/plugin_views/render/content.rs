@@ -267,7 +267,7 @@ struct MarkdownState {
 }
 
 /// Keeps only web and mail links: a plugin's Markdown never opens files.
-fn web_links_only(row: &mut MarkdownRow) {
+pub(super) fn web_links_only(row: &mut MarkdownRow) {
     let keep = |link: &Option<String>| {
         link.as_deref().is_some_and(|url| {
             let lower = url.trim().to_ascii_lowercase();

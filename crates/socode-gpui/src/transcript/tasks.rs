@@ -999,7 +999,7 @@ pub(super) fn markdown_text(
     tone: markdown::Tone,
     cx: &mut Context<TranscriptView>,
 ) -> AnyElement {
-    let tree = markdown_model::parse_full(text);
+    let tree = markdown_model::parse_full_hard_breaks(text);
     let mut body = div().w_full().min_w_0().flex().flex_col();
     for (index, mut row) in tree
         .blocks

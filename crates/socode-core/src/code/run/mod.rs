@@ -6,6 +6,7 @@
 mod config;
 mod group;
 mod headless;
+mod listening;
 mod output;
 mod ports;
 mod registry;
@@ -20,13 +21,14 @@ pub use group::{
     GroupMember, MemberMode, OnFailedStart, OnMemberExit, RunGroup, StartOrder, Wait,
     DEFAULT_WAIT_TIMEOUT,
 };
+pub use listening::ports_of_commands;
 pub use output::RunOutput;
 pub use ports::{first_local_url, local_urls, machine_ips};
-pub use registry::{registry, Registry, RunEvent, RunId, RunInfo, RunState, StartedBy};
+pub use registry::{registry, Registry, RunEvent, RunId, RunInfo, RunState, StartedBy, TabStart};
 pub(crate) use resolve::{command_file_name, is_python_runner};
 pub use resolve::{
-    debuggable_python, is_python_command, resolve, resolve_interpreter_path, variables_used,
-    Unresolved,
+    debuggable_python, is_python_command, resolve, resolve_interpreter_path, shell_spawn,
+    variables_used, Unresolved,
 };
 pub use sequence::{port_open, Action as GroupAction, Event as GroupEvent, Phase, Sequence};
 pub use tasks::{

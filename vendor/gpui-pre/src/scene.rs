@@ -819,8 +819,44 @@ pub struct PaintSurface {
     pub order: DrawOrder,
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
+    /// SOCode: rounded corners of the drawn rectangle, clipped in the shader.
+    pub corner_radii: Corners<ScaledPixels>,
+    /// SOCode: how the image is turned inside `bounds`.
+    pub rotation: SurfaceRotation,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+}
+
+/// SOCode: a clockwise turn of a surface's image as shown. With a quarter
+/// turn the image's width runs along the bounds' height.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SurfaceRotation {
+    /// Upright.
+    #[default]
+    R0,
+    /// A quarter turn clockwise: the image's top edge is on the right.
+    R90,
+    /// Upside down.
+    R180,
+    /// A quarter turn counter-clockwise: the image's top edge is on the left.
+    R270,
+}
+
+impl SurfaceRotation {
+    /// Whether the image's width and height swap on screen.
+    pub fn is_quarter_turn(self) -> bool {
+        matches!(self, SurfaceRotation::R90 | SurfaceRotation::R270)
+    }
+
+    /// Clockwise quarter turns, as the renderers read them.
+    pub fn quarter_turns(self) -> u32 {
+        match self {
+            SurfaceRotation::R0 => 0,
+            SurfaceRotation::R90 => 1,
+            SurfaceRotation::R180 => 2,
+            SurfaceRotation::R270 => 3,
+        }
+    }
 }
 
 impl From<PaintSurface> for Primitive {

@@ -15,10 +15,12 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, ClipboardItem, Global, SharedString};
 use serde_json::{Value, json};
+use socode_core::plugin_hooks;
 use socode_core::plugin_host::{self, Granted, HostApi};
 use socode_core::plugin_worker::{self, Spec, Worker};
 use socode_core::plugins::socode_plugins::host_api::may_receive;
 use socode_core::plugins::socode_plugins::protocol::{ErrorCode, WireError};
+use socode_core::worktree;
 
 use crate::code_editor::{DocumentEvent, DocumentInfo, HubEvent};
 use crate::code_shell::chips::{self, ChipItem, ChipState, FooterChip, Tone};
@@ -258,6 +260,7 @@ pub(crate) fn init(data_dir: std::path::PathBuf, cx: &mut App) {
     })
     .detach();
     crate::plugin_api::init_run_events(cx);
+    init_worktree_events(cx);
     // Editor events come from the editors' hub.
     let hub = crate::code_editor::hub(cx);
     cx.subscribe(&hub, |_, event: &DocumentEvent, cx| {
@@ -600,6 +603,56 @@ pub(crate) fn reconcile(specs: Vec<Spec>, cx: &mut App) {
         }
         ensure(key, cx, |_, _| {});
     }
+    publish_hooks(cx);
+    worktree::events::set_wanted(
+        subscribes(WORKTREE_CREATED, cx) || subscribes(WORKTREE_REMOVED, cx),
+    );
+}
+
+/// A hook stopped something (`what`: "sending this message", "saving",
+/// …): an error notice naming the plugin that denied it and its reason.
+pub(crate) fn hook_denied(key: &str, what: &str, reason: &str, cx: &mut App) {
+    let name = plugin_name(key, cx);
+    show_notice(format!("{name} stopped {what}: {reason}"), cx);
+}
+
+/// Tells `plugin_hooks` which plugins answer each hook: those that declare
+/// it, hold its capability, and whose worker registered it. A worker that
+/// is not running counts only for a hook that says `onError: "deny"`, so a
+/// crashed guard keeps blocking until it is back.
+fn publish_hooks(cx: &App) {
+    let Some(workers) = cx.try_global::<Workers>() else {
+        return;
+    };
+    let mut subscribers: HashMap<String, Vec<plugin_hooks::Subscriber>> = HashMap::new();
+    for (key, spec) in &workers.specs {
+        let Some(worker) = workers
+            .running
+            .get(key)
+            .or_else(|| workers.last.get(key).map(|(_, w)| w))
+        else {
+            continue;
+        };
+        let alive = worker.alive();
+        for hook in &spec.manifest.contributes.hooks {
+            let strict = hook.on_error
+                == socode_core::plugins::socode_plugins::contributions::HookFailure::Deny;
+            if (alive || strict)
+                && plugin_hooks::may_hook(&hook.on, &spec.manifest.capabilities)
+                && worker.handlers.serves("hooks", &hook.on)
+            {
+                subscribers
+                    .entry(hook.on.clone())
+                    .or_default()
+                    .push(plugin_hooks::Subscriber {
+                        key: key.clone(),
+                        worker: worker.clone(),
+                        on_error: hook.on_error,
+                    });
+            }
+        }
+    }
+    plugin_hooks::set_subscribers(subscribers);
 }
 
 /// What `spec`'s plugin may do, from its approved manifest, with `settings`
@@ -722,6 +775,7 @@ pub(crate) fn ensure(
                     workers.failed_at.insert(key.clone(), Instant::now());
                 }
             }
+            publish_hooks(cx);
             // Its open views are opened in it again (after a crash or an
             // idle stop).
             if started {
@@ -750,9 +804,19 @@ fn exited(key: String, cx: &mut App) {
     }
     let workers = cx.global_mut::<Workers>();
     workers.running.remove(&key);
-    if workers.stopping.remove(&key) {
+    let on_purpose = workers.stopping.remove(&key);
+    // Stopped for its CPU or memory limit: its card says so, and events
+    // do not start it again at once.
+    if let Some(reason) = socode_core::plugin_limits::take_stop_reason(&key) {
+        workers.failures.insert(key.clone(), reason);
+        workers.failed_at.insert(key.clone(), Instant::now());
+        cx.refresh_windows();
+    }
+    publish_hooks(cx);
+    if on_purpose {
         return;
     }
+    let workers = cx.global_mut::<Workers>();
     let resident = workers.specs.get(&key).is_some_and(is_resident);
     let crashes = workers.crashes.entry(key.clone()).or_default();
     *crashes += 1;
@@ -778,6 +842,19 @@ fn exited(key: String, cx: &mut App) {
 /// Runs a plugin command, starting its worker if needed; its answer's
 /// `message` shows as a notice.
 pub(crate) fn invoke(key: String, command: String, cx: &mut App) {
+    invoke_with(key, command, Value::Null, cx, |_, _| {});
+}
+
+/// [`invoke`] with `args` (a button's place and target, contribution-points.md
+/// §19). The answer's `message` shows as a notice; `then` gets the whole
+/// answer (for `insertText`) and is not called when the command failed.
+pub(crate) fn invoke_with(
+    key: String,
+    command: String,
+    args: Value,
+    cx: &mut App,
+    then: impl FnOnce(Value, &mut App) + 'static,
+) {
     touch(&key, cx);
     let key_for_message = key.clone();
     let context = CONTEXT.read().map(|c| c.clone()).unwrap_or_default();
@@ -786,12 +863,12 @@ pub(crate) fn invoke(key: String, command: String, cx: &mut App) {
             Ok(worker) => worker,
             Err(error) => return show_notice(error, cx),
         };
+        let mut params = json!({ "command": command, "context": context });
+        if !args.is_null() {
+            params["args"] = args;
+        }
         let run = cx.background_executor().spawn(async move {
-            worker.request(
-                "command.invoke",
-                json!({ "command": command, "context": context }),
-                plugin_worker::REQUEST_TIMEOUT,
-            )
+            worker.request("command.invoke", params, plugin_worker::REQUEST_TIMEOUT)
         });
         cx.spawn(async move |cx| {
             let result = run.await;
@@ -801,6 +878,7 @@ pub(crate) fn invoke(key: String, command: String, cx: &mut App) {
                         let name = plugin_name(&key_for_message, cx);
                         show_info(name, message.to_owned(), cx);
                     }
+                    then(answer, cx);
                 }
                 Err(error) => show_notice(error.message, cx),
             });
@@ -810,17 +888,73 @@ pub(crate) fn invoke(key: String, command: String, cx: &mut App) {
 }
 
 /// Whether a plugin's worker runs for as long as the plugin is on: one with
-/// status items (hooks and open modes later).
+/// status items or hooks (architecture.md, "Has hooks"), or open views.
 fn is_resident(spec: &Spec) -> bool {
     !spec.manifest.contributes.status_items.is_empty()
+        || !spec.manifest.contributes.hooks.is_empty()
         || crate::plugin_views::surfaces::keeps_running(&spec.key)
 }
 
-fn touch(key: &str, cx: &mut App) {
+/// Marks `key`'s worker as used now, so it is not stopped as idle.
+pub(crate) fn touch(key: &str, cx: &mut App) {
     if cx.has_global::<Workers>() {
         cx.global_mut::<Workers>()
             .last_used
             .insert(key.to_owned(), Instant::now());
+    }
+}
+
+const WORKTREE_CREATED: &str = "worktree.created";
+const WORKTREE_REMOVED: &str = "worktree.removed";
+
+/// Worktrees created or removed anywhere (core announces them from the
+/// thread that did the work) reach plugins as `worktree.created` /
+/// `worktree.removed`. Core announces nothing while no plugin subscribes.
+fn init_worktree_events(cx: &mut App) {
+    let (send, receive) = async_channel::unbounded();
+    worktree::events::listen(move |change| {
+        let _ = send.try_send(change);
+    });
+    cx.spawn(async move |cx| {
+        while let Ok(change) = receive.recv().await {
+            cx.update(|cx| {
+                let (event, payload) = worktree_event(change);
+                emit(event, payload, cx);
+            });
+        }
+    })
+    .detach();
+}
+
+/// A worktree change as its plugin event.
+fn worktree_event(change: worktree::events::Change) -> (&'static str, Value) {
+    match change {
+        worktree::events::Change::Created {
+            project,
+            path,
+            branch,
+        } => (
+            WORKTREE_CREATED,
+            json!({
+                "project": project.to_string_lossy(),
+                "path": path.to_string_lossy(),
+                "branch": branch,
+            }),
+        ),
+        worktree::events::Change::Removed {
+            project,
+            path,
+            branch,
+        } => {
+            let mut payload = json!({
+                "project": project.to_string_lossy(),
+                "path": path.to_string_lossy(),
+            });
+            if let Some(branch) = branch {
+                payload["branch"] = branch.into();
+            }
+            (WORKTREE_REMOVED, payload)
+        }
     }
 }
 
@@ -864,6 +998,17 @@ pub(crate) fn send_event(key: &str, event: &'static str, payload: Value, cx: &mu
         || !may_receive(event, &spec.manifest.capabilities)
     {
         return;
+    }
+    // A finished turn's reply is conversation content: only plugins that
+    // may read conversations (`agent:transcripts`) get its text.
+    let mut payload = payload;
+    if event == "agent.turnFinished"
+        && !spec.manifest.capabilities.iter().any(|c| {
+            c.kind == socode_core::plugins::socode_plugins::capabilities::Kind::AgentTranscripts
+        })
+        && let Some(object) = payload.as_object_mut()
+    {
+        object.insert("text".into(), Value::String(String::new()));
     }
     let running = workers.running.get(key).is_some_and(Worker::alive);
     let failed_lately = workers
@@ -948,6 +1093,7 @@ fn stop_idle(cx: &mut App) {
             std::thread::spawn(move || worker.stop_because("idle"));
         }
     }
+    publish_hooks(cx);
     cx.refresh_windows();
 }
 
@@ -1020,6 +1166,7 @@ pub(crate) fn restart(
     if old.is_some() {
         workers.stopping.insert(key.clone());
     }
+    publish_hooks(cx);
     let stop = cx.background_executor().spawn(async move {
         if let Some(worker) = old {
             worker.stop_because("restart");
@@ -1061,7 +1208,23 @@ fn stop_all(cx: &mut App) {
             std::thread::spawn(move || worker.stop())
         })
         .collect();
+    plugin_hooks::set_subscribers(HashMap::new());
     for stop in stops {
         let _ = stop.join();
     }
+}
+
+/// Whether any plugin subscribes to `event` and may receive it, so a caller
+/// can skip building a payload nobody gets.
+pub(crate) fn subscribes(event: &str, cx: &App) -> bool {
+    cx.try_global::<Workers>().is_some_and(|workers| {
+        workers.specs.values().any(|spec| {
+            spec.manifest
+                .contributes
+                .events
+                .iter()
+                .any(|e| e.on == event)
+                && may_receive(event, &spec.manifest.capabilities)
+        })
+    })
 }

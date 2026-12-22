@@ -90,7 +90,8 @@ struct Entry {
     icon: &'static str,
     /// The plugin's name.
     plugin: &'static str,
-    /// Its plugin is loaded, on, and runs a worker.
+    /// Its plugin is loaded and on, and runs a worker (or the panel is an
+    /// HTML page, which needs none).
     available: bool,
     /// A mode that draws its own rail (`modes[].sidebar`).
     sidebar: bool,
@@ -784,14 +785,15 @@ fn after_frame(cx: &mut App) {
         .unwrap_or_default();
     for surface in all {
         let view = surface.read(cx).view.clone();
-        let (id, key, visible) = {
+        let (id, key, visible, page) = {
             let v = view.read(cx);
-            (v.id.clone(), v.key.clone(), v.visible)
+            (v.id.clone(), v.key.clone(), v.visible, v.web.is_some())
         };
         let shown = drawn.contains(&id);
         if shown != visible {
             super::set_visible(&view, shown, cx);
-            if shown && !crate::plugin_workers::running(&key, cx) {
+            // An HTML panel's page needs no worker.
+            if shown && !page && !crate::plugin_workers::running(&key, cx) {
                 crate::plugin_workers::ensure(key, cx, |_, _| {});
             }
         }
@@ -857,6 +859,8 @@ pub(crate) fn reconcile(cx: &mut App) {
             });
         }
         for panel in &manifest.contributes.panels {
+            // An HTML panel draws its page without a worker.
+            let available = available || (plugin.active() && panel.entry.is_some());
             seen.push(Seen {
                 id: format!("{PREFIX}{key}/{}", panel.id),
                 kind: match panel.area {

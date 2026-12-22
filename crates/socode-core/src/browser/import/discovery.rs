@@ -1,8 +1,8 @@
 //! Which of Chrome, Arc and Brave are installed, and their profiles. Only
-//! folder names and the profile names in `Local State` are read here;
+//! folder and file names and the profile names in `Local State` are read here;
 //! nothing of a profile's contents.
 
-use super::{cookies, logins, SourceBrowser};
+use super::{bookmarks, cookies, logins, tabs, SourceBrowser};
 use std::path::{Path, PathBuf};
 
 /// One profile of a browser.
@@ -16,6 +16,9 @@ pub struct SourceProfile {
     pub dir: PathBuf,
     pub has_cookies: bool,
     pub has_logins: bool,
+    /// A last session to take the open tabs from.
+    pub has_bookmarks: bool,
+    pub has_tabs: bool,
 }
 
 /// A browser with at least one profile.
@@ -89,6 +92,8 @@ pub fn profiles(browser: SourceBrowser, root: &Path) -> Vec<SourceProfile> {
                 name,
                 has_cookies: cookies::cookies_path(&dir).is_some(),
                 has_logins: !logins::login_paths(&dir).is_empty(),
+                has_bookmarks: bookmarks::source(browser, &dir).is_some(),
+                has_tabs: tabs::has_session(&dir),
                 folder,
                 dir,
             })

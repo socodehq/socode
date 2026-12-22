@@ -6,8 +6,14 @@
 //! params and scopes and answers the request, now or later.
 
 mod agents;
+mod app;
+mod browser;
 mod code;
+mod db;
 mod editor;
+mod git;
+mod panel;
+mod plugins;
 mod run;
 mod terminal;
 mod workspace;
@@ -103,6 +109,12 @@ pub(crate) fn call(request: Request, cx: &mut App) {
         "code" => code::call(request, cx),
         "editor" => editor::call(request, cx),
         "agents" => agents::call(request, cx),
+        "browser" => browser::call(request, cx),
+        "db" => db::call(request, cx),
+        "app" => app::call(request, cx),
+        "plugins" => plugins::call(request, cx),
+        "panel" => panel::call(request, cx),
+        "git" => git::call(request, cx),
         "stream" => crate::plugin_views::streams::open(request, cx),
         "ui" => crate::plugin_views::dialogs::call(request, cx),
         _ => request.unknown(),

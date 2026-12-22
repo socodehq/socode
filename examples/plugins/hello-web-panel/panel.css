@@ -1,0 +1,41 @@
+:root {
+  font: 13px/1.4 -apple-system, system-ui, sans-serif;
+  background: var(--socode-background);
+  color: var(--socode-foreground);
+}
+body {
+  margin: 0;
+  height: 100vh;
+  display: grid;
+  place-items: center;
+}
+main {
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+}
+output {
+  font-size: 40px;
+  font-variant-numeric: tabular-nums;
+}
+.buttons {
+  display: flex;
+  gap: 8px;
+}
+button {
+  min-width: 36px;
+  padding: 4px 10px;
+  border: 1px solid var(--socode-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+button:hover {
+  border-color: var(--socode-primary);
+}
+.note {
+  margin: 0;
+  color: var(--socode-muted-foreground);
+}

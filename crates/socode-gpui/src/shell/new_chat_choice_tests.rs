@@ -66,26 +66,30 @@ fn project_provider_beats_settings_and_recents() {
 }
 
 #[test]
-fn settings_provider_beats_recents_and_takes_its_default_model() {
-    let prefs = Preferences {
+fn last_choice_beats_settings_provider_and_settings_still_applies_without_recents() {
+    let mut prefs = Preferences {
         default_provider: Some("claude".into()),
         default_models: [("claude".into(), "opus".into())].into(),
-        recent_models: vec![recent("pi", Some("pi-1"))],
+        recent_models: vec![recent("antigravity", Some("gemini-4-neon"))],
         ..Default::default()
     };
+    assert_eq!(
+        pick(&prefs, LOCAL),
+        (Kind::Antigravity, Some("gemini-4-neon".into()))
+    );
+    prefs.recent_models.clear();
     assert_eq!(pick(&prefs, LOCAL), (Kind::Claude, Some("opus".into())));
 }
 
 #[test]
-fn last_choice_is_used_and_defaults_win_over_its_model() {
+fn recent_model_wins_over_defaults_and_none_falls_back_to_defaults() {
     let mut prefs = Preferences {
+        default_models: [("claude".into(), "sonnet".into())].into(),
         recent_models: vec![recent("claude", Some("opus")), recent("pi", None)],
         ..Default::default()
     };
     assert_eq!(pick(&prefs, LOCAL), (Kind::Claude, Some("opus".into())));
-    prefs
-        .default_models
-        .insert("claude".into(), "sonnet".into());
+    prefs.recent_models[0].model = None;
     assert_eq!(pick(&prefs, LOCAL), (Kind::Claude, Some("sonnet".into())));
 }
 
@@ -94,9 +98,11 @@ fn hidden_providers_are_skipped_step_by_step() {
     let mut prefs = Preferences {
         default_provider: Some("claude".into()),
         recent_models: vec![recent("pi", Some("pi-1"))],
-        hidden_providers: vec!["claude".into(), "pi".into()],
+        hidden_providers: vec!["pi".into()],
         ..Default::default()
     };
+    assert_eq!(pick(&prefs, LOCAL), (Kind::Claude, None));
+    prefs.hidden_providers.push("claude".into());
     assert_eq!(pick(&prefs, LOCAL), (Kind::Codex, None));
     // The first provider left when Codex is hidden too.
     prefs.hidden_providers.push("codex".into());
@@ -128,6 +134,64 @@ fn explicit_provider_takes_the_project_then_default_model() {
             .model
             .as_deref(),
         Some("opus")
+    );
+}
+
+#[test]
+fn global_settings_default_moves_to_front_of_recents_and_stays_capped() {
+    let mut prefs = Preferences {
+        default_models: [("claude".into(), "opus".into())].into(),
+        recent_models: vec![
+            recent("antigravity", Some("gemini-4-neon")),
+            recent("codex", Some("gpt-5")),
+            recent("grok", Some("grok-1")),
+            recent("claude", Some("opus")),
+            recent("pi", Some("pi-1")),
+            recent("cursor", Some("cursor-1")),
+        ],
+        ..Default::default()
+    };
+    // "Use by default" deduplicates an existing recent and moves it to the front.
+    prefs.set_default_provider(Kind::Claude);
+    assert_eq!(prefs.default_provider.as_deref(), Some("claude"));
+    assert_eq!(prefs.recent_models.len(), 6);
+    assert_eq!(prefs.recent_models[0], recent("claude", Some("opus")));
+    assert_eq!(
+        prefs
+            .recent_models
+            .iter()
+            .filter(|c| *c == &recent("claude", Some("opus")))
+            .count(),
+        1
+    );
+    assert_eq!(pick(&prefs, LOCAL), (Kind::Claude, Some("opus".into())));
+
+    // Adding a 7th distinct entry caps the list at six.
+    prefs.set_default_provider(Kind::Hermes);
+    assert_eq!(prefs.default_provider.as_deref(), Some("hermes"));
+    assert_eq!(prefs.recent_models.len(), 6);
+    assert_eq!(prefs.recent_models[0], recent("hermes", None));
+    assert!(
+        !prefs
+            .recent_models
+            .contains(&recent("cursor", Some("cursor-1")))
+    );
+    assert_eq!(pick(&prefs, LOCAL), (Kind::Hermes, None));
+
+    // Changing a provider's global default model also moves it to the front.
+    prefs.set_default_model(Kind::Antigravity, "gemini-4-neon".into());
+    assert_eq!(
+        prefs.default_models.get("antigravity").map(String::as_str),
+        Some("gemini-4-neon")
+    );
+    assert_eq!(prefs.recent_models.len(), 6);
+    assert_eq!(
+        prefs.recent_models[0],
+        recent("antigravity", Some("gemini-4-neon"))
+    );
+    assert_eq!(
+        pick(&prefs, LOCAL),
+        (Kind::Antigravity, Some("gemini-4-neon".into()))
     );
 }
 

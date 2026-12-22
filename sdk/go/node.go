@@ -295,3 +295,11 @@ func Table(source string, columns []Column, props ...P) *Node {
 func LogView(stream string, props ...P) *Node {
 	return N("LogView", merged(P{"stream": stream}, props))
 }
+
+// AgentView shows one of the user's agent conversations live (capability
+// agent:read): session is an id from AgentsAPI.Sessions or AgentsAPI.Launch.
+// Props may add "composer" (a box to send a follow-up), "onOpen", "width"
+// and "height".
+func AgentView(session string, props ...P) *Node {
+	return N("AgentView", merged(P{"session": session}, props))
+}

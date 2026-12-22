@@ -50,7 +50,7 @@ every place a plugin can sit in a hot path has a hard deadline.
 | P1 | `web` tier, custom editors, new-file templates, Orca compatibility | done; small follow-ups in §14 |
 | P2 | protocol, plugin host, native runner, host API, authoring CLI and MCP | done: `script` (QuickJS) and `native` workers, host API 1, events, settings, dev commands, `socode_plugins` MCP, TypeScript and Go SDKs; small follow-ups in [design.md](design.md) §14 |
 | P3 | declarative UI, modes, panels, streams, Go SDK | done except a full `native` mode plugin as the proof, and small follow-ups in [design.md](design.md) §14 |
-| P4 | agent tools, hooks, editor providers, language servers | planned |
+| P4 | agent tools, hooks, editor providers, language servers, buttons, HTML panels, services, browser/db/app host methods | done |
 | P5 | marketplace, updates, kill list, signing | planned |
 
 ### Trying P0

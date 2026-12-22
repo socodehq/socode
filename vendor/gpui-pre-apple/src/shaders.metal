@@ -1,7 +1,8 @@
 // Copyright 2022 - 2025 Zed Industries, Inc.
 // SPDX-License-Identifier: Apache-2.0
 // Modified by Monocode for shadow clipping, backdrop blur, edge fades, text
-// reveal and project-background compositing. See NOTICE.
+// reveal and project-background compositing, and by SOCode for BGRA surfaces
+// (video-range NV12, rounded corners and rotation). See NOTICE.
 #include <metal_stdlib>
 #include <simd/simd.h>
 
@@ -859,13 +860,37 @@ fragment float4 path_sprite_fragment(
 struct SurfaceVertexOutput {
   float4 position [[position]];
   float2 texture_position;
+  uint surface_id [[flat]];
   float clip_distance [[clip_distance]][4];
 };
 
 struct SurfaceFragmentInput {
   float4 position [[position]];
   float2 texture_position;
+  uint surface_id [[flat]];
 };
+
+// SOCode: the texture position for a point of the drawn rectangle when the
+// image is turned clockwise by `quarter_turns` quarter turns.
+float2 surface_texture_position(float2 unit, uint quarter_turns) {
+  switch (quarter_turns & 3u) {
+  case 1u:
+    return float2(unit.y, 1.0 - unit.x);
+  case 2u:
+    return float2(1.0 - unit.x, 1.0 - unit.y);
+  case 3u:
+    return float2(1.0 - unit.y, unit.x);
+  default:
+    return unit;
+  }
+}
+
+// SOCode: coverage of the surface's rounded rectangle at a pixel.
+float surface_coverage(float2 position, SurfaceBounds surface) {
+  float distance =
+      quad_sdf(position, surface.bounds, surface.corner_radii);
+  return saturate(0.5 - distance);
+}
 
 vertex SurfaceVertexOutput surface_vertex(
     uint unit_vertex_id [[vertex_id]], uint surface_id [[instance_id]],
@@ -882,30 +907,57 @@ vertex SurfaceVertexOutput surface_vertex(
   float4 clip_distance = distance_from_clip_rect(unit_vertex, surface.bounds,
                                                  surface.content_mask.bounds);
   // We are going to copy the whole texture, so the texture position corresponds
-  // to the current vertex of the unit triangle.
-  float2 texture_position = unit_vertex;
+  // to the current vertex of the unit triangle, turned by the rotation.
+  float2 texture_position =
+      surface_texture_position(unit_vertex, surface.quarter_turns);
   return SurfaceVertexOutput{
       device_position,
       texture_position,
+      surface_id,
       {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w}};
 }
 
+// NV12: full range ('420f') or, with `video_range`, video range ('420v'),
+// both BT.601 as before.
 fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
+                                 constant SurfaceBounds *surfaces
+                                 [[buffer(SurfaceInputIndex_Surfaces)]],
                                  texture2d<float> y_texture
                                  [[texture(SurfaceInputIndex_YTexture)]],
                                  texture2d<float> cb_cr_texture
                                  [[texture(SurfaceInputIndex_CbCrTexture)]]) {
   constexpr sampler texture_sampler(mag_filter::linear, min_filter::linear);
+  SurfaceBounds surface = surfaces[input.surface_id];
   const float4x4 ycbcrToRGBTransform =
       float4x4(float4(+1.0000f, +1.0000f, +1.0000f, +0.0000f),
                float4(+0.0000f, -0.3441f, +1.7720f, +0.0000f),
                float4(+1.4020f, -0.7141f, +0.0000f, +0.0000f),
                float4(-0.7010f, +0.5291f, -0.8860f, +1.0000f));
-  float4 ycbcr = float4(
-      y_texture.sample(texture_sampler, input.texture_position).r,
-      cb_cr_texture.sample(texture_sampler, input.texture_position).rg, 1.0);
+  float y = y_texture.sample(texture_sampler, input.texture_position).r;
+  float2 cb_cr =
+      cb_cr_texture.sample(texture_sampler, input.texture_position).rg;
+  if (surface.video_range != 0u) {
+    // Luma 16..235 and chroma 16..240 stretched to the full range.
+    y = (y - 16.0 / 255.0) * (255.0 / 219.0);
+    cb_cr = (cb_cr - 128.0 / 255.0) * (255.0 / 224.0) + 128.0 / 255.0;
+  }
+  float4 color = ycbcrToRGBTransform * float4(y, cb_cr, 1.0);
+  color = float4(saturate(color.rgb), 1.0);
+  color.a = surface_coverage(input.position.xy, surface);
+  return color;
+}
 
-  return ycbcrToRGBTransform * ycbcr;
+// SOCode: one BGRA8Unorm plane ('BGRA', the iOS simulator framebuffer). The
+// pixels pass through untouched and the source alpha is ignored.
+fragment float4 surface_bgra_fragment(SurfaceFragmentInput input [[stage_in]],
+                                      constant SurfaceBounds *surfaces
+                                      [[buffer(SurfaceInputIndex_Surfaces)]],
+                                      texture2d<float> bgra_texture
+                                      [[texture(SurfaceInputIndex_YTexture)]]) {
+  constexpr sampler texture_sampler(mag_filter::linear, min_filter::linear);
+  SurfaceBounds surface = surfaces[input.surface_id];
+  float3 rgb = bgra_texture.sample(texture_sampler, input.texture_position).rgb;
+  return float4(rgb, surface_coverage(input.position.xy, surface));
 }
 
 float4 hsla_to_rgba(Hsla hsla) {

@@ -71,6 +71,22 @@ impl SettingsView {
                     ))
                     .into_any_element(),
                 icon_action(
+                    "configure-mono",
+                    format!("{} settings", mono.name),
+                    "settings",
+                    28.,
+                    14.,
+                    0.4,
+                    false,
+                )
+                .debug_selector(|| "settings-mono-configure".into())
+                .tooltip(tip(format!("{} settings", mono.name)))
+                .on_click(cx.listener({
+                    let id = mono.id.clone();
+                    move |_, _, _, cx| cx.emit(SettingsEvent::ConfigureMono(id.clone()))
+                }))
+                .into_any_element(),
+                icon_action(
                     "reset-mono",
                     format!("Reset {} to defaults", mono.name),
                     "rotate-ccw",
@@ -95,6 +111,6 @@ impl SettingsView {
         if roster.is_empty() {
             roster.push(super::super::widgets::note("No monos yet."));
         }
-        vec![self.group(None,true,"Monos",None,None,rows),self.group(Some("mono-list"),false,"Your monos",Some("Show or hide sessions started by each Mono. Hidden sessions remain available from the Mono's chat.".into()),None,roster)]
+        vec![self.group(None,true,"Monos",None,None,rows),self.group(Some("mono-list"),false,"Your monos",Some("Show or hide sessions started by each Mono, and open a Mono's own settings: its model, permissions, projects, soul and memory. Hidden sessions remain available from the Mono's chat.".into()),None,roster)]
     }
 }

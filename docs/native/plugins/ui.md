@@ -3,7 +3,7 @@
 How a plugin puts things on screen. A `script` or `native` plugin describes its
 views as a tree of host components, and GPUI draws them with SOCode's own
 controls. A `web` plugin brings an HTML editor for a file type and talks to the
-host only about that file. [design.md](design.md) §9 is the contract; this page
+host only about that file, or an HTML panel: a page in a panel's place (§10). [design.md](design.md) §9 is the contract; this page
 is the detail.
 
 ## 1. Surfaces
@@ -21,6 +21,7 @@ is the detail.
 | Confirm | `ui.confirm` host method | a modal with fixed host wording around the plugin's text | resolves `{ confirmed }` |
 | Notification | `notifications.show` | SOCode's notice area | — |
 | Custom editor | `customEditors` (`web` tier) | the file pane, with a toggle beside Source | while the file is open; see §10 |
+| HTML panel | `panels` with an `entry` (`web` tier and up) | any panel area above, drawn as the plugin's page instead of a tree | as the panel; see §10 |
 
 Each open surface is a **view** with an id the host assigns (`v12`). A mode,
 panel or dialog sends its own trees; one plugin can have several views open at
@@ -179,7 +180,8 @@ Shared vocabulary:
   …). An unknown name draws a fallback glyph.
 - `width`/`height`: a number of pixels, a percentage string (`"40%"`), `"fill"`
   or `"auto"`; layout components and the data and heavy views (`List`,
-  `Table`, `Tree`, `LogView`, `CodeView`, `DiffView`, `Terminal`) take them.
+  `Table`, `Tree`, `LogView`, `CodeView`, `DiffView`, `Terminal`,
+  `AgentView`) take them.
 - Callback arguments are sent as a list: `[]` for a press, `[value]` for a
   change, `[{ keys }]` / `[{ key }]` for selections and activation; the SDKs
   pass a list's items as the handler's arguments.
@@ -243,7 +245,7 @@ Shared vocabulary:
 | Component | Props |
 |---|---|
 | `List` | `selectable` (`none`/`single`/`multi`), `selection`, `onSelectionChange`, `emptyText`; children: `ListItem` |
-| `ListItem` | `title`, `subtitle`, `icon`, `tone`, `badge`, `trailing` (text), `onPress`, `onContextMenu` (returns menu items) |
+| `ListItem` | `title`, `subtitle`, `icon`, `tone`, `badge`, `trailing` (text), `onPress`, `onContextMenu` (returns menu items, §8.6) |
 | `Table` | see §8.1 |
 | `Tree` | see §8.2 |
 
@@ -254,11 +256,54 @@ Shared vocabulary:
 | `LogView` | see §8.3 |
 | `DiffView` | see §8.4 |
 | `Terminal` | see §8.5 |
+| `AgentView` | `session` (required), `composer`, `onOpen`; see §7.6 |
 | `CodeView` | `text` (at most 1 MiB) or `stream`, `language` (a SOCode language id or file name), `lineNumbers`, `highlightLines`, `wrap`, `onLineClick` |
 
 A plugin can ask what the running host supports: the `init` handshake carries
 `ui.catalog` (the catalog version) and the SDKs offer `ui.has(component,
 prop?)`.
+
+### 7.6 AgentView
+
+`AgentView` is one of the user's agent conversations, live, drawn by the host
+as a compact card. Six of them in a `Grid` let the user watch six
+conversations stream on one screen and handle them there.
+
+```json
+{ "type": "Grid", "key": "agents", "props": { "columns": 3, "gap": "s" }, "children": [
+  { "type": "AgentView", "key": "a12", "props": {
+    "session": "12", "composer": true, "height": 320, "onOpen": { "$cb": "o1" }
+  }}
+]}
+```
+
+- `session` is a conversation id as `agents.sessions` and `agents.launch`
+  give it (a string). The plugin needs the `agent:read` capability; without
+  it the card says "Needs the agent:read capability". An unknown session, or
+  one plugins do not see (a Mono's, an orchestration worker), shows
+  "Conversation not found".
+- The header has the conversation's title, its model and status (`Running`,
+  `Waiting for approval`, `Idle`, `Archived`, `Failed` when an error ended
+  the last turn) with the app's status mark, and an Open button that opens
+  the conversation in the main view; `onOpen` (no arguments) tells the
+  plugin it was pressed.
+- Below it, the latest turn's reply as it streams, rendered as Markdown
+  (links other than `https`, `http` and `mailto` are not followed), pinned
+  to its end: what does not fit the card's height leaves at the top. The
+  host keeps only the reply's last 8 KiB. The tool running now shows under
+  it as its name and a one-line summary.
+- An approval the conversation waits on shows with the conversation's own
+  buttons (Deny, Allow for this session when the request allows it, Allow
+  once); they answer it exactly as the conversation does. A question
+  (`AskUserQuestion`) is answered only in the conversation; the card says so.
+- With `composer: true`, a one-line field sends a follow-up on Enter, the way
+  `agents.send` does (at most 32 KiB). It is off while the agent runs and for
+  an archived conversation; a conversation with an unsent draft refuses it
+  and the card shows why.
+- The card follows the conversation while it is drawn: a conversation whose
+  history is not loaded is loaded, and the host stops watching it on the
+  first frame no `AgentView` of the view draws it.
+- `width` and `height` size the card; give it a `height` in a `Grid`.
 
 ## 8. Host-owned data
 
@@ -415,6 +460,38 @@ review.
   tab instead of inside the view, which is what a user who wants to keep the
   shell usually wants.
 
+### 8.6 Context menus
+
+`ListItem`, `Table` and `Tree` take `onContextMenu`. A right click on an item
+or row calls it with `{ key, keys }`: the item's key, and the keys the click
+is about (the selection when the item is in it, else the item alone). The
+handler returns the menu's items, and SOCode opens its own menu at the
+pointer:
+
+```ts
+<Tree
+  source="workloads"
+  onContextMenu={({ key, keys }) => [
+    { id: "logs", label: "Show logs", icon: "terminal", onSelect: () => showLogs(key) },
+    { separator: true },
+    { id: "delete", label: `Delete ${keys.length}`, tone: "danger", onSelect: () => remove(keys) },
+  ]}
+/>
+```
+
+- An item is `{ id, label, icon?, shortcut?, tone?, danger?, disabled?,
+  onSelect? }` or `{ separator: true }`, the `Menu` component's item shape;
+  `tone: "danger"` or `danger: true` draws it as destructive.
+- Picking an item calls its `onSelect` (no arguments) in the worker, then
+  renders the view as any callback does. The functions stay in the worker:
+  the answer carries the items without them and a menu number, and the host
+  sends the number and the picked id back (`ui.event` with `{ view, menu,
+  item }`). A worker keeps the last 4 menus' functions.
+- No items, an empty list or anything but a list: no menu. At most 64 items
+  are shown. One menu is open per view; a new right click replaces it.
+- The handler may be async; the menu opens when it answers (within the usual
+  30 s `ui.event` deadline).
+
 ## 9. Keys, focus and theme
 
 ### Keybindings
@@ -448,10 +525,12 @@ project's appearance and light or dark mode with no work. The plugin learns
 only `colorScheme` (`light`/`dark`) from `init` and `theme.changed`, for the
 rare case it draws an image.
 
-## 10. Web tier: custom editors
+## 10. Web tier: custom editors and HTML panels
 
 A `web` plugin contributes `customEditors`: an HTML page that edits files of
-given types inside SOCode's file pane.
+given types inside SOCode's file pane, and HTML panels: `panels` with an
+`entry` page (see [HTML panels](#html-panels) below). Plugins of the `script`
+and `native` tiers may have HTML panels too; theirs talk to the worker.
 
 ```json
 "customEditors": [{
@@ -536,6 +615,61 @@ socode.shell.openExternal(url)                                         // http, 
   baked into the served page so the first paint matches, and updates them in
   place on a theme change.
 
+### HTML panels
+
+A panel with `entry` shows the plugin's HTML page in its area (right panel,
+dock or title tab) instead of a tree from a worker:
+
+```json
+"panels": [{ "id": "counter", "title": "Counter", "icon": "rocket", "area": "dock", "entry": "panel.html" }]
+```
+
+- **Opening**: the same as a tree panel: the palette's "<Plugin>: Open
+  <title>", `plugin open`, a title tab restored after a restart. Its surface
+  id is `plugin:<key>/<id>` and its key context the same. Opening one never
+  starts a worker, and the worker gets no `view.open`, `view.visibility` or
+  `view.close` for it; `view.saveState` does not apply (the page keeps its own
+  state in `localStorage`, which lives in the plugin's own profile).
+- **Serving**: as custom editors (Isolation above): `socode-plugin://<key>/`,
+  the same CSP, no network, the plugin's own storage. Each open panel is one
+  page with a session of its own; closing the tab ends it.
+- **Without a worker** (`execution: "web"`) the page works alone: `post`
+  rejects with `unavailable`.
+- **Theme**: `dark` or `light` on `<html>` and the `--socode-*` CSS tokens,
+  updated in place when the app's appearance changes, as for editors.
+
+The page's `window.socode` (`plugin_editors/panel_bridge.js`):
+
+```ts
+socode.post(message: Json): Promise<Json>        // to the worker; resolves with its handler's result
+socode.onMessage(listener: (message: Json) => void): Disposable   // what the worker posts
+socode.panel: { view: string; contribution: string }              // this page's view id and panel id
+socode.theme: { dark: boolean; onChange(listener: ({ dark }) => void): Disposable }
+socode.locale
+socode.host.has(name: 'post' | 'onMessage'): boolean
+```
+
+- `post` becomes `panel.message { view, contribution, message }` to the
+  plugin's worker (protocol.md §5), started if it is not running; the
+  worker's `socode.panels.onMessage(contribution, handler)` answers, and its
+  result resolves the promise. The deadline is 30 s (`timeout`). It rejects
+  with `unavailable` when the plugin runs no worker or it could not start,
+  with `unknown_method` when the worker registered no handler for the panel,
+  and with the handler's error when it throws.
+- The worker sends messages of its own with `panel.post { view, message }`
+  (host-api.md): `view` is a view id it learned from `panel.message`
+  (`info.view`), which reaches that page only, or the panel's id, which
+  reaches every open page of that panel. No open page: `not_found`.
+- Messages are JSON, at most 64 KiB each way (`too_large`). They are
+  untrusted in both directions: the page cannot reach host methods, and a
+  worker should check what a page sends like any input.
+- Messages wait for the page's next poll; a page that stops reading keeps at
+  most the latest 1024.
+
+Examples: `examples/plugins/hello-web-panel` (a `web` plugin, a counter with
+no worker) and `examples/plugins/hello-panel-messages` (a `script` plugin
+whose page and worker talk both ways).
+
 ### Orca compatibility
 
 For a plugin installed from an `orca-plugin.json` (see
@@ -599,6 +733,7 @@ view launchpad (mode) rev 3, 214 nodes
   Heading "Cluster"  KeyValue 4 items
   Table pods: 6 columns, 31 rows, sort name asc, 0 selected
   LogView s7: 1 204 lines, follow
+  AgentView session=12 composer
   warnings: Button "Merge": unknown prop "colour" dropped
 ```
 

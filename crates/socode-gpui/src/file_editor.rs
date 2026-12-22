@@ -440,7 +440,7 @@ impl FileEditor {
     /// (⌘⌥← and ⌘⌥→) return to the places the user has been.
     /// The find bar as a test sees it: open, the query, the number of
     /// matches, and whether the find field and the editor have the keyboard.
-    #[cfg(any(test, feature = "selftest"))]
+    #[cfg(test)]
     pub(crate) fn find_state(
         &self,
         window: &Window,
@@ -969,6 +969,51 @@ impl FileEditor {
             }) else {
                 return;
             };
+            // Plugins' `editor.save.before`: a deny keeps the file as it is
+            // on disk; a changed text is written and shown in the editor.
+            let mut saved = saved;
+            if socode_core::plugin_hooks::subscribed(
+                socode_core::plugins::socode_plugins::hooks::SAVE_BEFORE,
+            ) {
+                use socode_core::plugins::socode_plugins::hooks::{Decision, SAVE_BEFORE};
+                let name = path.to_string_lossy().into_owned();
+                let payload = serde_json::json!({
+                    "path": name,
+                    "language": crate::editor_syntax::language_id(&name),
+                    "text": saved.clone(),
+                });
+                let decision = cx
+                    .background_executor()
+                    .spawn(async move { socode_core::plugin_hooks::run(SAVE_BEFORE, payload) })
+                    .await;
+                match decision {
+                    Decision::Deny { by, reason } => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.saving = false;
+                            cx.emit(FileEvent::SaveFailed);
+                            crate::plugin_workers::hook_denied(&by, "saving", &reason, cx);
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    Decision::Continue { payload, changed } => {
+                        if let Some(text) =
+                            payload["text"].as_str().filter(|t| changed && *t != saved)
+                        {
+                            let text = text.to_owned();
+                            let _ = this.update(cx, |this, cx| {
+                                if this.input.read(cx).content == saved {
+                                    let at = this.input.read(cx).selection_range().end;
+                                    this.input.update(cx, |input, cx| {
+                                        input.replace_bytes(0..saved.len(), &text, at, cx)
+                                    });
+                                }
+                            });
+                            saved = text;
+                        }
+                    }
+                }
+            }
             let text = saved.clone();
             let result = cx
                 .background_executor()
@@ -1306,6 +1351,7 @@ impl gpui::Render for FileEditor {
                 .when(self.opens_in_browser(), |d| {
                     d.child(self.open_in_browser_control(cx))
                 })
+                .children(self.plugin_toolbar_buttons(cx))
                 .into_any_element()
         });
         let code_menu = self.code_menu_popover(cx);

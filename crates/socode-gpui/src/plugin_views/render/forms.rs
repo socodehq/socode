@@ -1284,6 +1284,16 @@ fn menu_entries(node: &Node) -> Vec<MenuEntry> {
     let Some(items) = node.props.get("items").and_then(Value::as_array) else {
         return Vec::new();
     };
+    entries_of(items)
+}
+
+/// Menu items from a list shaped like `Menu.items`: also what an
+/// `onContextMenu` handler answers (ui.md §8.6).
+pub(super) fn menu_items_of(items: &[Value]) -> Vec<MenuItem> {
+    menu_items(&entries_of(items))
+}
+
+fn entries_of(items: &[Value]) -> Vec<MenuEntry> {
     items
         .iter()
         .filter_map(|item| {
@@ -1312,7 +1322,8 @@ fn menu_entries(node: &Node) -> Vec<MenuEntry> {
                     .get("shortcut")
                     .and_then(Value::as_str)
                     .map(shortcut_label),
-                danger: item.get("tone").and_then(Value::as_str) == Some("danger"),
+                danger: item.get("tone").and_then(Value::as_str) == Some("danger")
+                    || item.get("danger").and_then(Value::as_bool) == Some(true),
                 disabled: item.get("disabled").and_then(Value::as_bool) == Some(true),
                 separator: false,
                 id,

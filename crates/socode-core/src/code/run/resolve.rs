@@ -249,6 +249,19 @@ fn user_shell() -> String {
         .unwrap_or_else(|| "/bin/sh".to_owned())
 }
 
+/// `line` as the user's login shell runs it in `cwd`, the way a shell
+/// configuration runs: what a command another program gave as one line
+/// (an agent's backgrounded shell command) becomes to run in a tab.
+pub fn shell_spawn(label: impl Into<String>, line: &str, cwd: impl Into<PathBuf>) -> Spawn {
+    Spawn {
+        label: label.into(),
+        command: user_shell(),
+        args: vec!["-lc".to_owned(), line.to_owned()],
+        cwd: cwd.into(),
+        env: Vec::new(),
+    }
+}
+
 /// A configuration run as `$SHELL -lc '<command> <args>'`. The command line
 /// is left as typed; the variables it uses become environment variables of
 /// the same names for the shell to expand.

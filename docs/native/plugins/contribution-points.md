@@ -35,11 +35,13 @@ iterate that table, so a point that is not in it cannot be accepted.
 | `statusItems` | script | no | no | 8 | P2 |
 | `settings` | script | no | no | 64 | P2 |
 | `modes` | script | no | yes | 2 | P3 |
-| `panels` | script | no | yes | 16 | P3 |
+| `panels` | web (`script` without `entry`) | no | yes | 16 | P3 |
 | `agentTools` | script | no | yes | 64 | P4 |
 | `hooks` | script | no | yes | 8 | P4 |
 | `editorProviders` | script | no | yes | 16 | P4 |
 | `languageServers` | native | yes | yes | 8 | P4 |
+| `buttons` | script | no | yes | 32 | P4 |
+| `services` | script | no | yes | 16 | P4 |
 
 `mcpServers` and `languageServers` start a program with the user's access, so
 they need the `native` tier. A `native` plugin that contributes only these
@@ -390,18 +392,38 @@ The workspace stores the active mode as a string. If a pinned plugin is
 missing, its slot shows the plugin's name greyed out with "Not installed" and
 the workspace loads normally.
 
-## 13. `panels` (P3, script)
+## 13. `panels` (P3, script; HTML panels: web)
 
 ```json
 "panels": [
   { "id": "pods", "title": "Pods", "icon": "server", "area": "right" },
   { "id": "logs", "title": "Logs", "icon": "terminal", "area": "dock" },
-  { "id": "release", "title": "Release", "icon": "rocket", "area": "tab" }
+  { "id": "release", "title": "Release", "icon": "rocket", "area": "tab" },
+  { "id": "counter", "title": "Counter", "icon": "rocket", "area": "dock", "entry": "panel.html" }
 ]
 ```
 
-All four fields are required; the worker renders the panel as the view with
-the panel's `id`.
+`id`, `title`, `icon` and `area` are required. Without `entry` the worker
+renders the panel as the view with the panel's `id`, so the plugin needs a
+worker (`script` or `native`).
+
+`entry` makes it an **HTML panel**: a `.html` (or `.htm`) file of the plugin,
+relative to its root, drawn in a sealed Chromium page instead of a tree
+(ui.md §10). An HTML panel needs only the `web` tier and never starts a
+worker to open. Its page gets `window.socode`:
+
+| Page API | What it does |
+|---|---|
+| `socode.post(message)` | sends JSON (at most 64 KiB) to the worker as `panel.message`; resolves with the handler's result, rejects with `unavailable` when the plugin has no worker, `unknown_method` without a handler, `timeout` after 30 s |
+| `socode.onMessage(listener)` | hears what the worker sends with `panel.post` |
+| `socode.panel` | `{ view, contribution }`: this page's view id and panel id |
+| `socode.theme`, `socode.locale` | `dark` and `onChange`; the user's language |
+
+A `script` or `native` plugin answers with
+`socode.panels.onMessage(<panel id>, (message, { view }) => result)` and
+sends with `socode.panel.post({ view, message })`, where `view` is a view id
+from `info.view` (that page only) or the panel's id (every open page of it).
+Messages are untrusted both ways.
 
 | `area` | Lands in |
 |---|---|
@@ -415,7 +437,7 @@ are kept in a side record (`Workspace::plugin_tabs`, keyed by tab id, holding
 the layout refers to them by id. A missing plugin shows a placeholder tab
 ("Launchpad is not installed") instead of failing to load the workspace.
 
-## 14. `agentTools` (P4, script)
+## 14. `agentTools` (script)
 
 ```json
 "agentTools": [
@@ -436,52 +458,340 @@ the layout refers to them by id. A missing plugin shows a placeholder tab
 | `inputSchema` | a JSON Schema whose `type` is `object`; defaults to an empty object schema |
 
 Description and schema come from the manifest, so they are part of what the
-user approved. Agents see the tools through one MCP bridge,
-`socode_plugins`, built like the other bridges
-(`crates/socode-core/src/*_bridge.rs`), with names `<plugin id>__<name>`.
-Calls arrive at the plugin's worker as `tool.call`. Tools are enabled per
-plugin (`plugins.tools.<key>`). Needs `agent:tools`.
+user approved. Needs `agent:tools`; validation refuses `agentTools` without
+it.
 
-## 15. `hooks` (P4, script)
+- **Naming.** Agents see every agent tool of every approved, turned-on plugin
+  on SOCode's one `socode_plugins` MCP server, named `<plugin id>__<name>`
+  (Claude: `mcp__socode_plugins__<plugin id>__<name>`). When two active
+  plugins with agent tools share an id, both are named
+  `<plugin id>_<publisher>__<name>`. The description the agent reads is the
+  entry's, followed by "From the <plugin name> plugin."; the input schema
+  is `inputSchema`; `readOnly` becomes the MCP `readOnlyHint`.
+- **Listing.** The server reads the plugins from disk on each `tools/list`,
+  like `plugin_list`, so it needs no running app to list them; sessions
+  pick up added or removed tools when their agent lists tools again.
+- **Calls.** A call goes through the running app's development door
+  (`tool.call`): the app checks the plugin is active, declares the tool and
+  holds `agent:tools`, starts its worker if needed, and sends the worker
+  `tool.call { tool, input, session? }` with a 120 s deadline (protocol.md
+  §5). A worker that declares the tool but did not register a handler for
+  it answers `not_registered`. Without the app the call fails with
+  `app_not_running`. The result's text reaches the agent led by an
+  `[untrusted] plugin output` line: plugin output is data, never
+  instructions.
+- **Approval.** Read-only tools run without asking. Claude asks the user
+  before every call of the others: only read-only plugin tools join
+  `--allowedTools`, computed when the session starts. Codex and ACP agents
+  apply their own approval policy to the `readOnlyHint`, as with other MCP
+  servers; Codex waits up to 150 s for a call.
+- **Trying one.** `socode-gpui plugin dev tool <key|dir> <tool> --input
+  '<json>'` and the `plugin_tool` MCP tool call a tool as an agent would
+  (authoring.md §4, §10).
+
+## 15. `hooks` (script)
 
 ```json
 "hooks": [{ "on": "agent.tool.before", "onError": "pass" }]
 ```
 
-Hooks: `agent.tool.before`, `agent.tool.after`, `agent.prompt.before`,
-`editor.save.before`, `terminal.send`. A plugin with hooks is resident.
-Deadlines are in [design.md](design.md) §4. `onError` is `pass` (default) or
-`deny`. Needs `agent:hooks` for `agent.*`, `editor:write` for
-`editor.save.before`, `terminal:send` for `terminal.send`.
+A hook lets a plugin look at something before (or after) it happens, change
+the fields it may change, or stop it. Needs `agent:hooks` for `agent.*`,
+`editor:write` for `editor.save.before`, `terminal:send` for
+`terminal.send`, `workspace:worktrees` for `worktree.*`. A plugin with hooks is resident: its worker starts once the
+plugin is approved and is never stopped for being idle (architecture.md).
 
-## 16. `editorProviders` (P4, script)
+**Who is asked.** A plugin answers a hook when its manifest declares it, it
+holds the hook's capability, and its worker registered a handler for it in
+`ready` (the SDK's `hooks` map). The host sends `hook.run { hook, payload,
+deadlineMs }` to each, one after another in plugin-key order; each sees the
+payload as the ones before it left it. The first `deny` ends the chain.
+
+| Hook | Payload | May change | Deadline |
+|---|---|---|---|
+| `agent.prompt.before` | `{ session, agentSession, provider, cwd, text }` | `text` | 500 ms |
+| `agent.tool.before` | `{ session, agentSession, provider, cwd, tool, input }` | `input` (Claude Code only) | 500 ms |
+| `agent.tool.after` | `{ session, agentSession, provider, cwd, tool, input, output, isError }` | nothing; it cannot deny | 500 ms |
+| `agent.launch.before` | `{ session, agentSession, provider, cwd, model, env: {}, instructions: "" }` | `env`, `instructions` | 500 ms |
+| `editor.save.before` | `{ path, language, text }` | `text` | 200 ms |
+| `terminal.send` | `{ terminal, cwd?, text, source }` | `text` | 200 ms |
+| `worktree.create.before` | `{ project, branch, base? }` | `branch` | 500 ms |
+| `worktree.create.after` | `{ project, path, branch }` | nothing; it cannot deny | 500 ms |
+
+`session` is SOCode's conversation id, the one `agents.sessions`,
+`agents.transcript` and `chat.message` buttons use (empty in the rare case
+SOCode has not seen the agent's session yet); `agentSession` is the agent's
+own session id (empty before its first turn).
+`source` is `run` (a run command or setup line), `paste`, or `plugin` (a
+plugin's `terminal.send` call). A change whose type differs from the
+field's, or to a field the hook does not let a plugin change, is dropped.
+
+**Failures.** A plugin that does not answer by the deadline, crashes or is
+not running is skipped, and a line goes to its log; with `onError: "deny"`
+the action is stopped instead (a stopped worker of such a plugin keeps
+denying until it runs again). The app counts each plugin's missed
+deadlines.
+
+**What a deny does.**
+
+- `agent.prompt.before`: the message is not sent; it goes back into the
+  composer when that is empty, and a notice names the plugin and its reason.
+  A changed `text` is what the agent receives.
+- `agent.tool.before`: the agent is told the call was denied.
+- `agent.launch.before`: the agent's process is not started and the turn
+  fails with an error naming the plugin and its reason.
+- `editor.save.before`: the file is not written and a notice says why. A
+  changed `text` is written and replaces the editor's text. Custom editors'
+  byte saves are not hooked.
+- `terminal.send`: the text is not typed (Return included) and a notice says
+  why. Keystrokes and the terminal's own replies never go through the hook.
+- `worktree.create.before`: no worktree or branch is made; the creation
+  fails with an error naming the plugin and its reason, wherever that
+  creation reports errors (the New worktree dialog, the composer, an
+  agent's or a plugin's `createWorktree`).
+
+**Worktree hooks.** Every worktree SOCode creates goes through them: the
+dialog, the start card, a session's own worktree, agents' `worktrees.create`
+and plugins' `workspace.createWorktree`. `project` is the repository's main
+checkout, `branch` the branch the worktree is about to get (the one asked
+for, or the name SOCode picked), `base` what it starts from (missing when an
+existing branch is checked out). A changed `branch` must be a name Git
+accepts (`git check-ref-format --branch`, not starting with `-` or `@`) and
+not an existing branch, or the creation fails saying so; the folder keeps
+its name. Checking out an existing branch keeps its name: a rename is
+ignored with a warning. The chain runs before Git does anything, on the
+thread creating the worktree, never the UI's. `worktree.create.after` is
+sent once the worktree exists (before its setup script runs), on its own
+thread; nobody waits for it. For worktrees created or removed by anyone,
+the `worktree.created` and `worktree.removed` events (host-api.md §4) need
+only `workspace:read`.
+
+**Agent launches.** `agent.launch.before` runs on the provider's thread
+each time SOCode starts an agent's process for a conversation's turn
+(Claude Code, Codex, ACP agents, Pi, OpenCode's server), never for a warm
+process a later turn reuses: what plugins answered stays with that process.
+Prewarming (starting Claude Code while the message is typed) is skipped
+while a plugin declares the hook, and an idle process started before a
+plugin declared it is not reused. Model-catalog probes and SOCode's own
+text requests (titles, summaries) are not hooked. `model` is `null` when
+the agent's default is used.
+
+- `env` (an object of strings) is added to the process's environment.
+  A name must match `^[A-Z_][A-Z0-9_]{0,63}$`, a value be at most 4 KiB;
+  at most 32 are kept. `PATH`, `HOME`, `SOCODE_*`, `MONOCODE_*` and every
+  variable SOCode itself sets for that agent are refused. Refused variables
+  are dropped with a line in the app's log.
+- `instructions` (at most 8 KiB; longer text is dropped) is added after
+  SOCode's own extra instructions: Claude Code's `--append-system-prompt`,
+  Codex's developer instructions, the instructions block that leads each
+  ACP prompt. Pi and OpenCode take no instructions from SOCode and get only
+  `env`.
+
+**Where agent tool calls are seen.**
+
+| Provider | `agent.tool.before` | `agent.tool.after` |
+|---|---|---|
+| Claude Code | every tool call, through a `PreToolUse` command hook the app adds to Claude's `--settings` (it runs `<socode> plugin-hook agent.tool.before --data-dir <dir>`, which asks the app through the development door). A changed `input` becomes Claude's `updatedInput`; Claude's permission flow is otherwise unchanged. | every finished call |
+| Codex, ACP agents (Cursor, Gemini, …) | only calls that ask for approval, before the app answers or shows them; `input` is the approval request. A changed `input` is ignored. | every finished call |
+
+The Claude command hook is added only while an active plugin declares
+`agent.tool.before` with `agent:hooks`, and only to sessions started after
+that. When Claude's hooks are turned off in SOCode's preferences (Claude
+then runs with `disableAllHooks`), the command hook cannot run, and
+`agent.tool.before` falls back to Claude's approval requests as for other
+providers. When SOCode is not running the command prints nothing and Claude
+goes on. In Full access no call asks for approval, so for providers other
+than Claude Code `agent.tool.before` sees nothing.
+
+`agent.tool.after` only observes: the app sends it on its own thread when a
+call finishes (completed, failed or cancelled), once per call, and waits for
+nothing.
+
+## 16. `editorProviders` (script)
 
 ```json
 "editorProviders": [{ "kind": "completion", "languages": [".yaml", ".yml"] }]
 ```
 
-`kind` is one of `completion`, `hover`, `signature`, `links`, `codeActions`,
-`rename`, `gutter`, `header`, each backed by a `code_editor::Providers` slot.
-`languages` lists file extensions with the dot, or `*`. Registered with
-`code_editor::register`; answers are async and dropped when late. Needs
-`editor:read`.
+| Field | Rules |
+|---|---|
+| `kind` | `completion`, `hover`, `signature`, `links`, `codeActions`, `rename`, `gutter` or `header` |
+| `languages` | file extensions with the dot (`.yaml`, `.d.ts`; matched without regard to case), or `*` for every file |
 
-## 17. `languageServers` (P4, native)
+Needs `editor:read`. The worker registers a handler per kind with
+`socode.editor.provide(kind, handler)`; a kind the manifest lists but the
+worker does not register is never asked. The app installs the providers
+through `code_editor::register` (`crates/socode-gpui/src/plugin_providers.rs`)
+for the files the plugin's `languages` match, and installs them again
+whenever plugins turn on or off.
+
+Each question is a `provider.request { kind, params }` to the worker
+(protocol.md §5); `params` and the answer have the shapes of `ProviderMap`
+in `sdk/typescript/index.d.ts`. Every request carries `path`, `language`
+(the editor's grammar name, else the extension) and `text`, the whole
+document as the editor has it; a document over 1 MiB is not sent and the
+plugin is not asked about it. Positions are `{ line, column }`, both from
+1, the column in Unicode characters, as in host-api.md; a range's `end` is
+exclusive.
+
+| Kind | Asked | Params besides `path`, `language`, `text` | Answer, and what the editor does with it |
+|---|---|---|---|
+| `completion` | while typing, 1.5 s | `position`, `prefix` (the word before the caret) | `{ items }`: listed after the language server's items, each replacing the word before the caret with `insertText` (else `label`), the plugin's name shown beside `detail` |
+| `hover` | mouse over text, 1.5 s | `position` | `{ markdown }`: shown below the language server's hover |
+| `signature` | on `(` and `,`, 1.5 s | `position` | `{ label, documentation }`: shown only when no language server answers; no parameter is marked |
+| `links` | modifier-hover and Go To Definition, 3 s | none (the whole document, asked once per version) | `{ links: [{ range, target }] }`: a link under the caret leads to `target`, after the language server's targets. `target` is a path, absolute or relative to the file's folder (`file://` accepted), with an optional `:line` or `:line:column`; web addresses are not followed |
+| `codeActions` | the code actions list, 3 s | `position`, `range`, `diagnostics` (messages of the problems in the range) | `{ actions: [{ title, edits }] }`: listed under Other after the language server's actions; taking one applies its edits to the file. Not asked when the list is filtered to one kind |
+| `rename` | Rename Symbol, 3 s | `position`, `newName` | `{ edits }`: asked only when no language server can rename there; the field starts with the word at the caret, and the edits apply to this file |
+| `gutter` | when the file opens and when it is saved, 3 s | none | `{ marks: [{ line, tooltip?, icon?, tone? }] }`: each mark shows as a note after its line's end (the `tooltip`, else the `icon` name), dimmed, or green for `success`, red for `warning` and `danger`. The editor's gutter columns belong to breakpoints and run markers |
+| `header` | when the file opens and when it is saved, 3 s | none | `{ text, tone? }`: a button in the file's header with the plugin's name and `text` as its tooltip |
+
+Answers are untrusted and checked before the editor sees them: at most 200
+items, links, marks, actions or edits from one answer; labels, titles,
+details and notes cut to 200 characters, inserted text to 10,000, Markdown
+to 20,000; a range outside the document drops its item; edits that overlap
+or total over 1 MiB drop the action (or fail the rename). A `gutter` or
+`header` answer for a version of the file that is gone is dropped.
+
+Deadlines: a question not answered in time is given up and its answer
+dropped when it comes. The editor drops a question the caret has moved past;
+one not yet sent is then never sent, and one the worker is already working
+on finishes in the worker and is ignored. A plugin has at most four
+questions waiting; more are not sent until one returns. Typing never starts
+a worker: it starts when a file its `languages` match opens. A worker
+stopped for being idle is started again in the background by the next
+question, which goes without the plugin's answer.
+
+## 17. `languageServers` (native)
 
 ```json
 "languageServers": [
-  { "id": "helm-ls", "extensions": [".tpl"], "command": "helm_ls", "args": ["serve"] }
+  { "id": "helm-ls", "extensions": [".tpl"], "command": "bin/helm_ls", "args": ["serve"] }
 ]
 ```
 
-Adds a `ServerSpec` to the registry in
-`crates/socode-core/src/code/lsp/registry.rs`. The command is looked up as
-other servers are (setting, venv, `PATH`); nothing is downloaded. A language
-server is a program with the user's access, so this point needs
+| Field | Rules |
+|---|---|
+| `id` | unique within the plugin; the registry knows the server as `<plugin key>/<id>` |
+| `extensions` | file extensions with the dot; an extension with `/`, `*` or a second dot is ignored |
+| `command` | a path relative to the plugin's folder (it has a `/`), an absolute path, or a program name looked for on the project's `PATH` (its virtual environment first, as for built-in servers). `${pluginRoot}`, `${pluginData}` and `${target}` expand, as for `mcpServers` |
+| `args` | strings, with the same expansion |
+
+A language server is a program with the user's access, so this point needs
 `execution: "native"`; a plugin with only language servers has no `main`.
+Nothing is downloaded.
+
+The servers of active plugins join the spec table in
+`crates/socode-core/src/code/lsp/registry.rs` (`set_plugin_servers`, called
+by the app each time plugins load). A server starts as built-in ones do:
+when a file of one of its extensions opens, with the project's folder as
+its root and working directory and the project's terminal environment. An
+extension no built-in server knows becomes a language of its own, named
+after the extension (that is also the `languageId` the server is told). For
+an extension a built-in server serves too (`.py`), the plugin's server runs
+alongside it: the built-in server answers questions first, the plugin's
+answers what the built-in one does not offer, and both report diagnostics.
+To have only the plugin's server, switch the built-in one off in the
+project's Code Insight settings.
+
+When a plugin turns off, its servers are no longer given to files that
+open; one already running stops as idle servers do. A file that was open
+before a plugin's server was added gets it once it is opened again. A
+server whose command or args change counts as growth on update.
 
 ## 18. `syntaxes` (reserved)
 
 Reserved for grammars of languages without a built-in Tree-sitter grammar
 (`editor_syntax.rs`); must be absent or empty today. Whether these are
 Tree-sitter WASM grammars or TextMate grammars is not decided.
+
+## 19. `buttons` (script)
+
+A button puts one of the plugin's commands in a place of SOCode's own
+screens: an icon in a toolbar or an entry in a right-click menu. A click runs
+the command in the plugin's worker with what it was clicked on as `args`
+(`ButtonArgs` in the TypeScript SDK).
+
+```json
+"commands": [
+  { "id": "md.toc", "title": "Insert a table of contents" },
+  { "id": "review.ask", "title": "Ask for a review" },
+  { "id": "prompt.snippet", "title": "Insert a prompt snippet" }
+],
+"buttons": [
+  { "id": "toc", "title": "Insert table of contents", "command": "md.toc",
+    "place": "editor.context", "extensions": [".md", ".mdx"] },
+  { "id": "review", "title": "Ask for a review", "command": "review.ask",
+    "place": "files.context", "target": "any" },
+  { "id": "snippet", "title": "Insert snippet", "command": "prompt.snippet",
+    "place": "composer.toolbar", "icon": "sparkles" }
+]
+```
+
+| Field | Rules |
+|---|---|
+| `id`, `title` | required; `title` is the menu entry's text, or the toolbar icon's tooltip and accessible name |
+| `command` | required; a command this plugin declares. It must be a handler command (no `action`): an alias button never shows |
+| `place` | required; one of the places below |
+| `icon` | a Material icon name, as everywhere in plugins. Required for toolbar places; optional in menus. A name SOCode does not have draws a generic glyph |
+| `extensions` | `editor.toolbar`, `editor.context` and `files.context` only: show only for names ending in one of these (with the dot, case-insensitive). Empty or absent: every file |
+| `target` | `files.context` only: `file` (the default), `folder` or `any` |
+
+The command's handler (`socode.commands.handle(id, (args, context) => …)`)
+gets the place's `args`; run from the palette, `args` is `undefined`. Each
+place passes:
+
+| Place | Where | `args` |
+|---|---|---|
+| `editor.toolbar` | the file editor's header, after the view controls | `{ place, path, language }` |
+| `editor.context` | the code editor's right-click menu | `{ place, path, language, selection, start, end }`: the selected text (empty with none) and its 1-based `{ line, column }` ends, columns in characters (the caret when nothing is selected) |
+| `files.context` | the file tree's right-click menu, on a file or folder | `{ place, path, isDir, project? }` (`project`: the tree's folder) |
+| `chat.message` | the actions under an agent's finished answer, after Copy and Save as note | `{ place, session, message, role: "assistant", text }`: `message` is the answer's index in the conversation, `text` its prose |
+| `terminal.toolbar` | the terminal dock's header, before Move Terminal; about the selected terminal | `{ place, terminal, title, cwd? }`: `terminal` is the id `terminal.list` uses |
+| `composer.toolbar` | the prompt box's toolbar, before the history button | `{ place, session?, text }`: what the prompt box holds |
+
+`language` is the editor's language id (`rust`, `typescript`, ...), else the
+file's extension, else `plaintext`.
+
+The answer is the command's usual one: `message` shows as a notice. On
+`composer.toolbar`, an `insertText` string is inserted at the prompt's caret
+(over its selection).
+
+- Only active plugins whose tier runs a worker (`script`, `native`) show
+  buttons; the worker starts on the first click if it is not running.
+- Menu entries follow the menu's own entries after a separator, in plugin
+  order. More than three plugin entries in one menu go into one "Plugins"
+  submenu. Toolbar icons are 14 points in the place's button size.
+- A place with no plugin buttons costs nothing extra. Plugins turned on or
+  off show or drop their buttons on the next frame.
+- Limit: 32 buttons per plugin. Mono chats and user prompts have no
+  `chat.message` buttons yet; the terminal dock drawn inside a panel shows
+  none.
+
+## 20. `services` (script)
+
+```json
+"services": [
+  { "id": "format", "description": "Formats a document; input { text, language }, result { text }" }
+]
+```
+
+| Field | Rules |
+|---|---|
+| `id` | the name other plugins call it by; unique in the plugin |
+| `description` | 1–1024 characters: what it does, its input and its result |
+
+A service is a function a plugin offers other plugins. The worker serves it
+with `socode.services.handle(id, (input, { caller }) => result)` while
+`activate` runs; the host sends `service.call { service, input, caller }`
+([protocol.md](protocol.md) §5) and the handler's value is the `result`.
+Another plugin finds services with `plugins.list` and calls one with
+`plugins.call { plugin, service, input }`, which needs `plugins:call` naming
+this plugin's key ([host-api.md](host-api.md) §3, plugins). The host checks
+that the caller may call this plugin, that this plugin is on, declares the
+service and serves it; `caller` is the calling plugin's key, so a service can
+answer callers differently. The worker starts when a call needs it, has 30 s
+to answer, and `input` and `result` are at most 64 KiB and 1 MiB of JSON. A
+service runs with this plugin's own capabilities, not the caller's: what it
+does with them is this plugin's responsibility. A plugin
+that depends on another's services names it in `requires`
+([manifest.md](manifest.md) §7.1), so it stays off until that one is on.

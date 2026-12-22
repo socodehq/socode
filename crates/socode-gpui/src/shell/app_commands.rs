@@ -153,20 +153,7 @@ impl Shell {
                             this.groups.insert(project, groups);
                         }
                         Effect::Worktrees => this.worktrees_changed_elsewhere(cx),
-                        Effect::Archive(id) => {
-                            if let Some(summary) = this.session_summaries.get_mut(&id) {
-                                summary.archived = true;
-                            }
-                            if let Some(view) = this.sessions.get(&id) {
-                                view.update(cx, |v, _| v.summary.archived = true);
-                            }
-                            this.refresh_session_mark(id, cx);
-                            // Dropping the session must drop its badge count now.
-                            this.reconcile_dock_badge(cx);
-                            if this.workspace.tab_of(id).is_some() {
-                                this.close_pane(id, window, cx);
-                            }
-                        }
+                        Effect::Archive(id) => this.show_archived(id, window, cx),
                     }
                     this.invalidate_chrome(cx);
                     cx.notify();
@@ -354,6 +341,22 @@ impl Shell {
             return Err("besideSessionId must be an open session pane in this project".into());
         }
         Ok(Some((id, edge)))
+    }
+    /// Shows a session archived in the store as archived: its mark, the
+    /// Dock badge, and its pane closed.
+    pub(super) fn show_archived(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(summary) = self.session_summaries.get_mut(&id) {
+            summary.archived = true;
+        }
+        if let Some(view) = self.sessions.get(&id) {
+            view.update(cx, |v, _| v.summary.archived = true);
+        }
+        self.refresh_session_mark(id, cx);
+        // Dropping the session must drop its badge count now.
+        self.reconcile_dock_badge(cx);
+        if self.workspace.tab_of(id).is_some() {
+            self.close_pane(id, window, cx);
+        }
     }
     pub(crate) fn app_place_launch(
         &mut self,

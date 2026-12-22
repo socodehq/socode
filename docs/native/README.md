@@ -104,6 +104,13 @@ Create worktree**, or the composer's "New worktree".
 
 Design notes: [worktrees.md](worktrees.md).
 
+## Warm agents
+
+An agent that answered keeps running so the next message starts at once.
+**Settings → Performance** (also a step of the onboarding) chooses how many
+stay ready and for how long; changing a Claude Code session's model, effort,
+Fast mode or plan mode keeps its agent. See [Warm agents](warm-agents.md).
+
 ## Sleeping projects
 
 Right-click a project, or a rail group's header, and choose **Sleep** to stop
@@ -291,6 +298,7 @@ you want an empty fixture store.
 
 ## More
 
+- [Mobile emulator](mobile-emulator.md): iOS Simulators and Android emulators in a tab beside the conversation, the `socode_emulator` agent tools, settings and troubleshooting (Xcode's Device Hub, the Android SDK).
 - [Project-scoped GitHub authentication](github-auth.md): using multiple GitHub CLI accounts and repository-local commit identities per project and worktree.
 - The [session visuals guide](visuals.md) documents the agent-facing visual API and
   examples.

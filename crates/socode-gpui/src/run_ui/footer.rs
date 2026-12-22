@@ -142,13 +142,14 @@ fn running_buttons(info: &RunInfo, restart: bool, cx: &App) -> Vec<RowButton> {
         "Show output",
     ));
     if restart {
-        buttons.push(RowButton::icon(
-            format!("run:rerun:{id}"),
-            "rotate-ccw",
-            "Restart",
-        ));
+        buttons.push(
+            RowButton::icon(format!("run:rerun:{id}"), "rotate-ccw", "Restart")
+                .tinted(run_tint(RunTint::Restart)),
+        );
     }
-    buttons.push(RowButton::icon(format!("run:stop:{id}"), "square", "Stop"));
+    buttons.push(
+        RowButton::icon(format!("run:stop:{id}"), "square", "Stop").tinted(run_tint(RunTint::Stop)),
+    );
     buttons
 }
 
@@ -188,19 +189,25 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
                 start::Handle::Run(id) => (format!("run:show:{}", id.0), "terminal", "Show output"),
                 start::Handle::Debug(id) => (format!("debug-show:{id}"), "bug", "Show debugger"),
             };
-            row = row.button(RowButton::icon(id, glyph, tip));
+            let button = RowButton::icon(id, glyph, tip);
+            row = row.button(match first {
+                start::Handle::Run(_) => button,
+                start::Handle::Debug(_) => button.tinted(run_tint(RunTint::Debug)),
+            });
         }
         rows.push(
-            row.button(RowButton::icon(
-                format!("group-restart:{}", group.id),
-                "rotate-ccw",
-                "Restart",
-            ))
-            .button(RowButton::icon(
-                format!("group-stop:{}", group.id),
-                "square",
-                "Stop",
-            ))
+            row.button(
+                RowButton::icon(
+                    format!("group-restart:{}", group.id),
+                    "rotate-ccw",
+                    "Restart",
+                )
+                .tinted(run_tint(RunTint::Restart)),
+            )
+            .button(
+                RowButton::icon(format!("group-stop:{}", group.id), "square", "Stop")
+                    .tinted(run_tint(RunTint::Stop)),
+            )
             .into(),
         );
         for (label, handle) in &group.members {
@@ -240,6 +247,7 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
                     };
                     let mut row = MenuAction::new(format!("debug-show:{id}"), label.clone())
                         .icon("bug")
+                        .icon_color(run_tint(RunTint::Debug))
                         .indent(22.)
                         .value(value);
                     if let Some(port) = port {
@@ -250,16 +258,14 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
                         ));
                     }
                     rows.push(
-                        row.button(RowButton::icon(
-                            format!("debug-show:{id}"),
-                            "bug",
-                            "Show debugger",
-                        ))
-                        .button(RowButton::icon(
-                            format!("stop-debug:{id}"),
-                            "square",
-                            "Stop",
-                        ))
+                        row.button(
+                            RowButton::icon(format!("debug-show:{id}"), "bug", "Show debugger")
+                                .tinted(run_tint(RunTint::Debug)),
+                        )
+                        .button(
+                            RowButton::icon(format!("stop-debug:{id}"), "square", "Stop")
+                                .tinted(run_tint(RunTint::Stop)),
+                        )
                         .into(),
                     );
                 }
@@ -290,6 +296,7 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
                 format!("Debugging {}", session.label()),
             )
             .icon("bug")
+            .icon_color(run_tint(RunTint::Debug))
             .button(RowButton::icon(
                 format!("stop-debug:{}", session.id()),
                 "square",
@@ -332,11 +339,10 @@ fn ended(project: &str, cx: &App) -> Vec<MenuItem> {
                     "terminal",
                     "Show output",
                 ))
-                .button(RowButton::icon(
-                    format!("run:rerun:{id}"),
-                    "rotate-ccw",
-                    "Run again",
-                ))
+                .button(
+                    RowButton::icon(format!("run:rerun:{id}"), "rotate-ccw", "Run again")
+                        .tinted(run_tint(RunTint::Restart)),
+                )
                 .into()
         })
         .collect()
@@ -367,14 +373,15 @@ fn action_row(config: &RunConfig, can_debug: bool) -> MenuItem {
             "Edit action",
         ));
     if can_debug && actions::debuggable(config).is_some() {
-        row = row.button(RowButton::icon(
-            format!("debug:{}", config.id),
-            "bug",
-            "Debug",
-        ));
+        row = row.button(
+            RowButton::icon(format!("debug:{}", config.id), "bug", "Debug")
+                .tinted(run_tint(RunTint::Debug)),
+        );
     }
-    row.button(RowButton::icon(format!("go:{}", config.id), "play", "Run"))
-        .into()
+    row.button(
+        RowButton::icon(format!("go:{}", config.id), "play", "Run").tinted(run_tint(RunTint::Run)),
+    )
+    .into()
 }
 
 /// The whole menu, top to bottom.
@@ -413,11 +420,10 @@ pub(crate) fn menu_items(project: &str, cx: &App) -> Vec<MenuItem> {
                         "pencil-edit-02",
                         "Edit group",
                     ))
-                    .button(RowButton::icon(
-                        format!("group-go:{}", group.id),
-                        "play",
-                        "Start group",
-                    ))
+                    .button(
+                        RowButton::icon(format!("group-go:{}", group.id), "play", "Start group")
+                            .tinted(run_tint(RunTint::Run)),
+                    )
                     .into(),
             );
         }
@@ -464,15 +470,17 @@ pub(crate) fn menu_items(project: &str, cx: &App) -> Vec<MenuItem> {
                 },
             );
             if can_debug {
-                row = row.button(RowButton::icon(
-                    format!("debug:{}", config.id),
-                    "bug",
-                    "Debug",
-                ));
+                row = row.button(
+                    RowButton::icon(format!("debug:{}", config.id), "bug", "Debug")
+                        .tinted(run_tint(RunTint::Debug)),
+                );
             }
             items.push(
-                row.button(RowButton::icon(format!("go:{}", config.id), "play", "Run"))
-                    .into(),
+                row.button(
+                    RowButton::icon(format!("go:{}", config.id), "play", "Run")
+                        .tinted(run_tint(RunTint::Run)),
+                )
+                .into(),
             );
         }
     }

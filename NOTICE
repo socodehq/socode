@@ -107,3 +107,36 @@ SOCode's contributors; it grants no license under those third-party patents,
 and the SOCode Authors do not grant one either. Whoever distributes builds with
 these codecs is responsible for any patent licenses their distribution needs.
 To build without them, set MONOCODE_CEF_CODECS=0 when bundling.
+
+Mobile emulator
+---------------
+The iOS simulator helper ports code from serve-sim 0.1.47
+(https://github.com/EvanBacon/serve-sim), Copyright 2026 Evan Bacon,
+licensed under Apache-2.0. Each ported file names its source file and says
+that it was modified.
+Source: https://github.com/EvanBacon/serve-sim
+License text: docs/native/LICENSE-SERVE-SIM-APACHE
+
+The iOS simulator helper's accessibility bridge, orientation events and
+hardware button constants derive from idb, Copyright (c) Meta Platforms, Inc.
+and affiliates., licensed under the MIT License.
+Source: https://github.com/facebook/idb
+License text: docs/native/LICENSE-IDB-MIT
+
+The programs SOCode runs inside the iOS Simulator (crates/socode-sim-guest,
+embedded prebuilt from crates/socode-emulator/assets/sim-guest) port code from
+serve-sim 0.1.47 as well: the accessibility settings program from
+Sources/SimAXSettings, the iPhone Duo HID service from Sources/SimDuoHID, and
+the camera injector, whose Objective-C sources under
+crates/socode-sim-guest/camera are serve-sim's Sources/SimCameraInjector with
+SOCode's modifications marked in each file. Copyright 2026 Evan Bacon,
+licensed under Apache-2.0 (license text as above).
+
+The Android screen stream uses scrcpy-server 5.1 (prebuilt jar, unmodified),
+bundled as crates/socode-emulator/assets/scrcpy/scrcpy-server-v5.1, and SOCode
+implements the scrcpy client protocol after scrcpy's app/src sources.
+    Copyright (C) 2018 Genymobile
+    Copyright (C) 2018-2026 Romain Vimont
+Licensed under the Apache License, Version 2.0.
+Source: https://github.com/Genymobile/scrcpy/tree/v5.1
+License text: docs/native/LICENSE-SCRCPY-APACHE

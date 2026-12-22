@@ -31,6 +31,8 @@ pub(crate) struct PluginView {
     pub state: HashMap<String, Box<dyn Any>>,
     /// The worker start this view was last opened in.
     pub started: Option<u64>,
+    /// An HTML panel's page, drawn instead of a tree (`panels[].entry`).
+    pub web: Option<super::web::WebPanel>,
 }
 
 impl PluginView {
@@ -47,6 +49,7 @@ impl PluginView {
             disabled: Vec::new(),
             state: HashMap::new(),
             started: None,
+            web: None,
         }
     }
 
@@ -126,6 +129,9 @@ impl PluginView {
 
 impl Render for PluginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(web) = &mut self.web {
+            return web.element(cx);
+        }
         super::render::view(self, window, cx)
     }
 }

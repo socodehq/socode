@@ -48,6 +48,9 @@
 //! remove::remove(cwd, path, opts: &RemoveOptions, store: &Mutex<Store>) -> Result<Removed, String>
 //! remove::force_delete_branch(cwd: &Path, branch: &str) -> Result<(), String>
 //!
+//! events::listen(f: impl Fn(events::Change))                          // every finished create/remove, for plugins
+//! events::set_wanted(bool)                                             // off: nothing is announced
+//!
 //! merge::status(worktree: &Path) -> Result<merge::Status, String>       // base, ahead/behind, dirty, target checkout
 //! merge::merge(worktree: &Path) -> Result<merge::Merged, String>        // into its base; a conflict changes nothing
 //! merge::base_branch(cwd, branch) -> Option<String>                    // branch.<b>.base as a local branch
@@ -69,6 +72,7 @@ pub mod catalog;
 pub mod config;
 pub mod content;
 pub mod create;
+pub mod events;
 pub mod layout;
 pub mod merge;
 pub mod meta;

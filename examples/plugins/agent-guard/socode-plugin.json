@@ -1,0 +1,52 @@
+{
+  "manifestVersion": 1,
+  "id": "agent-guard",
+  "name": "Agent Guard",
+  "version": "0.1.0",
+  "description": "Stops agents' risky commands, keeps agents away from files you protect, trims trailing spaces on save, and gives agents a tool that says what it guards.",
+  "categories": ["other"],
+  "engines": { "socode": ">=0.1.15" },
+  "execution": "script",
+  "pluginApi": 1,
+  "main": "main.js",
+  "contributes": {
+    "commands": [
+      { "id": "protect", "title": "Agent Guard: Protect from agents" },
+      { "id": "unprotect", "title": "Agent Guard: Stop protecting" },
+      { "id": "check-reply", "title": "Agent Guard: Check this reply" },
+      { "id": "show", "title": "Agent Guard: Show what is guarded" }
+    ],
+    "buttons": [
+      { "id": "protect-file", "title": "Protect from agents", "command": "protect", "place": "files.context", "target": "any" },
+      { "id": "unprotect-file", "title": "Stop protecting from agents", "command": "unprotect", "place": "files.context", "target": "any" },
+      { "id": "protect-open", "title": "Protect this file from agents", "command": "protect", "place": "editor.toolbar", "icon": "shield" },
+      { "id": "check-reply", "title": "Check this reply for risky commands", "command": "check-reply", "place": "chat.message", "icon": "shield" }
+    ],
+    "statusItems": [
+      { "id": "guard", "text": "Guard", "tooltip": "Agent Guard: nothing stopped yet", "command": "show" }
+    ],
+    "hooks": [
+      { "on": "agent.tool.before", "onError": "pass" },
+      { "on": "editor.save.before" }
+    ],
+    "agentTools": [
+      {
+        "name": "guard_status",
+        "title": "Agent Guard status",
+        "description": "Lists the files and folders the user protected from agents and the command patterns Agent Guard stops. Check it before editing files or running destructive commands.",
+        "readOnly": true
+      }
+    ],
+    "settings": [
+      { "key": "trimOnSave", "title": "Trim trailing spaces on save", "type": "boolean", "default": true }
+    ]
+  },
+  "capabilities": [
+    { "kind": "agent:hooks" },
+    { "kind": "agent:tools" },
+    { "kind": "editor:write" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "notifications:show" }
+  ]
+}

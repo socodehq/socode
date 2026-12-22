@@ -66,6 +66,15 @@ pub(crate) struct EditorChoice {
     pub default: bool,
 }
 
+/// Whether a plugin runs a worker: its tier has one and its contributions
+/// need it, or it has a `main` that answers its HTML panels' messages
+/// (`panel.message`).
+pub(crate) fn runs_worker(m: &socode_core::plugins::socode_plugins::Manifest) -> bool {
+    m.execution.has_worker()
+        && (m.contributes.needs_worker()
+            || (m.main.is_some() && m.contributes.panels.iter().any(|p| p.entry.is_some())))
+}
+
 /// What starting each active plugin's worker needs: plugins whose
 /// contributions are served by a worker and whose tier runs one (`script`
 /// in the shared plugin host, `native` as its own program).
@@ -78,7 +87,7 @@ fn worker_specs(data_dir: &std::path::Path, cx: &App) -> Vec<socode_core::plugin
         .iter()
         .filter(|p| p.active())
         .filter_map(|p| Some((p, p.manifest()?)))
-        .filter(|(_, m)| m.execution.has_worker() && m.contributes.needs_worker())
+        .filter(|(_, m)| runs_worker(m))
         .map(|(plugin, manifest)| socode_core::plugin_worker::Spec {
             key: plugin.key().to_owned(),
             root: plugin.discovered.root.clone(),
@@ -447,7 +456,8 @@ impl Plugins {
         best.map(|(_, choice)| choice)
     }
 
-    fn active(
+    /// Active plugins (approved, on, loaded), with their manifests.
+    pub(crate) fn active(
         &self,
     ) -> impl Iterator<Item = (&str, &socode_core::plugins::socode_plugins::Manifest)> {
         self.list
@@ -550,13 +560,19 @@ fn apply(
         .iter()
         .filter_map(|p| p.dev_folder().map(|f| f.to_owned()))
         .collect();
-    // The files of active plugins with editors are served to their pages.
+    // The files of active plugins with editors or HTML panels are served to
+    // their pages.
     crate::plugin_editors::publish(
         list.iter()
             .filter(|p| p.active())
             .filter(|p| {
-                p.manifest()
-                    .is_some_and(|m| !m.contributes.custom_editors.is_empty())
+                p.manifest().is_some_and(|m| {
+                    !m.contributes.custom_editors.is_empty()
+                        || m.contributes
+                            .panels
+                            .iter()
+                            .any(|panel| panel.entry.is_some())
+                })
             })
             .map(|p| (p.key().to_owned(), p.discovered.root.clone()))
             .collect(),
@@ -578,6 +594,8 @@ fn apply(
     let specs = worker_specs(&data_dir, cx);
     crate::plugin_workers::reconcile(specs, cx);
     crate::plugin_views::surfaces::reconcile(cx);
+    // Editor providers and language servers follow the active plugins.
+    crate::plugin_providers::reconcile(&data_dir, cx);
     cx.refresh_windows();
 }
 

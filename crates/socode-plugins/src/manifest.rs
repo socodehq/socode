@@ -89,6 +89,10 @@ pub struct Manifest {
     pub contributes: Contributes,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<Capability>,
+    /// Plugin keys (`<publisher>.<id>`) that must be on for this one to
+    /// run; it stays off, saying which is missing, until they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
     /// Read from an Orca plugin's `orca-plugin.json` (crate::orca).
     #[serde(skip)]
     pub orca: bool,
@@ -157,13 +161,29 @@ pub struct Artifact {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Limits {
-    /// QuickJS heap for a script plugin, 16–256 MiB (default 64).
+    /// A script plugin's QuickJS heap, 16–256 MiB (default 64); a native
+    /// plugin's memory with every process it starts, 128–16384 MiB
+    /// (default 2048).
     #[serde(default, rename = "memoryMiB", skip_serializing_if = "Option::is_none")]
     pub memory_mib: Option<u32>,
+    /// A native plugin's CPU with every process it starts, averaged over a
+    /// minute, in percent of one core: 25–800 (default 100).
+    #[serde(
+        default,
+        rename = "cpuPercent",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cpu_percent: Option<u32>,
 }
 
 pub const DEFAULT_MEMORY_MIB: u32 = 64;
 pub const MAX_MEMORY_MIB: u32 = 256;
+pub const NATIVE_DEFAULT_MEMORY_MIB: u32 = 2048;
+pub const NATIVE_MIN_MEMORY_MIB: u32 = 128;
+pub const NATIVE_MAX_MEMORY_MIB: u32 = 16_384;
+pub const DEFAULT_CPU_PERCENT: u32 = 100;
+pub const MIN_CPU_PERCENT: u32 = 25;
+pub const MAX_CPU_PERCENT: u32 = 800;
 
 impl Manifest {
     /// Parses manifest JSON strictly.
@@ -206,11 +226,26 @@ impl Manifest {
         EngineRange::parse(&self.engines.socode)
     }
 
+    /// The memory limit for the plugin's tier: the QuickJS heap of a
+    /// script plugin, the process tree of a native one.
     pub fn memory_mib(&self) -> u32 {
+        let default = if self.execution == Tier::Native {
+            NATIVE_DEFAULT_MEMORY_MIB
+        } else {
+            DEFAULT_MEMORY_MIB
+        };
         self.limits
             .as_ref()
             .and_then(|l| l.memory_mib)
-            .unwrap_or(DEFAULT_MEMORY_MIB)
+            .unwrap_or(default)
+    }
+
+    /// A native plugin's CPU limit, in percent of one core.
+    pub fn cpu_percent(&self) -> u32 {
+        self.limits
+            .as_ref()
+            .and_then(|l| l.cpu_percent)
+            .unwrap_or(DEFAULT_CPU_PERCENT)
     }
 
     pub fn has(&self, kind: Kind) -> bool {
@@ -276,8 +311,37 @@ impl Manifest {
         }
         self.contributes.validate(tier)?;
         capabilities::validate(&self.capabilities, tier)?;
+        self.validate_requires()?;
         self.validate_worker()?;
         self.validate_required_capabilities()?;
+        Ok(())
+    }
+
+    fn validate_requires(&self) -> Result<()> {
+        if self.requires.len() > 16 {
+            return Err(Error::invalid("at most 16 plugins in \"requires\""));
+        }
+        for key in &self.requires {
+            let ok = key.split_once('.').is_some_and(|(publisher, id)| {
+                [publisher, id].iter().all(|part| {
+                    !part.is_empty()
+                        && part.len() <= 64
+                        && part.bytes().all(|b| {
+                            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
+                        })
+                })
+            });
+            if !ok {
+                return Err(Error::invalid(format!(
+                    "requires \"{key}\" must be a plugin key such as local.formatter"
+                )));
+            }
+            if key.rsplit_once('.').is_some_and(|(_, id)| id == self.id) {
+                return Err(Error::invalid(format!(
+                    "requires \"{key}\" names this plugin itself"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -297,17 +361,41 @@ impl Manifest {
         } else {
             self.validate_worker_entry()?;
         }
-        if self.limits.is_some() || self.isolate {
-            if tier != Tier::Script {
-                return Err(Error::invalid(
-                    "\"limits\" and \"isolate\" are for script plugins",
-                ));
-            }
+        if self.isolate && tier != Tier::Script {
+            return Err(Error::invalid("\"isolate\" is for script plugins"));
+        }
+        if let Some(limits) = &self.limits {
             let mib = self.memory_mib();
-            if !(16..=MAX_MEMORY_MIB).contains(&mib) {
-                return Err(Error::invalid(format!(
-                    "limits.memoryMiB must be 16–{MAX_MEMORY_MIB}"
-                )));
+            match tier {
+                Tier::Script => {
+                    if !(16..=MAX_MEMORY_MIB).contains(&mib) {
+                        return Err(Error::invalid(format!(
+                            "limits.memoryMiB must be 16–{MAX_MEMORY_MIB}"
+                        )));
+                    }
+                    if limits.cpu_percent.is_some() {
+                        return Err(Error::invalid(
+                            "limits.cpuPercent is for native plugins; a script plugin's calls are cut after 250 ms of CPU",
+                        ));
+                    }
+                }
+                Tier::Native => {
+                    if !(NATIVE_MIN_MEMORY_MIB..=NATIVE_MAX_MEMORY_MIB).contains(&mib) {
+                        return Err(Error::invalid(format!(
+                            "limits.memoryMiB must be {NATIVE_MIN_MEMORY_MIB}–{NATIVE_MAX_MEMORY_MIB} for a native plugin"
+                        )));
+                    }
+                    if !(MIN_CPU_PERCENT..=MAX_CPU_PERCENT).contains(&self.cpu_percent()) {
+                        return Err(Error::invalid(format!(
+                            "limits.cpuPercent must be {MIN_CPU_PERCENT}–{MAX_CPU_PERCENT}"
+                        )));
+                    }
+                }
+                _ => {
+                    return Err(Error::invalid(
+                        "\"limits\" is for script and native plugins",
+                    ));
+                }
             }
         }
         if !self.env.is_empty() && tier != Tier::Native {
@@ -421,6 +509,11 @@ impl Manifest {
                 c.hooks.iter().any(|h| h.on.starts_with("agent.")),
                 Kind::AgentHooks,
                 "agent hooks",
+            ),
+            (
+                c.hooks.iter().any(|h| h.on.starts_with("worktree.")),
+                Kind::WorkspaceWorktrees,
+                "worktree hooks",
             ),
             (
                 c.hooks.iter().any(|h| h.on == "terminal.send"),
@@ -697,8 +790,29 @@ mod tests {
         manifest.validate().unwrap();
         assert_eq!(manifest.memory_mib(), 128);
         assert_eq!(Manifest::parse(&script("")).unwrap().memory_mib(), 64);
+        let cpu = Manifest::parse(&script(r#","limits":{"cpuPercent":200}"#)).unwrap();
+        assert!(cpu.validate().is_err(), "cpuPercent is native only");
         let small = Manifest::parse(&script(r#","limits":{"memoryMiB":8}"#)).unwrap();
         assert!(small.validate().is_err());
+    }
+
+    #[test]
+    fn native_plugins_limit_their_memory_and_cpu() {
+        let with = |limits: &str| {
+            let manifest = Manifest::parse(
+                &LAUNCHPAD.replace("\"pluginApi\": 1", &format!("\"pluginApi\": 1{limits}")),
+            )
+            .unwrap();
+            manifest.validate().map(|_| manifest)
+        };
+        let default = with("").unwrap();
+        assert_eq!(default.memory_mib(), NATIVE_DEFAULT_MEMORY_MIB);
+        assert_eq!(default.cpu_percent(), DEFAULT_CPU_PERCENT);
+        let set = with(r#","limits":{"memoryMiB":512,"cpuPercent":300}"#).unwrap();
+        assert_eq!((set.memory_mib(), set.cpu_percent()), (512, 300));
+        assert!(with(r#","limits":{"memoryMiB":64}"#).is_err());
+        assert!(with(r#","limits":{"cpuPercent":900}"#).is_err());
+        assert!(with(r#","isolate":true"#).is_err());
     }
 
     #[test]

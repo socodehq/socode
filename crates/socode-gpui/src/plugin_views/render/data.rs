@@ -10,16 +10,18 @@
 //!   ([`streams`]); rows are drawn with `uniform_list`, so only what is on
 //!   screen costs anything. Filtering and sorting are cached on the
 //!   source's generation, the filters and the sort.
-//! - `onContextMenu` fires its callback with `{ key }` on a right click;
-//!   the host draws no menu of its own (the callback's answer is not read).
+//! - `onContextMenu` fires its callback with `{ key, keys }` on a right
+//!   click and opens the menu its answer lists at the pointer; a pick runs
+//!   the item's `onSelect` in the worker (ui.md §8.6).
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
-    ScrollStrategy, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    AnyElement, Context, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, ScrollStrategy, Subscription, Task, UniformListScrollHandle,
+    Window, div, prelude::*, px, uniform_list,
 };
 use serde_json::{Value, json};
 use socode_plugins::ui::data::TreeItem;
@@ -27,6 +29,7 @@ use socode_plugins::ui::tree::{Node, find, join};
 
 use super::style::{self, Length};
 use crate::plugin_views::{PluginView, streams};
+use crate::popover::{Anchor, Menu, MenuEvent, MenuItem, menu_popover};
 use crate::theme::{accent_color, content};
 
 const ROW: f32 = 24.;
@@ -132,6 +135,153 @@ fn fire_at(
     if let Some(cb) = callback_at(view, path, prop) {
         view.fire(&cb, args, None, cx);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Context menus (ui.md §8.6)
+
+/// The view's open context menu: one at a time, at the right click.
+struct ContextMenu {
+    menu: Entity<Menu>,
+    position: Point<Pixels>,
+    _subscription: Subscription,
+}
+
+/// Where [`ContextMenu`] is kept in the view's state.
+const CONTEXT_MENU: &str = "#context-menu";
+/// Items past this in an `onContextMenu` answer are dropped.
+const MAX_MENU_ITEMS: usize = 64;
+
+/// The keys a right click on `key` is about: the selection when `key` is
+/// in it, else `key` alone.
+fn menu_keys<S: HasSelection>(view: &mut PluginView, path: &str, key: &str) -> Vec<String> {
+    if let Some(state) = state_mut::<S>(view, path) {
+        let keys = &state.selection().keys;
+        if keys.iter().any(|k| k == key) {
+            return keys.clone();
+        }
+    }
+    vec![key.to_owned()]
+}
+
+/// A right click on `key` in the node at `path`: fires its `onContextMenu`
+/// with `{ key, keys }` and opens the menu the answer lists at `position`.
+fn context_menu(
+    view: &mut PluginView,
+    path: &str,
+    key: String,
+    keys: Vec<String>,
+    position: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut Context<PluginView>,
+) {
+    let Some(cb) = callback_at(view, path, "onContextMenu") else {
+        return;
+    };
+    if view.state.remove(CONTEXT_MENU).is_some() {
+        cx.notify();
+    }
+    let params = json!({
+        "view": view.id,
+        "rev": view.model.rev,
+        "cb": cb,
+        "args": { "key": key, "keys": keys },
+        "edit": null,
+    });
+    let handle = window.window_handle();
+    let entity = cx.entity().downgrade();
+    ask(view, params, cx, move |answer, cx| {
+        let Some(items) = answer.get("result").and_then(Value::as_array) else {
+            return;
+        };
+        let items = super::forms::menu_items_of(&items[..items.len().min(MAX_MENU_ITEMS)]);
+        if items.iter().all(|item| matches!(item, MenuItem::Separator)) {
+            return;
+        }
+        let token = answer.get("menu").and_then(Value::as_u64);
+        let _ = handle.update(cx, |_, window, cx| {
+            let _ = entity.update(cx, |view, cx| {
+                open_context_menu(view, items, token, position, window, cx)
+            });
+        });
+    });
+}
+
+fn open_context_menu(
+    view: &mut PluginView,
+    items: Vec<MenuItem>,
+    token: Option<u64>,
+    position: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut Context<PluginView>,
+) {
+    let menu = cx.new(|cx| Menu::new("Actions", items, window, cx));
+    let subscription = cx.subscribe(&menu, move |view, _, event: &MenuEvent, cx| {
+        view.state.remove(CONTEXT_MENU);
+        cx.notify();
+        // The worker keeps the picked item's `onSelect` under `token`.
+        if let (MenuEvent::Picked(id, _), Some(token)) = (event, token) {
+            let params = json!({
+                "view": view.id,
+                "rev": view.model.rev,
+                "menu": token,
+                "item": id.to_string(),
+            });
+            ask(view, params, cx, |_, _| {});
+        }
+    });
+    view.state.insert(
+        CONTEXT_MENU.to_owned(),
+        Box::new(ContextMenu {
+            menu,
+            position,
+            _subscription: subscription,
+        }),
+    );
+    cx.notify();
+}
+
+/// The open context menu's popover, drawn over the whole view.
+pub(crate) fn context_menu_popover(view: &PluginView, cx: &gpui::App) -> Option<AnyElement> {
+    let open = view
+        .state
+        .get(CONTEXT_MENU)?
+        .downcast_ref::<ContextMenu>()?;
+    Some(
+        menu_popover(&open.menu, Anchor::Point(open.position), cx)
+            .without_animation()
+            .into_any_element(),
+    )
+}
+
+/// Sends `ui.event` `params` to the view's worker; `then` gets the answer.
+fn ask(
+    view: &PluginView,
+    params: Value,
+    cx: &mut Context<PluginView>,
+    then: impl FnOnce(Value, &mut gpui::App) + 'static,
+) {
+    let key = view.key.clone();
+    crate::plugin_workers::ensure(key.clone(), cx, move |worker, cx| {
+        let Ok(worker) = worker else {
+            return;
+        };
+        let run = cx
+            .background_executor()
+            .spawn(async move { worker.request("ui.event", params, Duration::from_secs(30)) });
+        cx.spawn(async move |cx| {
+            let result = run.await;
+            cx.update(|cx| match result {
+                Ok(answer) => then(answer, cx),
+                Err(error) => crate::plugin_views::note(
+                    &key,
+                    &format!("socode: ui.event failed: {}", error.message),
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    });
 }
 
 /// Stores a new selection and tells the plugin (`onSelectionChange`).
@@ -472,6 +622,7 @@ fn list_item(
             cx.listener({
                 let key = key.clone();
                 let item_path = item_path.clone();
+                let list_path = list_path.clone();
                 move |view, event: &MouseDownEvent, window, cx| {
                     if let Some(focus) = &focus {
                         focus.focus(window, cx);
@@ -487,8 +638,13 @@ fn list_item(
         )
         .on_mouse_down(
             MouseButton::Right,
-            cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-                fire_at(view, &item_path, "onContextMenu", json!({ "key": key }), cx);
+            cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                let keys = match &list_path {
+                    Some(list_path) => menu_keys::<ListState>(view, list_path, &key),
+                    None => vec![key.clone()],
+                };
+                let at = event.position;
+                context_menu(view, &item_path, key.clone(), keys, at, window, cx);
                 cx.stop_propagation();
             }),
         );
@@ -995,8 +1151,9 @@ fn table_row(frame: &TableFrame, i: usize, cx: &mut Context<PluginView>) -> AnyE
     )
     .on_mouse_down(
         MouseButton::Right,
-        cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-            fire_at(view, &path, "onContextMenu", json!({ "key": key }), cx);
+        cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+            let keys = menu_keys::<TableState>(view, &path, &key);
+            context_menu(view, &path, key.clone(), keys, event.position, window, cx);
             cx.stop_propagation();
         }),
     )
@@ -1399,8 +1556,9 @@ fn tree_row(frame: &TreeFrame, i: usize, cx: &mut Context<PluginView>) -> AnyEle
     )
     .on_mouse_down(
         MouseButton::Right,
-        cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-            fire_at(view, &path, "onContextMenu", json!({ "key": key }), cx);
+        cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+            let keys = menu_keys::<TreeState>(view, &path, &key);
+            context_menu(view, &path, key.clone(), keys, event.position, window, cx);
             cx.stop_propagation();
         }),
     )

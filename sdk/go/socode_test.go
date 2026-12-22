@@ -494,3 +494,295 @@ func TestLogger(t *testing.T) {
 		t.Fatal("no log event")
 	}
 }
+
+func TestHooksToolsServicesProvidersAndPanels(t *testing.T) {
+	f := start(t, func(h *Host) error {
+		h.Hook("agent.prompt.before", func(ctx context.Context, payload json.RawMessage, deadlineMs int64) (HookAnswer, error) {
+			var p struct {
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal(payload, &p); err != nil {
+				return HookAnswer{}, err
+			}
+			if _, ok := ctx.Deadline(); !ok || deadlineMs != 2000 {
+				return HookAnswer{}, errors.New("no deadline")
+			}
+			if strings.Contains(p.Text, "secret") {
+				return Deny("it names a secret"), nil
+			}
+			return HookAnswer{Changes: map[string]any{"text": p.Text + "!"}}, nil
+		})
+		h.Tool("word_count", func(_ context.Context, input json.RawMessage, session string) (ToolResult, error) {
+			var p struct {
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal(input, &p); err != nil {
+				return ToolResult{}, err
+			}
+			if p.Text == "" {
+				return ToolResult{}, errors.New("no text")
+			}
+			return TextResult(fmt.Sprintf("%d words in %s", len(strings.Fields(p.Text)), session)), nil
+		})
+		h.Service("echo", func(_ context.Context, input json.RawMessage, caller string) (any, error) {
+			return map[string]any{"input": input, "caller": caller}, nil
+		})
+		h.Provider("hover", func(context.Context, json.RawMessage) (any, error) {
+			return map[string]string{"markdown": "**hi**"}, nil
+		})
+		h.PanelMessage("board", func(_ context.Context, message json.RawMessage, view string) (any, error) {
+			return view + ":" + string(message), nil
+		})
+		h.CommandWithAnswer("insert", func(_ context.Context, args json.RawMessage, _ CommandContext) (CommandAnswer, error) {
+			return CommandAnswer{InsertText: "inserted " + string(args)}, nil
+		})
+		return nil
+	})
+	res := f.handshake()
+	var ready struct {
+		Handlers map[string][]string `json:"handlers"`
+	}
+	if err := json.Unmarshal(res.Result, &ready); err != nil {
+		t.Fatal(err)
+	}
+	for list, want := range map[string]string{
+		"hooks":      "agent.prompt.before",
+		"agentTools": "word_count",
+		"services":   "echo",
+		"providers":  "hover",
+		"panels":     "board",
+		"commands":   "insert",
+	} {
+		if got := strings.Join(ready.Handlers[list], ","); got != want {
+			t.Fatalf("%s: %q, want %q", list, got, want)
+		}
+	}
+
+	answer := func(id uint64, method string, params any) string {
+		t.Helper()
+		f.request(id, method, params)
+		res := f.response(id)
+		if res.Error != nil {
+			t.Fatalf("%s failed: %v", method, res.Error)
+		}
+		return string(res.Result)
+	}
+	if got := answer(2, "hook.run", map[string]any{
+		"hook": "agent.prompt.before", "payload": map[string]any{"text": "go"}, "deadlineMs": 2000,
+	}); got != `{"decision":"continue","changes":{"text":"go!"}}` {
+		t.Fatalf("hook: %s", got)
+	}
+	if got := answer(3, "hook.run", map[string]any{
+		"hook": "agent.prompt.before", "payload": map[string]any{"text": "my secret"}, "deadlineMs": 2000,
+	}); got != `{"decision":"deny","reason":"it names a secret"}` {
+		t.Fatalf("deny: %s", got)
+	}
+	if got := answer(4, "tool.call", map[string]any{
+		"tool": "word_count", "input": map[string]any{"text": "a b c"}, "session": "7",
+	}); got != `{"content":[{"type":"text","text":"3 words in 7"}]}` {
+		t.Fatalf("tool: %s", got)
+	}
+	if got := answer(5, "tool.call", map[string]any{"tool": "word_count"}); got != `{"content":[{"type":"text","text":"no text"}],"isError":true}` {
+		t.Fatalf("tool error: %s", got)
+	}
+	if got := answer(6, "service.call", map[string]any{
+		"service": "echo", "input": 5, "caller": "acme.other",
+	}); got != `{"result":{"caller":"acme.other","input":5}}` {
+		t.Fatalf("service: %s", got)
+	}
+	if got := answer(7, "provider.request", map[string]any{
+		"kind": "hover", "params": map[string]any{"path": "/a.go"},
+	}); got != `{"markdown":"**hi**"}` {
+		t.Fatalf("provider: %s", got)
+	}
+	if got := answer(8, "panel.message", map[string]any{
+		"view": "v1", "contribution": "board", "message": "ping",
+	}); got != `{"result":"v1:\"ping\""}` {
+		t.Fatalf("panel: %s", got)
+	}
+	if got := answer(9, "command.invoke", map[string]any{
+		"command": "insert", "args": map[string]any{"place": "composer.toolbar"}, "context": map[string]any{},
+	}); got != `{"insertText":"inserted {\"place\":\"composer.toolbar\"}"}` {
+		t.Fatalf("command: %s", got)
+	}
+	f.request(10, "tool.call", map[string]any{"tool": "nope"})
+	if res := f.response(10); res.Error == nil || res.Error.Code != CodeUnknownMethod {
+		t.Fatalf("want unknown_method, got %+v", res)
+	}
+}
+
+func TestNewHostMethodWrappers(t *testing.T) {
+	f := start(t, func(h *Host) error {
+		h.Command("go", func(ctx context.Context, _ json.RawMessage, _ CommandContext) (string, error) {
+			var out struct {
+				N int `json:"n"`
+			}
+			if err := h.Plugins.Call(ctx, "acme.counter", "next", map[string]int{"by": 2}, &out); err != nil {
+				return "", err
+			}
+			if err := h.Panel.Post(ctx, "v1", map[string]int{"n": out.N}); err != nil {
+				return "", err
+			}
+			messages, err := h.Agents.Transcript(ctx, "s1", 10)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%d %s", out.N, messages[0].Text), nil
+		})
+		return nil
+	})
+	f.handshake()
+	f.request(2, "command.invoke", map[string]any{"command": "go", "context": map[string]any{}})
+	expect := func(method, params, result string) {
+		t.Helper()
+		call := f.next()
+		if call.Kind != KindRequest || call.Method != method || string(call.Params) != params {
+			t.Fatalf("want %s %s, got %+v (%s)", method, params, call, call.Params)
+		}
+		f.send(Message{Kind: KindResponse, ID: call.ID, Result: json.RawMessage(result)})
+	}
+	expect("plugins.call", `{"plugin":"acme.counter","service":"next","input":{"by":2}}`, `{"result":{"n":3}}`)
+	expect("panel.post", `{"view":"v1","message":{"n":3}}`, `{}`)
+	expect("agents.transcript", `{"session":"s1","limit":10}`, `{"session":"s1","messages":[{"index":0,"role":"user","text":"hi"}]}`)
+	res := f.response(2)
+	if !strings.Contains(string(res.Result), `"3 hi"`) {
+		t.Fatalf("unexpected %s (%v)", res.Result, res.Error)
+	}
+}
+
+func TestAgentWorktreeAndGitWrappers(t *testing.T) {
+	f := start(t, func(h *Host) error {
+		h.Command("go", func(ctx context.Context, _ json.RawMessage, _ CommandContext) (string, error) {
+			session, err := h.Agents.Launch(ctx, AgentLaunch{
+				Prompt:      "fix it",
+				NewWorktree: &NewWorktree{Base: "main"},
+				Model:       "m1",
+				Access:      AccessReadOnly,
+				Plan:        true,
+				Title:       "Fix",
+			})
+			if err != nil {
+				return "", err
+			}
+			for _, call := range []func(context.Context, string) error{h.Agents.Stop, h.Agents.Archive, h.Agents.Focus} {
+				if err := call(ctx, session); err != nil {
+					return "", err
+				}
+			}
+			answer, err := h.Agents.Ask(ctx, AgentAsk{Prompt: "why?", System: "be brief"})
+			if err != nil {
+				return "", err
+			}
+			trees, err := h.Workspace.Worktrees(ctx, "")
+			if err != nil {
+				return "", err
+			}
+			made, err := h.Workspace.CreateWorktree(ctx, CreateWorktree{Branch: "feature"})
+			if err != nil {
+				return "", err
+			}
+			merged, err := h.Workspace.MergeWorktree(ctx, WorktreeTarget{Branch: "feature"}, true)
+			if err != nil {
+				return "", err
+			}
+			if err := h.Workspace.RemoveWorktree(ctx, WorktreeTarget{Path: made.Path}, true); err != nil {
+				return "", err
+			}
+			diff, err := h.Git.Diff(ctx, "/p", "main")
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s %s %d %v %v %s %d", session, answer.Text, len(trees), trees[0].Main,
+				merged.Merged, diff.Files[0].Status, diff.Files[0].Added), nil
+		})
+		return nil
+	})
+	f.handshake()
+	f.request(2, "command.invoke", map[string]any{"command": "go", "context": map[string]any{}})
+	expect := func(method, params, result string) {
+		t.Helper()
+		call := f.next()
+		if call.Kind != KindRequest || call.Method != method || string(call.Params) != params {
+			t.Fatalf("want %s %s, got %+v (%s)", method, params, call, call.Params)
+		}
+		f.send(Message{Kind: KindResponse, ID: call.ID, Result: json.RawMessage(result)})
+	}
+	expect("agents.launch", `{"prompt":"fix it","newWorktree":{"base":"main"},"model":"m1","access":"readOnly","plan":true,"title":"Fix"}`, `{"session":"42"}`)
+	expect("agents.stop", `{"session":"42"}`, `{}`)
+	expect("agents.archive", `{"session":"42"}`, `{}`)
+	expect("agents.focus", `{"session":"42"}`, `{}`)
+	expect("agents.ask", `{"prompt":"why?","system":"be brief"}`, `{"text":"because","provider":"claude"}`)
+	expect("workspace.worktrees", `{}`, `{"worktrees":[{"path":"/p","main":true},{"path":"/w","branch":"feature","main":false}]}`)
+	expect("workspace.createWorktree", `{"branch":"feature"}`, `{"path":"/w","branch":"feature","main":false}`)
+	expect("workspace.mergeWorktree", `{"branch":"feature","delete":true}`, `{"merged":true,"message":"Merged","deleted":true}`)
+	expect("workspace.removeWorktree", `{"path":"/w","force":true}`, `{}`)
+	expect("git.diff", `{"checkout":"/p","base":"main"}`, `{"files":[{"path":"a.rs","status":"modified","added":3,"removed":1}],"patch":"","truncated":false}`)
+	res := f.response(2)
+	if !strings.Contains(string(res.Result), `"42 because 2 true true modified 3"`) {
+		t.Fatalf("unexpected %s (%v)", res.Result, res.Error)
+	}
+}
+
+func TestTurnFinishedEventsAreTyped(t *testing.T) {
+	got := make(chan AgentTurnFinished, 1)
+	f := start(t, func(h *Host) error {
+		h.Agents.OnTurnFinished(func(_ context.Context, turn AgentTurnFinished) error {
+			got <- turn
+			return nil
+		})
+		return nil
+	})
+	f.handshake()
+	f.request(2, "event.deliver", map[string]any{"event": "agent.turnFinished", "payload": map[string]any{
+		"session": "7", "outcome": "failed", "text": "partial", "error": "boom",
+	}})
+	if res := f.response(2); res.Error != nil {
+		t.Fatalf("unexpected error %v", res.Error)
+	}
+	want := AgentTurnFinished{Session: "7", Outcome: "failed", Text: "partial", Error: "boom"}
+	if turn := <-got; turn != want {
+		t.Fatalf("got %+v", turn)
+	}
+}
+
+func TestAgentViewNode(t *testing.T) {
+	n := AgentView("7", P{"composer": true})
+	if n.Type != "AgentView" || n.Props["session"] != "7" || n.Props["composer"] != true {
+		t.Fatalf("unexpected %+v", n)
+	}
+}
+
+func TestAgentUsageAndLimitsWrappers(t *testing.T) {
+	f := start(t, func(h *Host) error {
+		h.Command("go", func(ctx context.Context, _ json.RawMessage, _ CommandContext) (string, error) {
+			usage, err := h.Agents.Usage(ctx, "42")
+			if err != nil {
+				return "", err
+			}
+			limits, err := h.Agents.Limits(ctx, "claude")
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%d %d %d %v %d %s %.0f %d %s", usage.Turns, usage.InputTokens,
+				*usage.ContextWindow, usage.CostUSD == nil, len(limits), limits[0].Windows[0].Label,
+				limits[0].Windows[0].UsedPercent, limits[0].Windows[0].ResetsAt, limits[1].Error), nil
+		})
+		return nil
+	})
+	f.handshake()
+	f.request(2, "command.invoke", map[string]any{"command": "go", "context": map[string]any{}})
+	expect := func(method, params, result string) {
+		t.Helper()
+		call := f.next()
+		if call.Kind != KindRequest || call.Method != method || string(call.Params) != params {
+			t.Fatalf("want %s %s, got %+v (%s)", method, params, call, call.Params)
+		}
+		f.send(Message{Kind: KindResponse, ID: call.ID, Result: json.RawMessage(result)})
+	}
+	expect("agents.usage", `{"session":"42"}`, `{"session":"42","provider":"claude","messages":4,"turns":2,"inputTokens":17,"outputTokens":8,"cacheReadTokens":0,"cacheWriteTokens":0,"contextUsed":1200,"contextWindow":200000}`)
+	expect("agents.limits", `{"provider":"claude"}`, `{"providers":[{"provider":"claude","windows":[{"label":"5 hours","usedPercent":40,"resetsAt":1700000000}]},{"provider":"codex","windows":[],"error":"Not signed in"}]}`)
+	res := f.response(2)
+	if !strings.Contains(string(res.Result), `"2 17 200000 true 2 5 hours 40 1700000000 Not signed in"`) {
+		t.Fatalf("unexpected %s (%v)", res.Result, res.Error)
+	}
+}

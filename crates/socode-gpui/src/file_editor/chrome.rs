@@ -192,6 +192,27 @@ impl FileEditor {
             .into_any_element()
     }
 
+    /// Plugin buttons for this file (`editor.toolbar`); none without them.
+    pub(super) fn plugin_toolbar_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use crate::plugin_buttons::{self, Place};
+        let buttons = plugin_buttons::buttons(Place::EditorToolbar, Some(&self.path), false, cx);
+        buttons
+            .into_iter()
+            .map(|button| {
+                plugin_buttons::icon_button(&button, CONTROL_HEIGHT)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let args = serde_json::json!({
+                            "place": Place::EditorToolbar.as_str(),
+                            "path": this.path,
+                            "language": plugin_buttons::language(&this.path),
+                        });
+                        plugin_buttons::run(&button, args, cx, |_, _| {});
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     pub(super) fn view_mode_control(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("file-mode")

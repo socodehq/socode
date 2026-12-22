@@ -1,5 +1,5 @@
-//! Browser → "Import from another browser": pick Chrome, Arc or Brave and one of its profiles,
-//! choose cookies and passwords, and import once. Importing again merges.
+//! Browser → "Import from another browser": pick Chrome, Arc or Brave and one of its
+//! profiles, choose cookies, passwords, bookmarks and open tabs, and import once. Importing again merges.
 use crate::browser::import::{CookieWrite, importer};
 use crate::modes::{BrowseUser, user_engine_profile};
 use crate::settings::{
@@ -9,7 +9,9 @@ use crate::settings::{
 use crate::theme::content;
 use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 use socode_browser::profiles::UserProfileId;
-use socode_core::browser::import::{ImportRequest, ImportSummary, InstalledBrowser, SourceBrowser};
+use socode_core::browser::import::{
+    BookmarkRead, ImportRequest, ImportSummary, ImportedTab, InstalledBrowser, SourceBrowser,
+};
 
 #[cfg(test)]
 #[path = "browser_import_tests.rs"]
@@ -36,6 +38,11 @@ pub(crate) struct ImportPanel {
     pub(in crate::settings) profile: Option<String>,
     pub(in crate::settings) cookies: bool,
     pub(in crate::settings) passwords: bool,
+    /// The source profile's bookmarks, kept as the browser user's pinned
+    /// tabs in a folder.
+    pub(in crate::settings) bookmarks: bool,
+    /// The tabs open in the source profile, opened as the browser user's.
+    pub(in crate::settings) tabs: bool,
     /// Into the project's isolated profile rather than a browser user's.
     pub(in crate::settings) into_project: bool,
     /// The browser user whose profile the import goes into; `None`: the
@@ -54,6 +61,8 @@ impl Default for ImportPanel {
             profile: None,
             cookies: true,
             passwords: true,
+            bookmarks: true,
+            tabs: true,
             into_project: false,
             into_user: None,
             status: ImportStatus::Idle,
@@ -243,9 +252,25 @@ impl SettingsView {
         ))
     }
 
+    /// Whether the import can bring bookmarks and open tabs: they become a
+    /// browser user's, so not when it goes into the project's profile.
+    fn import_into_a_user(&self) -> bool {
+        !(self.browser_import.into_project && self.ctx.browser_project_isolated)
+    }
+
+    fn import_opens_tabs(&self) -> bool {
+        self.browser_import.tabs && self.import_into_a_user()
+    }
+
+    fn import_keeps_bookmarks(&self) -> bool {
+        self.browser_import.bookmarks && self.import_into_a_user()
+    }
+
     pub(in crate::settings) fn run_browser_import(&mut self, cx: &mut Context<Self>) {
         let panel = &self.browser_import;
-        if panel.running() || !(panel.cookies || panel.passwords) {
+        let tabs = self.import_opens_tabs();
+        let bookmarks = self.import_keeps_bookmarks();
+        if panel.running() || !(panel.cookies || panel.passwords || tabs || bookmarks) {
             return;
         }
         let Some(profile) = panel.chosen().and_then(|b| {
@@ -260,17 +285,25 @@ impl SettingsView {
             profile,
             cookies: panel.cookies,
             passwords: panel.passwords,
+            bookmarks,
+            tabs,
         };
         let label = request.profile.browser.label();
         let target = self.import_target();
+        let user = self.import_user().map(|user| user.profile);
         let root = self
             .browser_root()
             .unwrap_or_else(|| std::env::temp_dir().join("socode-browser"));
         let importer = importer(cx);
-        self.browser_import.status = ImportStatus::Running(format!(
-            "Reading {label}… macOS may ask to allow access to \"{}\" in the Keychain.",
-            request.profile.browser.keychain_item().0
-        ));
+        self.browser_import.status =
+            ImportStatus::Running(if request.cookies || request.passwords {
+                format!(
+                    "Reading {label}… macOS may ask to allow access to \"{}\" in the Keychain.",
+                    request.profile.browser.keychain_item().0
+                )
+            } else {
+                format!("Reading {label}…")
+            });
         self.browser_import.task = Some(cx.spawn(async move |this, cx| {
             let set = |status: ImportStatus, cx: &mut gpui::AsyncApp| {
                 let _ = this.update(cx, |this, cx| {
@@ -278,7 +311,48 @@ impl SettingsView {
                     cx.notify();
                 });
             };
-            let status = import_browser_profile(importer, root, target, request, cx, set).await;
+            // The shell opens the tabs (Settings has no browser of its own)
+            // and answers with how many were new.
+            let open_tabs = {
+                let this = this.clone();
+                async move |tabs: Vec<ImportedTab>, cx: &mut gpui::AsyncApp| {
+                    let (opened, count) = async_channel::bounded(1);
+                    let _ = this.update(cx, |_, cx| {
+                        cx.emit(crate::settings::SettingsEvent::ImportBrowserTabs {
+                            user,
+                            tabs,
+                            opened,
+                        })
+                    });
+                    count.recv().await.unwrap_or_default()
+                }
+            };
+            // The bookmarks too: the shell knows where they go.
+            let keep_bookmarks = {
+                let this = this.clone();
+                async move |bookmarks: BookmarkRead, cx: &mut gpui::AsyncApp| {
+                    let (added, count) = async_channel::bounded(1);
+                    let _ = this.update(cx, |_, cx| {
+                        cx.emit(crate::settings::SettingsEvent::ImportBrowserBookmarks {
+                            user,
+                            source: label.to_owned(),
+                            bookmarks,
+                            added,
+                        })
+                    });
+                    (count.recv().await).unwrap_or_else(|_| Err("the browser is not open".into()))
+                }
+            };
+            let status = import_browser_profile(
+                importer,
+                root,
+                target,
+                request,
+                cx,
+                set,
+                (keep_bookmarks, open_tabs),
+            )
+            .await;
             set(status, cx);
         }));
         cx.notify();
@@ -294,7 +368,7 @@ impl SettingsView {
             Some("browser-import"),
             first,
             "Import from another browser",
-            Some("Cookies and saved passwords from Chrome, Arc or Brave, once; importing again merges, and the newer password wins. Passwords go to Saved passwords below. Google sign-ins stay behind: sign in to Google in SOCode directly.".into()),
+            Some("Cookies, saved passwords, bookmarks and open tabs from Chrome, Arc or Brave, once; importing again merges, and the newer password wins. Passwords go to Saved passwords below, and bookmarks to a pinned folder named after the browser (Arc's Favorites and pinned tabs arrive as they are). Google sign-ins stay behind: sign in to Google in SOCode directly.".into()),
             vec![
                 secondary_button("browser-import-open", "Import…", false, false)
                     .child(if open { "Close" } else { "Import…" })
@@ -359,6 +433,9 @@ impl SettingsView {
         let profile = panel.profile.clone().unwrap_or_default();
         let chosen = profiles.iter().find(|p| p.folder == profile);
         let missing = match chosen {
+            Some(p) if !p.has_cookies && !p.has_logins && !p.has_tabs && !p.has_bookmarks => {
+                Some("This profile has no cookies, passwords, bookmarks or open tabs.")
+            }
             Some(p) if !p.has_cookies && !p.has_logins => {
                 Some("This profile has no cookies or passwords.")
             }
@@ -387,7 +464,9 @@ impl SettingsView {
                 },
             )],
         ));
-        let (cookies, passwords) = (panel.cookies, panel.passwords);
+        let (cookies, passwords, tabs) = (panel.cookies, panel.passwords, panel.tabs);
+        let bookmarks = panel.bookmarks;
+        let opens_tabs = self.import_opens_tabs() || self.import_keeps_bookmarks();
         rows.push(self.row(
             None,
             false,
@@ -431,12 +510,38 @@ impl SettingsView {
                                     },
                                 )),
                         )
+                        .child(div().flex().items_center().gap_2().child("Bookmarks").child(
+                            self.toggle(
+                                "browser-import-bookmarks",
+                                "Bookmarks",
+                                bookmarks,
+                                running,
+                                cx,
+                                |this, on, cx| {
+                                    this.browser_import.bookmarks = on;
+                                    cx.notify();
+                                },
+                            ),
+                        ))
+                        .child(div().flex().items_center().gap_2().child("Open tabs").child(
+                            self.toggle(
+                                "browser-import-tabs",
+                                "Open tabs",
+                                tabs,
+                                running,
+                                cx,
+                                |this, on, cx| {
+                                    this.browser_import.tabs = on;
+                                    cx.notify();
+                                },
+                            ),
+                        ))
                         .into_any_element(),
                 ],
         ));
         rows.extend(self.import_into_row(cx));
         let status = self.browser_import.status.clone();
-        let disabled = running || !(cookies || passwords) || chosen.is_none();
+        let disabled = running || !(cookies || passwords || opens_tabs) || chosen.is_none();
         let (label, text): (&str, Option<SharedString>) = match &status {
             ImportStatus::Idle => ("Import", None),
             ImportStatus::Running(what) => ("Importing…", Some(what.clone().into())),
@@ -485,8 +590,12 @@ impl SettingsView {
 }
 
 /// Reads `request`'s profile and keeps its cookies (in `target`, under
-/// `root`) and passwords, telling `progress` what it is doing. Returns how
-/// it ended: `Done` with what it brought over, or `Failed`.
+/// `root`) and passwords, telling `progress` what it is doing; its
+/// bookmarks go to `keep_bookmarks`, which answers with how many it added
+/// or why it could not, and its open
+/// tabs go to `open_tabs` last, once their cookies are there, which answers
+/// with how many it opened. Returns how it ended: `Done` with what it
+/// brought over, or `Failed`.
 pub(crate) async fn import_browser_profile(
     importer: std::sync::Arc<dyn crate::browser::import::Importer>,
     root: std::path::PathBuf,
@@ -494,6 +603,10 @@ pub(crate) async fn import_browser_profile(
     request: ImportRequest,
     cx: &mut gpui::AsyncApp,
     progress: impl Fn(ImportStatus, &mut gpui::AsyncApp),
+    (keep_bookmarks, open_tabs): (
+        impl AsyncFnOnce(BookmarkRead, &mut gpui::AsyncApp) -> Result<usize, String>,
+        impl AsyncFnOnce(Vec<ImportedTab>, &mut gpui::AsyncApp) -> usize,
+    ),
 ) -> ImportStatus {
     let reader = importer.clone();
     let read = cx
@@ -553,6 +666,27 @@ pub(crate) async fn import_browser_profile(
             }
             Err(why) => notes.push(format!("Passwords were read but not saved: {why}")),
         }
+    }
+    if let Some(read) = data.bookmarks
+        && read.pages > 0
+    {
+        progress(
+            ImportStatus::Running(format!("Adding {} bookmarks…", read.pages)),
+            cx,
+        );
+        match keep_bookmarks(read, cx).await {
+            Ok(added) => summary.bookmarks_added = added,
+            Err(why) => notes.push(format!("Bookmarks were read but not added: {why}")),
+        }
+    }
+    if let Some(read) = data.tabs
+        && !read.tabs.is_empty()
+    {
+        progress(
+            ImportStatus::Running(format!("Opening {} tabs…", read.tabs.len())),
+            cx,
+        );
+        summary.tabs_opened = open_tabs(read.tabs, cx).await;
     }
     ImportStatus::Done {
         lines: summary.lines(),

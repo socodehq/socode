@@ -9,12 +9,13 @@ manifest=crates/socode-gpui/Cargo.toml
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}"
 if [ "$(uname -s)" = Darwin ]; then
   . scripts/cef-path.sh
-  # The bundle carries Chromium's helper processes and the terminal's exec
-  # step beside the app. Naming one --bin limits every package to the named
-  # ones, so the app's is named too.
+  # The bundle carries Chromium's helper processes, the terminal's exec
+  # step and the iOS simulator helper beside the app. Naming one --bin
+  # limits every package to the named ones, so the app's is named too.
   cargo build --manifest-path "$manifest" --locked --release \
-    -p socode-gpui -p socode-cef -p socode-core \
-    --bin socode-gpui --bin socode-cef-helper --bin socode-pty-exec
+    -p socode-gpui -p socode-cef -p socode-core -p socode-emulator \
+    --bin socode-gpui --bin socode-cef-helper --bin socode-pty-exec \
+    --bin socode-sim-helper
   target="${CARGO_TARGET_DIR:-crates/socode-gpui/target}"
   if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
     target="$target/$CARGO_BUILD_TARGET"

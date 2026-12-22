@@ -234,6 +234,31 @@ pub(crate) fn accent_color() -> Hsla {
             .unwrap_or_else(|| rgb(ACCENT).into())
     })
 }
+/// What a run or debug control does, for the colour of its icon: the
+/// buttons that start, step and stop a program tell apart at a glance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunTint {
+    /// Start a program, or let a paused one go on.
+    Run,
+    /// Start a program under the debugger.
+    Debug,
+    /// Pause, or step over, into or out.
+    Step,
+    /// Start again what is running.
+    Restart,
+    Stop,
+}
+/// The colour of a run or debug control's icon, dark enough on a light
+/// theme and bright enough on a dark one to read at 13px.
+pub(crate) fn run_tint(tint: RunTint) -> Hsla {
+    let (dark, light) = match tint {
+        RunTint::Run | RunTint::Restart => (0x4ade80, 0x16a34a),
+        RunTint::Debug => (0xfb923c, 0xea580c),
+        RunTint::Step => (0x60a5fa, 0x2563eb),
+        RunTint::Stop => (0xf87171, 0xdc2626),
+    };
+    rgb(if is_light() { light } else { dark }).into()
+}
 pub(crate) fn content(alpha: f32) -> Hsla {
     let mut color: Hsla = TOKENS.with(|t| {
         t.borrow()
@@ -403,12 +428,12 @@ pub(crate) fn background_base() -> Hsla {
     base.a = 1.;
     base
 }
-/// `--zen-rail`: ink 14% over the opaque base, the tree rails under tool
-/// phases and orchestrator/operator rows. Opaque, so the curve and spine
-/// overlapping where they meet don't stack into a brighter pixel.
-pub(crate) fn rail_color() -> Hsla {
+/// Content ink mixed over [`background_base`] at `coverage`, returning an
+/// opaque color.
+pub(crate) fn opaque_ink(coverage: f32) -> Hsla {
+    let coverage = coverage.clamp(0., 1.);
     let (base, ink) = (background_base().to_rgb(), content(1.).to_rgb());
-    let mix = |b: f32, i: f32| b + (i - b) * 0.14;
+    let mix = |b: f32, i: f32| b + (i - b) * coverage;
     gpui::Rgba {
         r: mix(base.r, ink.r),
         g: mix(base.g, ink.g),
@@ -416,6 +441,12 @@ pub(crate) fn rail_color() -> Hsla {
         a: 1.,
     }
     .into()
+}
+/// `--zen-rail`: ink 14% over the opaque base, the tree rails under tool
+/// phases and orchestrator/operator rows. Opaque, so the curve and spine
+/// overlapping where they meet don't stack into a brighter pixel.
+pub(crate) fn rail_color() -> Hsla {
+    opaque_ink(0.14)
 }
 /// Apply to surrounding chrome, leaving the content on the window's glass.
 pub(crate) fn inset_chrome_wash() -> Hsla {
@@ -571,7 +602,7 @@ pub(crate) fn icon_button_hover(
     path: &'static str,
     hover_alpha: f32,
 ) -> Stateful<Div> {
-    chrome_button(id, label, path, true, hover_alpha)
+    chrome_button(id, label, path, true, hover_alpha, None)
 }
 pub(crate) fn icon_button_enabled(
     id: &'static str,
@@ -579,7 +610,18 @@ pub(crate) fn icon_button_enabled(
     path: &'static str,
     enabled: bool,
 ) -> Stateful<Div> {
-    chrome_button(id, label, path, enabled, 0.1)
+    chrome_button(id, label, path, enabled, 0.1, None)
+}
+/// [`icon_button_enabled`] for a run or debug control, its icon in the
+/// colour of what it does.
+pub(crate) fn icon_button_tinted(
+    id: &'static str,
+    label: &'static str,
+    path: &'static str,
+    enabled: bool,
+    tint: RunTint,
+) -> Stateful<Div> {
+    chrome_button(id, label, path, enabled, 0.1, Some(run_tint(tint)))
 }
 fn chrome_button(
     id: &'static str,
@@ -587,7 +629,14 @@ fn chrome_button(
     path: &'static str,
     enabled: bool,
     hover_alpha: f32,
+    tint: Option<Hsla>,
 ) -> Stateful<Div> {
+    // A tinted icon keeps its colour under the pointer and fades when off.
+    let ink = match tint {
+        Some(tint) => tint.opacity(if enabled { 1. } else { 0.35 }),
+        None => content(if enabled { 0.5 } else { 0.25 }),
+    };
+    let hover_ink = tint.unwrap_or(content(1.));
     div()
         .id(id)
         .role(Role::Button)
@@ -605,13 +654,9 @@ fn chrome_button(
         .when(enabled, |d| {
             d.hover(|s| s.bg(content(hover_alpha)).text_color(content(1.)))
         })
-        .child(
-            icon(path, 14.)
-                .text_color(content(if enabled { 0.5 } else { 0.25 }))
-                .when(enabled, |i| {
-                    i.group_hover("chrome-button", |s| s.text_color(content(1.)))
-                }),
-        )
+        .child(icon(path, 14.).text_color(ink).when(enabled, |i| {
+            i.group_hover("chrome-button", |s| s.text_color(hover_ink))
+        }))
 }
 /// A tooltip naming what a control does, drawn like the rest of the chrome's.
 pub(crate) struct Tip(SharedString);
@@ -781,6 +826,50 @@ mod composer_tests {
         assert!(configure_project(&preferences, None, false, false));
         assert!(!tweening());
         assert_eq!(accent_color(), app_accent);
+    }
+
+    #[test]
+    fn opaque_ink_stays_opaque_on_glass_dark_and_light_themes() {
+        struct Restore(
+            Option<Tokens>,
+            Option<Tokens>,
+            Option<(Tokens, std::time::Instant)>,
+        );
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                TOKENS.with(|tokens| *tokens.borrow_mut() = self.0);
+                TARGET.with(|target| *target.borrow_mut() = self.1);
+                TWEEN.set(self.2);
+            }
+        }
+        let _restore = Restore(
+            TOKENS.with(|tokens| *tokens.borrow()),
+            TARGET.with(|target| *target.borrow()),
+            TWEEN.get(),
+        );
+        let mut preferences = crate::settings::Preferences {
+            theme: "dark".into(),
+            body_glass: true,
+            ..Default::default()
+        };
+        configure(&preferences, false);
+        assert_eq!(opaque_ink(0.11).a, 1.);
+        assert_eq!(rail_color(), opaque_ink(0.14));
+        if GLASS_PLATFORM {
+            assert!(
+                pane_fill().a < 1.,
+                "pane_fill stays translucent on a glass platform"
+            );
+        }
+
+        preferences.body_glass = false;
+        configure(&preferences, false);
+        assert_eq!(opaque_ink(0.11).a, 1.);
+
+        preferences.theme = "light".into();
+        configure(&preferences, false);
+        assert_eq!(opaque_ink(0.11).a, 1.);
+        assert_eq!(rail_color(), opaque_ink(0.14));
     }
 }
 

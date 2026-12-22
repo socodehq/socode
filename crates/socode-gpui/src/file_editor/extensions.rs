@@ -13,7 +13,7 @@ use crate::{
     },
     editor_analysis::Edit,
     popover::{Anchor, Menu, MenuAction, MenuEvent, MenuItem, menu_popover},
-    right_panel::icon_action,
+    right_panel::{icon_action, icon_action_tinted},
     theme::*,
 };
 use gpui::{
@@ -507,6 +507,7 @@ impl FileEditor {
         let HeaderAction {
             id,
             icon: path,
+            tint,
             tooltip,
             enabled,
             active,
@@ -516,7 +517,7 @@ impl FileEditor {
         } = action;
         let tip = tooltip.clone();
         let selector = id.clone();
-        let button = icon_action(id.clone(), tooltip, path, enabled)
+        let button = icon_action_tinted(id.clone(), tooltip, path, enabled, tint)
             .debug_selector(move || format!("file-header-{selector}"))
             .when(active, |d| d.bg(content(0.15)))
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())

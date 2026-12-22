@@ -32,5 +32,6 @@ pub use introspect::{
 };
 pub use plan::{Plan, PlanNode, PlanRow};
 pub use source::{
-    DataSource, DataSourceStore, DbColor, DbKind, KeyGroup, McpAccess, Tunnel, TunnelKind,
+    AgentAccess, DataSource, DataSourceStore, DbColor, DbKind, KeyGroup, McpAccess, Tunnel,
+    TunnelKind,
 };

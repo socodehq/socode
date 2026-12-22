@@ -160,6 +160,12 @@ impl Protocol {
         ) {
             list.push(databases);
         }
+        if let (Some(list), Some(sprint)) = (
+            servers.as_array_mut(),
+            crate::sprint_bridge::acp_server(&settings.environment),
+        ) {
+            list.push(sprint);
+        }
         if let (Some(list), Some(code)) = (
             servers.as_array_mut(),
             crate::code::bridge::acp_server(&settings.environment),
@@ -171,6 +177,12 @@ impl Protocol {
             crate::browser::bridge::acp_server(&settings.environment),
         ) {
             list.push(browser);
+        }
+        if let (Some(list), Some(emulator)) = (
+            servers.as_array_mut(),
+            crate::emulator_bridge::acp_server(&settings.environment),
+        ) {
+            list.push(emulator);
         }
         servers
     }
@@ -418,7 +430,7 @@ impl Protocol {
             self.acp_send(
                 Stage::Prompt,
                 "session/prompt",
-                json!({"sessionId":self.acp.session,"prompt":self.request.acp_content()?}),
+                json!({"sessionId":self.acp.session,"prompt":self.request.acp_content_with(self.plugin_instructions.as_deref())?}),
                 stdin,
             )
         }
@@ -874,6 +886,29 @@ impl Protocol {
                         )?;
                         return Ok(events);
                     }
+                    // Plugins' `agent.tool.before`; ACP agents cannot take
+                    // a changed input, so only a deny counts.
+                    if !planning {
+                        let name = tool["title"]
+                            .as_str()
+                            .or_else(|| known.map(|t| t.name.as_str()))
+                            .or(kind)
+                            .unwrap_or("tool")
+                            .to_owned();
+                        if let Err((by, reason)) = self.tool_hook(&name, tool) {
+                            events.push(Event::Status(format!(
+                                "The plugin {by} blocked this tool call: {reason}"
+                            )));
+                            self.respond(
+                                Control {
+                                    id,
+                                    decision: Decision::Deny,
+                                },
+                                stdin,
+                            )?;
+                            return Ok(events);
+                        }
+                    }
                     if planning || auto {
                         self.respond(
                             Control {
@@ -1246,6 +1281,7 @@ impl Protocol {
                             started_at: crate::time::now_ms(),
                             tool_use_id: Some(id.into()),
                             parent: None,
+                            workflow: None,
                         });
                         events.push(Event::Background(self.acp.subagents.clone()));
                     }
@@ -2264,6 +2300,31 @@ mod tests {
         // Without a capability there is no server.
         p.request.settings.environment.clear();
         assert!(!p.mcp_servers().to_string().contains("socode_browser"));
+    }
+
+    #[test]
+    fn acp_sessions_are_handed_the_emulator_tools() {
+        let mut p = protocol(Kind::ALL.into_iter().find(|k| k.is_acp()).unwrap());
+        p.request.settings.environment = [
+            ("SOCODE_EMULATOR_ENDPOINT", "127.0.0.1:9"),
+            ("SOCODE_EMULATOR_TOKEN", "secret"),
+            ("SOCODE_EMULATOR_SESSION", "7"),
+            ("SOCODE_EMULATOR_EXECUTABLE", "/Apps/SOCode"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+        let servers = p.mcp_servers();
+        let emulator = servers
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|server| server["name"] == crate::emulator_bridge::SERVER_NAME)
+            .unwrap();
+        assert_eq!(emulator["command"], "/Apps/SOCode");
+        assert_eq!(emulator["args"], json!(["emulator-mcp"]));
+        p.request.settings.environment.clear();
+        assert!(!p.mcp_servers().to_string().contains("socode_emulator"));
     }
 
     fn drive_to_prompt(kind: Kind) -> (Protocol, Value) {

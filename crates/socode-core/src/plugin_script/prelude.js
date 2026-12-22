@@ -596,7 +596,46 @@
     return {};
   };
 
+  // Context menus (ui.md §8.6): an `onContextMenu` handler returns items;
+  // an item's `onSelect` stays here under the menu's number, and the host
+  // sends `{ menu, item }` when the user picks it.
+  const MAX_MENUS = 4;
+  const keepMenu = (view, items) => {
+    const handlers = new Map();
+    const shown = items.map((item) => {
+      if (!item || typeof item !== "object" || typeof item.onSelect !== "function") return item;
+      const rest = Object.assign({}, item);
+      delete rest.onSelect;
+      if (rest.id !== undefined) handlers.set(String(rest.id), item.onSelect);
+      return rest;
+    });
+    if (handlers.size === 0) return { result: shown };
+    if (!view.menus) view.menus = new Map();
+    view.nextMenu = (view.nextMenu || 0) + 1;
+    view.menus.set(view.nextMenu, handlers);
+    if (view.menus.size > MAX_MENUS) view.menus.delete(view.menus.keys().next().value);
+    return { result: shown, menu: view.nextMenu };
+  };
+  const onMenuPick = async (view, params) => {
+    const handlers = view.menus && view.menus.get(params.menu);
+    if (!handlers) return {};
+    view.menus.delete(params.menu);
+    const fn = handlers.get(String(params.item));
+    if (!fn) return {};
+    try {
+      const result = fn();
+      if (result && typeof result.then === "function") await result;
+      return {};
+    } finally {
+      if (!view.closed) update(view);
+    }
+  };
+
   const onUiEvent = async (params) => {
+    if (typeof params.menu === "number") {
+      const owner = views.get(params.view);
+      return owner ? onMenuPick(owner, params) : {};
+    }
     const view = views.get(params.view);
     const table = view && view.tables.get(params.rev);
     const entry = table && table.get(params.cb);
@@ -614,6 +653,7 @@
       else result = entry.fn(args);
       if (result && typeof result.then === "function") result = await result;
       // A handler's value (for example the items of `onContextMenu`).
+      if (Array.isArray(result)) return keepMenu(view, result);
       return result === undefined ? {} : { result };
     } finally {
       if (!view.closed) update(view);
@@ -994,6 +1034,7 @@
     "KeyValue", "Callout", "EmptyState", "RelativeTime", "Progress", "Steps", "Spinner", "Image",
     "Button", "IconButton", "Input", "Textarea", "Switch", "Checkbox", "Select", "Radio", "Slider",
     "Menu", "List", "ListItem", "Table", "Tree", "LogView", "DiffView", "Terminal", "CodeView",
+    "AgentView",
   ]);
   let catalogVersion = 1;
 
@@ -1017,6 +1058,11 @@
 
   const commands = new Map();
   const listeners = new Map();
+  const hooks = new Map();
+  const tools = new Map();
+  const services = new Map();
+  const providers = new Map();
+  const panelHandlers = new Map();
   let methods = [];
   let activated = false;
   let deactivate = null;
@@ -1045,6 +1091,12 @@
       },
     },
     views: { handle: register(viewFactories, "views") },
+    hooks: { on: register(hooks, "hooks") },
+    tools: { handle: register(tools, "agentTools") },
+    services: { handle: register(services, "services") },
+    panels: { onMessage: register(panelHandlers, "panels") },
+    // `editor.read` and the other editor methods are added at `init`.
+    editor: { provide: register(providers, "editorProviders") },
     ui: {
       h,
       jsx,
@@ -1122,8 +1174,11 @@
           commands: [...commands.keys()],
           events: [...listeners.keys()],
           views: [...viewFactories.keys()],
-          agentTools: [],
-          hooks: [],
+          agentTools: [...tools.keys()],
+          hooks: [...hooks.keys()],
+          services: [...services.keys()],
+          providers: [...providers.keys()],
+          panels: [...panelHandlers.keys()],
         },
       };
     },
@@ -1133,8 +1188,76 @@
       if (!handler) throw fail("unknown_method", `No handler for ${params.command}.`);
       const result = await handler(params.args, params.context || {});
       if (typeof result === "string") return { message: result };
-      if (result && typeof result.message === "string") return { message: result.message };
-      return {};
+      const answer = {};
+      if (result && typeof result.message === "string") answer.message = result.message;
+      if (result && typeof result.insertText === "string") answer.insertText = result.insertText;
+      return answer;
+    },
+
+    // Hooks (contribution-points.md §15): nothing means "go on unchanged".
+    async "hook.run"(params) {
+      const handler = hooks.get(params.hook);
+      if (!handler) throw fail("unknown_method", `No handler for the ${params.hook} hook.`);
+      const result = await handler(params.payload || {}, { deadlineMs: params.deadlineMs || 0 });
+      if (!result || typeof result !== "object") return { decision: "continue" };
+      if (result.decision === "deny") {
+        return typeof result.reason === "string"
+          ? { decision: "deny", reason: result.reason }
+          : { decision: "deny" };
+      }
+      return result.changes && typeof result.changes === "object"
+        ? { decision: "continue", changes: result.changes }
+        : { decision: "continue" };
+    },
+
+    // Agent tools: an MCP tool result.
+    async "tool.call"(params) {
+      const handler = tools.get(params.tool);
+      if (!handler) throw fail("unknown_method", `No handler for the ${params.tool} tool.`);
+      let result;
+      try {
+        result = await handler(params.input || {}, { session: params.session });
+      } catch (error) {
+        check(error);
+        const message = error && error.message ? String(error.message) : String(error);
+        return { content: [{ type: "text", text: message }], isError: true };
+      }
+      if (typeof result === "string") return { content: [{ type: "text", text: result }] };
+      if (result && Array.isArray(result.content)) {
+        return { content: result.content, isError: Boolean(result.isError) };
+      }
+      const text = result === undefined ? "" : JSON.stringify(result);
+      return { content: [{ type: "text", text: text === undefined ? "" : text }] };
+    },
+
+    // A service another plugin calls through `plugins.call`.
+    async "service.call"(params) {
+      const handler = services.get(params.service);
+      if (!handler) throw fail("unknown_method", `No handler for the ${params.service} service.`);
+      const result = await handler(params.input === undefined ? null : params.input, {
+        caller: params.caller || "",
+      });
+      return { result: result === undefined ? null : result };
+    },
+
+    // A message from one of the plugin's HTML panels.
+    async "panel.message"(params) {
+      const handler = panelHandlers.get(params.contribution);
+      if (!handler) {
+        throw fail("unknown_method", `No message handler for the ${params.contribution} panel.`);
+      }
+      const result = await handler(params.message === undefined ? null : params.message, {
+        view: params.view,
+      });
+      return { result: result === undefined ? null : result };
+    },
+
+    // Editor providers: completion, hover, ... (`contributes.editorProviders`).
+    async "provider.request"(params) {
+      const handler = providers.get(params.kind);
+      if (!handler) throw fail("unknown_method", `No ${params.kind} provider.`);
+      const result = await handler(params.params || {});
+      return result && typeof result === "object" ? result : {};
     },
 
     async "event.deliver"(params) {

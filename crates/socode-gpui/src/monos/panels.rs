@@ -924,12 +924,9 @@ impl Monos {
             .child(
                 icon_button("mono-settings", "Mono settings", "settings")
                     .debug_selector(|| "mono-settings".into())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.settings = Some(SettingsSection::General);
-                        window.focus(&this.settings_focus, cx);
-                        this.reload_files(&id, cx);
-                        cx.notify();
-                    })),
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_settings(&id, window, cx)),
+                    ),
             )
             .into_any_element()
     }
@@ -1522,6 +1519,9 @@ impl Monos {
             SettingsSection::Memory => self.memory_page(mono, window, cx),
         };
         self.bind_settings_blurs(window, cx);
+        if self.picker.is_none() {
+            self.picker_region.set(None);
+        }
         let weak = cx.weak_entity();
         Some(
             div()
@@ -1550,6 +1550,9 @@ impl Monos {
                         )),
                     )
                     .ignore(self.notice_region.clone())
+                    // A picker may reach past the dialog: picking from it
+                    // there must not close settings.
+                    .ignore(self.picker_region.clone())
                     .modal_surface(true)
                     .without_animation()
                     .priority(70)
@@ -1836,7 +1839,7 @@ impl Monos {
                                 this.configure_chat(&id,cx);this.save(cx);
                             }})))
                 }))
-                .child(div().id("mono-add-project").role(Role::Button).aria_label("Add project").h(px(44.)).px_3().flex().items_center().gap_3()
+                .child(div().id("mono-add-project").debug_selector(||"mono-add-project".into()).role(Role::Button).aria_label("Add project").h(px(44.)).px_3().flex().items_center().gap_3()
                     .text_size(px(13.)).text_color(content(0.55)).hover(|s|s.bg(content(0.04)).text_color(content(1.)))
                     .when(!mono.projects.is_empty(),|d|d.border_t_1().border_color(content(0.04)))
                     .child(self.projects_anchor.probe())
@@ -1985,6 +1988,9 @@ impl Monos {
                 vec![
                     MenuItem::Custom(AnyView::from(editor), focus.clone()),
                     MenuItem::Separator,
+                    MenuAction::new("settings", "Settings")
+                        .icon("settings")
+                        .into(),
                     MenuAction::new("background", "Background image")
                         .icon("image-add")
                         .into(),
@@ -2004,6 +2010,7 @@ impl Monos {
             this.menu = None;
             if let MenuEvent::Picked(action, _) = event {
                 match action.as_ref() {
+                    "settings" => this.open_settings(&target, w, cx),
                     "background" => this.open_background(&target, w, cx),
                     "delete" => this.delete_mono(&target, w, cx),
                     _ => {}
@@ -2041,6 +2048,7 @@ impl Monos {
                 .without_animation()
                 .priority(90)
                 .width(p.width)
+                .track(self.picker_region.clone())
                 .into_any_element()
         })
     }

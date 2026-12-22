@@ -126,6 +126,7 @@ impl SettingsView {
         }
         let state = match (plugin.state, plugin.error()) {
             (_, Some(_)) => "Can't load",
+            (State::Approved, None) if plugin.waiting.is_some() => "Waiting",
             (State::Approved, None) => "On",
             (State::Disabled, None) => "Off",
             (State::Pending, None) => "Needs review",
@@ -154,7 +155,8 @@ impl SettingsView {
         if let Some(description) = manifest.as_ref().and_then(|m| m.description.clone()) {
             details = details.child(small(description, 0.6));
         }
-        if let Some(error) = plugin.error() {
+        // A plugin it `requires` is not running, so it stays off.
+        if let Some(error) = plugin.error().or_else(|| plugin.waiting.clone()) {
             details = details.child(
                 div()
                     .text_size(px(12.))
@@ -194,18 +196,52 @@ impl SettingsView {
                     0.6,
                 ));
             }
+            // Panels, and which of them are web pages (HTML panels: no
+            // network, sealed to the plugin's own files).
+            let panels: Vec<String> = m
+                .contributes
+                .panels
+                .iter()
+                .map(|panel| {
+                    use socode_core::plugins::socode_plugins::contributions::PanelArea;
+                    let area = match panel.area {
+                        PanelArea::Right => "right panel",
+                        PanelArea::Dock => "dock",
+                        PanelArea::Tab => "tab",
+                    };
+                    if panel.entry.is_some() {
+                        format!("{} ({area}, a web page)", panel.title)
+                    } else {
+                        format!("{} ({area})", panel.title)
+                    }
+                })
+                .collect();
+            if !panels.is_empty() {
+                details = details.child(small(format!("Adds panels: {}.", panels.join(", ")), 0.6));
+            }
         }
         // A worker's state, once the plugin is on.
-        if plugin.active()
-            && manifest
-                .as_ref()
-                .is_some_and(|m| m.contributes.needs_worker() && m.execution.has_worker())
-        {
+        if plugin.active() && manifest.as_ref().is_some_and(crate::plugins::runs_worker) {
             let failure = cx
                 .try_global::<crate::plugin_workers::Workers>()
                 .and_then(|w| w.failures.get(&key).cloned());
             let line = if crate::plugin_workers::running(&key, cx) {
-                small("Its program is running.".into(), 0.55)
+                // A native plugin's use, as last measured (no timer: the
+                // next repaint shows newer numbers).
+                let text = match socode_core::plugin_limits::usage(&key) {
+                    Some(usage) => format!(
+                        "Its program is running · {} MiB · {}% CPU{}",
+                        usage.memory_mib,
+                        usage.cpu_percent,
+                        if usage.throttled {
+                            " · low priority"
+                        } else {
+                            ""
+                        }
+                    ),
+                    None => "Its program is running.".into(),
+                };
+                small(text, 0.55)
             } else if let Some(failure) = failure {
                 div()
                     .text_size(px(12.))

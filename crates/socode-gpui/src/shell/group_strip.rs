@@ -263,6 +263,9 @@ impl Shell {
         if let Some(title) = self.browser_pane_title(id, cx) {
             return Some(face(title, PaneMark::Browser));
         }
+        if let Some(title) = self.emulator_pane_title(id, cx) {
+            return Some(face(title, PaneMark::View("smart-phone")));
+        }
         if let Some(view) = self.workspace.view_panes.get(&id) {
             let (title, icon) = match view {
                 TitleTab::App(view) | TitleTab::ProjectApp { view, .. } => {
@@ -1492,6 +1495,7 @@ impl Shell {
             items.push(MenuAction::new("keep", "Keep Open").into());
         }
         items.extend(self.browser_mute_menu(id, cx));
+        items.extend(self.emulator_tab_menu(id));
         items.extend([
             MenuItem::Separator,
             MenuAction::new("split-right", "Split Right")
@@ -1618,6 +1622,7 @@ impl Shell {
             }
             "split-right" => self.split_tab_out(id, id, Edge::Right, window, cx),
             "split-down" => self.split_tab_out(id, id, Edge::Bottom, window, cx),
+            "emulator-window" => self.move_emulator_to_window(id, true, window, cx),
             "rename" => self.start_rename_in(
                 session_groups::RenameTarget::Session(id),
                 session_groups::RenameHost::Tab,
@@ -1691,6 +1696,15 @@ impl Shell {
             row("terminal", "New Terminal", "terminal", terminal).into(),
             row("browser", "New Browser", "globe", &NewBrowser).into(),
         ];
+        // One emulator per scope: the row goes to it once it is open.
+        if self.emulator_available(cx) {
+            let label = if self.scope_emulator_pane(cx).is_some() {
+                "Go to Mobile Emulator"
+            } else {
+                "New Mobile Emulator"
+            };
+            items.push(row("emulator", label, "smart-phone", &NewMobileEmulator).into());
+        }
         // New files from active plugins ("New Excalidraw drawing").
         let new_files = cx
             .try_global::<crate::plugins::Plugins>()
@@ -1723,6 +1737,7 @@ impl Shell {
             "session" => self.new_chat(cx),
             "terminal" => self.new_title_terminal(window, cx),
             "browser" => self.new_browser_pane(None, window, cx),
+            "emulator" => self.new_emulator_pane(window, cx),
             "file" => self.open_everywhere(Some(crate::everywhere::Tab::Files), None, window, cx),
             _ => {
                 if let Some(id) = action.strip_prefix("newfile:") {

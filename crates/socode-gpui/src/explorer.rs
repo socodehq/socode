@@ -81,6 +81,8 @@ actions!(
     [
         Down,
         Up,
+        ExtendDown,
+        ExtendUp,
         PageDown,
         PageUp,
         First,
@@ -110,6 +112,8 @@ pub(crate) fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("down", Down, c),
         KeyBinding::new("up", Up, c),
+        KeyBinding::new("shift-down", ExtendDown, c),
+        KeyBinding::new("shift-up", ExtendUp, c),
         KeyBinding::new("pagedown", PageDown, c),
         KeyBinding::new("pageup", PageUp, c),
         KeyBinding::new("home", First, c),
@@ -133,8 +137,20 @@ pub(crate) fn bind(cx: &mut App) {
 #[derive(Clone, PartialEq)]
 struct Clip {
     cut: bool,
-    path: String,
-    is_dir: bool,
+    /// Each path with whether it is a folder; none lies inside another.
+    items: Vec<(String, bool)>,
+}
+/// Whether `path` is `root` or lies inside it.
+fn within(path: &str, root: &str) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+/// Drops every path that lies inside another of the list, which an action
+/// on its folder already covers.
+fn top_level(mut rows: Vec<(String, bool)>) -> Vec<(String, bool)> {
+    let all: Vec<String> = rows.iter().map(|(path, _)| path.clone()).collect();
+    rows.retain(|(path, _)| !all.iter().any(|other| other != path && within(path, other)));
+    rows
 }
 #[derive(Clone)]
 struct Target {
@@ -177,6 +193,9 @@ enum Line {
 }
 struct OpenMenu {
     target: Target,
+    /// The rows Cut, Copy, Copy Path and Delete are for, as they were
+    /// when the menu opened.
+    rows: Vec<(String, bool)>,
     anchor: Point<gpui::Pixels>,
     menu: Entity<Menu>,
     _events: Subscription,
@@ -201,6 +220,11 @@ pub(crate) struct Explorer {
     /// Expand All is still opening folders as their listings arrive.
     expanding_all: bool,
     selected: Option<String>,
+    /// The rows selected together with a Cmd or Shift click, the selected
+    /// one among them. Empty while a single row is selected.
+    marked: HashSet<String>,
+    /// Where a Shift click's range starts: the row last picked on its own.
+    anchor: Option<String>,
     /// loadExpanded / loadSelected: remembered per project for the session.
     saved: HashMap<String, Saved>,
     /// listCachedDir: the last listing of each folder, or its error.
@@ -344,6 +368,8 @@ impl Explorer {
             name_attempted: false,
             name_busy: false,
             name_error: None,
+            marked: HashSet::new(),
+            anchor: None,
             clip: None,
             menu: None,
             search: None,
@@ -441,7 +467,7 @@ impl Explorer {
             dirs.push(folder.clone());
         }
         self.expand(&dirs, cx);
-        self.selected = Some(path);
+        self.pick(path);
         self.rebuild(cx);
     }
     /// Opens the search panel with `query` typed, from Search Everywhere.
@@ -535,6 +561,8 @@ impl Explorer {
         self.expanded = saved.expanded;
         self.expanding_all = false;
         self.selected = saved.selected;
+        self.marked.clear();
+        self.anchor = None;
         self.naming = None;
         self.clip = None;
         self.menu = None;
@@ -768,6 +796,71 @@ impl Explorer {
         self.selected = Some(path);
         cx.notify();
     }
+    /// Selects `path` alone, ending a selection of several rows.
+    fn pick(&mut self, path: String) {
+        self.marked.clear();
+        self.anchor = Some(path.clone());
+        self.selected = Some(path);
+    }
+    /// The rows an action applies to: the rows selected together that are
+    /// still shown, in the tree's order, or else the selected row.
+    fn chosen(&self) -> Vec<(String, bool)> {
+        let mut rows = self.nav_rows();
+        rows.retain(|(path, _)| *path != self.cwd && self.marked.contains(path));
+        if rows.is_empty() {
+            rows.push(self.current());
+        }
+        rows
+    }
+    /// A Cmd click: adds the row to the selection or takes it out.
+    fn toggle_mark(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.marked.is_empty()
+            && let Some(selected) = self.selected.clone()
+            && selected != self.cwd
+        {
+            self.marked.insert(selected);
+        }
+        if self.marked.remove(&path) {
+            if self.selected.as_deref() == Some(path.as_str()) {
+                self.selected = (self.nav_rows().into_iter())
+                    .map(|(row, _)| row)
+                    .find(|row| self.marked.contains(row));
+            }
+        } else {
+            self.marked.insert(path.clone());
+            self.selected = Some(path.clone());
+        }
+        self.anchor = Some(path);
+        cx.notify();
+    }
+    /// A Shift click: selects every row from the anchor to `path`.
+    fn mark_to(&mut self, path: String, cx: &mut Context<Self>) {
+        let rows: Vec<String> = (self.nav_rows().into_iter())
+            .map(|(row, _)| row)
+            .filter(|row| *row != self.cwd)
+            .collect();
+        let at = |path: &str| rows.iter().position(|row| row == path);
+        let anchor = (self.anchor.clone())
+            .or_else(|| self.selected.clone())
+            .filter(|anchor| at(anchor).is_some())
+            .unwrap_or_else(|| path.clone());
+        let (Some(from), Some(to)) = (at(&anchor), at(&path)) else {
+            return;
+        };
+        self.marked = rows[from.min(to)..=from.max(to)].iter().cloned().collect();
+        self.anchor = Some(anchor);
+        self.select(path, cx);
+    }
+    /// Copy or Cut: remembers the rows for the next Paste.
+    fn hold(&mut self, cut: bool, rows: Vec<(String, bool)>, cx: &mut Context<Self>) {
+        let mut items = top_level(rows);
+        items.retain(|(path, _)| *path != self.cwd);
+        if items.is_empty() {
+            return;
+        }
+        self.clip = Some(Clip { cut, items });
+        self.rebuild(cx);
+    }
     fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
         self.expanding_all = false;
         if !self.expanded.remove(path) {
@@ -863,7 +956,7 @@ impl Explorer {
         self.menu = None;
         let is_dir = self.is_dir_at(&path);
         let name = basename(&path).to_owned();
-        self.selected = Some(path.clone());
+        self.pick(path.clone());
         self.begin_name(NameMode::Rename { path, is_dir }, name.clone(), window, cx);
         // Files select their stem, folders the whole name.
         let end = if is_dir {
@@ -978,9 +1071,17 @@ impl Explorer {
                                 this.naming = None;
                             }
                             this.expand(&touched, cx);
-                            this.selected = Some(created);
+                            this.pick(created.clone());
                             let _ = cwd;
                             this.after_op(window, cx);
+                            // A new file is there to be written: it opens
+                            // and takes the keyboard.
+                            if !as_folder {
+                                cx.emit(OpenFile {
+                                    path: created,
+                                    preview: false,
+                                });
+                            }
                         }
                         Err(error) => this.name_failed(error, cx),
                     });
@@ -1009,10 +1110,18 @@ impl Explorer {
         if let Some(selected) = &self.selected {
             self.selected = Some(files::rebase_path(selected, from, to));
         }
-        if let Some(clip) = &mut self.clip
-            && (clip.path == from || clip.path.starts_with(&format!("{from}/")))
-        {
-            clip.path = files::rebase_path(&clip.path, from, to);
+        self.marked = (self.marked.iter())
+            .map(|p| files::rebase_path(p, from, to))
+            .collect();
+        if let Some(anchor) = &self.anchor {
+            self.anchor = Some(files::rebase_path(anchor, from, to));
+        }
+        if let Some(clip) = &mut self.clip {
+            for (path, _) in &mut clip.items {
+                if within(path, from) {
+                    *path = files::rebase_path(path, from, to);
+                }
+            }
         }
     }
     fn set_operation_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
@@ -1028,7 +1137,7 @@ impl Explorer {
         &mut self,
         work: impl FnOnce() -> Result<Option<String>, String> + Send + 'static,
         touched: Vec<String>,
-        forget: Option<String>,
+        forget: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1038,7 +1147,7 @@ impl Explorer {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(created) => {
-                    if let Some(path) = &forget {
+                    for path in &forget {
                         this.forget(path);
                     }
                     for dir in &touched {
@@ -1046,7 +1155,7 @@ impl Explorer {
                     }
                     this.expand(&touched, cx);
                     if let Some(created) = created {
-                        this.selected = Some(created);
+                        this.pick(created);
                     }
                     this.after_op(window, cx);
                 }
@@ -1055,20 +1164,29 @@ impl Explorer {
         })
         .detach();
     }
-    fn delete(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if path == self.cwd {
-            return;
-        }
-        let is_dir = self.is_dir_at(&path);
-        let label = basename(&path).to_owned();
+    fn delete(&mut self, rows: Vec<(String, bool)>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut rows = top_level(rows);
+        rows.retain(|(path, _)| *path != self.cwd);
+        let (message, detail) = match rows.as_slice() {
+            [] => return,
+            [(path, true)] => (
+                format!(
+                    "Delete folder “{}” and everything inside it?",
+                    basename(path)
+                ),
+                None,
+            ),
+            [(path, false)] => (format!("Delete “{}”?", basename(path)), None),
+            _ => (
+                format!("Delete {} items?", rows.len()),
+                (rows.iter().any(|(_, is_dir)| *is_dir))
+                    .then_some("Folders are deleted with everything inside them."),
+            ),
+        };
         let answer = window.prompt(
             PromptLevel::Warning,
-            &if is_dir {
-                format!("Delete folder “{label}” and everything inside it?")
-            } else {
-                format!("Delete “{label}”?")
-            },
-            None,
+            &message,
+            detail,
             &["OK", "Cancel"],
             cx,
         );
@@ -1077,25 +1195,38 @@ impl Explorer {
                 return;
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                let parent = parent_of(&path);
-                let target = path.clone();
-                this.selected = match &this.selected {
-                    Some(s) if s == &path || s.starts_with(&format!("{path}/")) => {
-                        Some(parent.clone())
-                    }
-                    other => other.clone(),
-                };
-                if this
-                    .clip
-                    .as_ref()
-                    .is_some_and(|c| c.path == path || c.path.starts_with(&format!("{path}/")))
-                {
-                    this.clip = None;
+                let gone = |path: &str| rows.iter().find(|(row, _)| within(path, row));
+                if let Some((row, _)) = this.selected.as_deref().and_then(gone) {
+                    this.selected = Some(parent_of(row));
                 }
+                this.marked.clear();
+                this.anchor = None;
+                if let Some(clip) = &mut this.clip {
+                    clip.items.retain(|(path, _)| gone(path).is_none());
+                    if clip.items.is_empty() {
+                        this.clip = None;
+                    }
+                }
+                let mut parents: Vec<String> = Vec::new();
+                for (path, _) in &rows {
+                    let parent = parent_of(path);
+                    if !parents.contains(&parent) {
+                        parents.push(parent);
+                    }
+                }
+                let folders = (rows.iter())
+                    .filter(|(_, is_dir)| *is_dir)
+                    .map(|(path, _)| path.clone())
+                    .collect();
                 this.run(
-                    move || files::delete_path(Path::new(&target)).map(|_| None),
-                    vec![parent],
-                    is_dir.then_some(path),
+                    move || {
+                        for (path, _) in &rows {
+                            files::delete_path(Path::new(path))?;
+                        }
+                        Ok(None)
+                    },
+                    parents,
+                    folders,
                     window,
                     cx,
                 );
@@ -1123,43 +1254,65 @@ impl Explorer {
             self.copy_external(paths, dest, window, cx);
             return;
         };
-        if clip.is_dir && (dest == clip.path || dest.starts_with(&format!("{}/", clip.path))) {
+        if (clip.items.iter()).any(|(path, is_dir)| *is_dir && within(&dest, path)) {
             self.fail("Cannot paste a folder into itself.".into(), cx);
             return;
         }
-        let from = clip.path.clone();
         if clip.cut {
             let to_parent = dest.clone();
-            let task = cx
-                .background_executor()
-                .spawn(async move { files::move_path(Path::new(&from), Path::new(&to_parent)) });
-            let from = clip.path.clone();
+            let task = cx.background_executor().spawn(async move {
+                // What was moved before one fails has still moved.
+                let mut moved = Vec::new();
+                for (from, is_dir) in clip.items {
+                    match files::move_path(Path::new(&from), Path::new(&to_parent)) {
+                        Ok(created) => moved.push((from, is_dir, created)),
+                        Err(error) => return (moved, Some(error)),
+                    }
+                }
+                (moved, None)
+            });
             cx.spawn_in(window, async move |this, cx| {
-                let result = task.await;
-                let _ = this.update_in(cx, |this, window, cx| match result {
-                    Ok(created) => {
-                        if clip.is_dir {
-                            this.forget(&from);
+                let (moved, error) = task.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if moved.is_empty()
+                        && let Some(error) = error
+                    {
+                        // Nothing moved: what was cut is still cut.
+                        return this.fail(error, cx);
+                    }
+                    for (from, is_dir, created) in &moved {
+                        if *is_dir {
+                            this.forget(from);
                         }
-                        for dir in files::dirs_touched_by_move(&from, &created) {
+                        for dir in files::dirs_touched_by_move(from, created) {
                             this.read_dir(dir, cx);
                         }
-                        this.remap(&from, &created);
-                        this.clip = None;
-                        this.expand(std::slice::from_ref(&dest), cx);
-                        this.selected = Some(created);
-                        this.after_op(window, cx);
+                        this.remap(from, created);
                     }
-                    Err(error) => this.fail(error, cx),
+                    this.clip = None;
+                    this.expand(std::slice::from_ref(&dest), cx);
+                    if let Some((_, _, created)) = moved.last() {
+                        this.pick(created.clone());
+                    }
+                    this.after_op(window, cx);
+                    if let Some(error) = error {
+                        this.fail(error, cx);
+                    }
                 });
             })
             .detach();
         } else {
             let to = dest.clone();
             self.run(
-                move || files::copy_path(Path::new(&from), Path::new(&to)).map(Some),
+                move || {
+                    let mut created = None;
+                    for (from, _) in &clip.items {
+                        created = Some(files::copy_path(Path::new(from), Path::new(&to))?);
+                    }
+                    Ok(created)
+                },
                 vec![dest],
-                None,
+                Vec::new(),
                 window,
                 cx,
             );
@@ -1185,7 +1338,7 @@ impl Explorer {
                 Ok(created)
             },
             vec![dest],
-            None,
+            Vec::new(),
             window,
             cx,
         );
@@ -1199,7 +1352,7 @@ impl Explorer {
         self.run(
             move || files::copy_path(Path::new(&path), Path::new(&to)).map(Some),
             vec![parent],
-            None,
+            Vec::new(),
             window,
             cx,
         );
@@ -1208,7 +1361,7 @@ impl Explorer {
         self.run(
             move || files::reveal_path(Path::new(&path)).map(|_| None),
             Vec::new(),
-            None,
+            Vec::new(),
             window,
             cx,
         );
@@ -1244,7 +1397,7 @@ impl Explorer {
         self.run(
             move || scm::ignore_locally(Path::new(&cwd), &[relative]).map(|_| None),
             Vec::new(),
-            None,
+            Vec::new(),
             window,
             cx,
         );
@@ -1258,15 +1411,20 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         self.naming = None;
-        self.selected = Some(target.path.clone());
+        // A right click on one of several selected rows is for all of them.
+        if self.marked.contains(&target.path) {
+            self.selected = Some(target.path.clone());
+        } else {
+            self.pick(target.path.clone());
+        }
+        let many = self.marked.len() > 1;
         let paste_parent = if target.is_dir {
             target.path.clone()
         } else {
             parent_of(&target.path)
         };
         let paste_blocked = self.clip.as_ref().is_some_and(|c| {
-            c.is_dir
-                && (paste_parent == c.path || paste_parent.starts_with(&format!("{}/", c.path)))
+            (c.items.iter()).any(|(path, is_dir)| *is_dir && within(&paste_parent, path))
         });
         let root = target.root;
         let ignorable = self.git_tools && !root && self.has_untracked(&target, cx);
@@ -1292,7 +1450,7 @@ impl Explorer {
                 .disabled(paste_blocked)
                 .into(),
             MenuAction::new("duplicate", "Duplicate")
-                .disabled(root)
+                .disabled(root || many)
                 .into(),
             MenuItem::Separator,
             MenuAction::new("copy-path", "Copy Path")
@@ -1302,7 +1460,7 @@ impl Explorer {
             MenuItem::Separator,
             MenuAction::new("rename", "Rename")
                 .shortcut("F2")
-                .disabled(root)
+                .disabled(root || many)
                 .into(),
             MenuAction::new("delete", "Delete")
                 .shortcut("⌫")
@@ -1348,6 +1506,14 @@ impl Explorer {
                     .into(),
             ]);
         }
+        items.extend(crate::plugin_buttons::menu_items(
+            &crate::plugin_buttons::buttons(
+                crate::plugin_buttons::Place::FilesContext,
+                Some(&target.path),
+                target.is_dir,
+                cx,
+            ),
+        ));
         if let Some(extra) = &self.extra_items {
             let more = extra(&target.path, target.is_dir, cx);
             if !more.is_empty() {
@@ -1362,11 +1528,12 @@ impl Explorer {
                 return;
             };
             if let MenuEvent::Picked(id, _) = event {
-                this.run_action(id, open.target, window, cx);
+                this.run_action(id, open.target, open.rows, window, cx);
             }
             cx.notify();
         });
         self.menu = Some(OpenMenu {
+            rows: self.chosen(),
             target,
             anchor: at,
             menu,
@@ -1378,28 +1545,25 @@ impl Explorer {
         &mut self,
         id: &str,
         target: Target,
+        rows: Vec<(String, bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match id {
             "new-file" => self.start_create(false, Some(target.path), window, cx),
             "new-folder" => self.start_create(true, Some(target.path), window, cx),
-            "cut" | "copy" if !target.root => {
-                self.clip = Some(Clip {
-                    cut: id == "cut",
-                    path: target.path,
-                    is_dir: target.is_dir,
-                });
-                self.rebuild(cx);
-            }
+            "cut" | "copy" if !target.root => self.hold(id == "cut", rows, cx),
             "paste" => self.paste(target.path, window, cx),
             "duplicate" => self.duplicate(target.path, window, cx),
-            "copy-path" => cx.write_to_clipboard(ClipboardItem::new_string(target.path)),
+            "copy-path" => {
+                let paths: Vec<String> = rows.into_iter().map(|(path, _)| path).collect();
+                cx.write_to_clipboard(ClipboardItem::new_string(paths.join("\n")))
+            }
             "copy-relative-path" => cx.write_to_clipboard(ClipboardItem::new_string(
                 files::display_path(&target.path, Some(&self.cwd)),
             )),
             "rename" => self.start_rename(target.path, window, cx),
-            "delete" => self.delete(target.path, window, cx),
+            "delete" => self.delete(rows, window, cx),
             "reveal" => self.reveal(target.path, window, cx),
             "git-ignore" if !target.root => self.ignore_locally(target, window, cx),
             "git-history" if !target.is_dir => cx.emit(ShowFileHistory {
@@ -1410,6 +1574,17 @@ impl Explorer {
                 path: target.path,
                 source: id["send-db:".len()..].to_owned(),
             }),
+            id if crate::plugin_buttons::is_pick(id) => {
+                let mut args = serde_json::json!({
+                    "place": crate::plugin_buttons::Place::FilesContext.as_str(),
+                    "path": target.path,
+                    "isDir": target.is_dir,
+                });
+                if !self.cwd.is_empty() {
+                    args["project"] = serde_json::Value::from(self.cwd.clone());
+                }
+                crate::plugin_buttons::run_pick(id, args, cx);
+            }
             id if id.starts_with("extra:") => cx.emit(ExtraAction {
                 id: id.to_owned(),
                 path: target.path,
@@ -1436,7 +1611,33 @@ impl Explorer {
         {
             self.list.scroll_to_reveal_item(ix);
         }
-        self.select(path, cx);
+        self.pick(path);
+        cx.notify();
+    }
+    /// The paths of the rows an action applies to, one a line.
+    fn chosen_paths(&self) -> String {
+        let paths: Vec<String> = self.chosen().into_iter().map(|(path, _)| path).collect();
+        paths.join("\n")
+    }
+    /// Shift with an arrow: grows or shrinks the selection by a row.
+    fn extend(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let rows = self.nav_rows();
+        let Some(ix) = (self.selected.as_ref())
+            .and_then(|selected| rows.iter().position(|(path, _)| path == selected))
+        else {
+            return self.step(delta, cx);
+        };
+        let next = (ix as isize + delta).clamp(1, rows.len() as isize - 1) as usize;
+        let Some((path, _)) = rows.get(next).cloned() else {
+            return;
+        };
+        self.keyboard = true;
+        if let Some(ix) = (self.lines.iter())
+            .position(|l| matches!(l, Line::Entry { entry, .. } if entry.path == path))
+        {
+            self.list.scroll_to_reveal_item(ix);
+        }
+        self.mark_to(path, cx);
     }
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         let rows = self.nav_rows();
@@ -1635,11 +1836,10 @@ impl Explorer {
                     .into_any_element()
             }
             Line::Entry { entry, depth, open } => {
-                let selected = self.selected.as_deref() == Some(entry.path.as_str());
-                let cut = self
-                    .clip
-                    .as_ref()
-                    .is_some_and(|c| c.cut && c.path == entry.path);
+                let lead = self.selected.as_deref() == Some(entry.path.as_str());
+                let selected = lead || self.marked.contains(&entry.path);
+                let cut = (self.clip.as_ref())
+                    .is_some_and(|c| c.cut && c.items.iter().any(|(path, _)| *path == entry.path));
                 let over = self.drag_over.as_deref() == Some(entry.path.as_str());
                 let status = if entry.is_dir {
                     statuses.dirs.get(&entry.path)
@@ -1672,7 +1872,7 @@ impl Explorer {
                     .text_color(content(1.))
                     .when(selected || over, |d| d.bg(selection()))
                     .when(!selected && !over, |d| d.hover(|s| s.bg(content(0.05))))
-                    .when(selected && focused && self.keyboard, |d| {
+                    .when(lead && focused && self.keyboard, |d| {
                         d.border_1().border_color(accent_color().opacity(0.4))
                     })
                     .when(cut, |d| d.opacity(0.5))
@@ -1686,7 +1886,16 @@ impl Explorer {
                         cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                             this.keyboard = false;
                             window.focus(&this.focus, cx);
-                            this.select(path.clone(), cx);
+                            // Shift and Cmd select rows and open nothing.
+                            let modifiers = event.modifiers();
+                            if modifiers.shift {
+                                return this.mark_to(path.clone(), cx);
+                            }
+                            if modifiers.secondary() {
+                                return this.toggle_mark(path.clone(), cx);
+                            }
+                            this.pick(path.clone());
+                            cx.notify();
                             if is_dir {
                                 this.toggle(&path, cx);
                             } else {
@@ -1812,6 +2021,8 @@ impl Render for Explorer {
             .on_key_down(cx.listener(Self::on_key))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.extend(1, cx)))
+            .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.extend(-1, cx)))
             .on_action(cx.listener(|this, _: &PageDown, window, cx| {
                 let n = this.page(window);
                 this.step(n, cx)
@@ -1853,48 +2064,30 @@ impl Render for Explorer {
                 let (path, _) = this.current();
                 this.start_rename(path, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &Delete, window, cx| {
-                let (path, _) = this.current();
-                this.delete(path, window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &Delete, window, cx| this.delete(this.chosen(), window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ClearCut, _, cx| {
                 if this.clip.as_ref().is_some_and(|c| c.cut) {
                     this.clip = None;
                     this.rebuild(cx);
+                } else if !this.marked.is_empty() {
+                    this.marked.clear();
+                    cx.notify();
                 } else {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, action: &CopyEntry, _, cx| {
-                let _ = action;
-                let (path, is_dir) = this.current();
-                if path != this.cwd {
-                    this.clip = Some(Clip {
-                        cut: false,
-                        path,
-                        is_dir,
-                    });
-                    this.rebuild(cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CutEntry, _, cx| {
-                let (path, is_dir) = this.current();
-                if path != this.cwd {
-                    this.clip = Some(Clip {
-                        cut: true,
-                        path,
-                        is_dir,
-                    });
-                    this.rebuild(cx);
-                }
-            }))
+            .on_action(
+                cx.listener(|this, _: &CopyEntry, _, cx| this.hold(false, this.chosen(), cx)),
+            )
+            .on_action(cx.listener(|this, _: &CutEntry, _, cx| this.hold(true, this.chosen(), cx)))
             .on_action(cx.listener(|this, _: &PasteEntry, window, cx| {
                 let (path, _) = this.current();
                 this.paste(path, window, cx)
             }))
             .on_action(cx.listener(|this, _: &CopyPath, _, cx| {
-                let (path, _) = this.current();
-                cx.write_to_clipboard(ClipboardItem::new_string(path));
+                cx.write_to_clipboard(ClipboardItem::new_string(this.chosen_paths()));
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -2006,7 +2199,7 @@ impl Render for Explorer {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 window.focus(&this.focus, cx);
                                 let cwd = this.cwd.clone();
-                                this.select(cwd.clone(), cx);
+                                this.pick(cwd.clone());
                                 this.toggle(&cwd, cx);
                             }))
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -2243,14 +2436,26 @@ mod tests {
                 assert!(explorer.has_untracked(&target("mine.txt", false), cx));
                 assert!(explorer.has_untracked(&target("scratch", true), cx));
                 assert!(!explorer.has_untracked(&target("a.txt", false), cx));
-                explorer.run_action("git-ignore", target("mine.txt", false), window, cx);
+                explorer.run_action(
+                    "git-ignore",
+                    target("mine.txt", false),
+                    Vec::new(),
+                    window,
+                    cx,
+                );
             })
             .unwrap();
         settle(cx);
         window
             .update(cx, |explorer, window, cx| {
                 assert!(!explorer.has_untracked(&target("mine.txt", false), cx));
-                explorer.run_action("git-ignore", target("scratch", true), window, cx);
+                explorer.run_action(
+                    "git-ignore",
+                    target("scratch", true),
+                    Vec::new(),
+                    window,
+                    cx,
+                );
             })
             .unwrap();
         settle(cx);
@@ -2300,5 +2505,172 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    /// A tree of `files` at the root of a new folder, shown and read.
+    fn tree_of(
+        files: &[&str],
+        cx: &mut gpui::TestAppContext,
+    ) -> (tempfile::TempDir, String, gpui::WindowHandle<Explorer>) {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let cwd = cwd.to_string_lossy().into_owned();
+        std::fs::create_dir_all(format!("{cwd}/dest")).unwrap();
+        for file in files {
+            std::fs::write(format!("{cwd}/{file}"), *file).unwrap();
+        }
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let git = cx.new(|cx| ProjectGit::new(cwd.clone(), cx));
+                cx.new(|cx| Explorer::new(git, window, cx))
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |explorer, _, cx| explorer.set_enabled(true, cx))
+            .unwrap();
+        cx.run_until_parked();
+        (root, cwd, window)
+    }
+
+    #[gpui::test]
+    fn cmd_and_shift_clicks_select_rows_together_without_opening_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_root, _, window) = tree_of(&["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"], cx);
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _opens = cx.update(|cx| {
+            let opened = opened.clone();
+            cx.subscribe(
+                &window.entity(cx).unwrap(),
+                move |_, event: &OpenFile, _| {
+                    opened
+                        .borrow_mut()
+                        .push((basename(&event.path).to_owned(), event.preview));
+                },
+            )
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let click =
+            |name: &str, modifiers: gpui::Modifiers, visual: &mut gpui::VisualTestContext| {
+                let row =
+                    visual.debug_bounds(Box::leak(format!("explorer-row-{name}").into_boxed_str()));
+                visual.simulate_click(row.unwrap().center(), modifiers);
+                visual.run_until_parked();
+            };
+        let marked = |visual: &mut gpui::VisualTestContext| {
+            window
+                .update(visual, |explorer, _, _| {
+                    let rows = explorer.chosen().into_iter();
+                    rows.map(|(path, _)| basename(&path).to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap()
+        };
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let cmd = gpui::Modifiers::secondary_key();
+        click("b.rs", Default::default(), visual);
+        assert_eq!(*opened.borrow(), [("b.rs".to_owned(), true)]);
+        // Shift selects the rows between, in the tree's order.
+        click("d.rs", shift, visual);
+        assert_eq!(marked(visual), ["b.rs", "c.rs", "d.rs"]);
+        // A second Shift click starts from the same row, the other way too.
+        click("a.rs", shift, visual);
+        assert_eq!(marked(visual), ["a.rs", "b.rs"]);
+        // Cmd adds a row and takes one out.
+        click("e.rs", cmd, visual);
+        assert_eq!(marked(visual), ["a.rs", "b.rs", "e.rs"]);
+        click("b.rs", cmd, visual);
+        assert_eq!(marked(visual), ["a.rs", "e.rs"]);
+        // None of those clicks opened a file.
+        assert_eq!(opened.borrow().len(), 1);
+        // A plain click selects its row alone again.
+        click("c.rs", Default::default(), visual);
+        assert_eq!(marked(visual), ["c.rs"]);
+        assert_eq!(opened.borrow().len(), 2);
+    }
+
+    #[gpui::test]
+    fn copy_cut_and_delete_act_on_every_selected_row(cx: &mut gpui::TestAppContext) {
+        let (_root, cwd, window) = tree_of(&["a.rs", "b.rs", "c.rs", "d.rs"], cx);
+        let at = |name: &str| format!("{cwd}/{name}");
+        let exists = |name: &str| Path::new(&format!("{cwd}/{name}")).exists();
+        window
+            .update(cx, |explorer, window, cx| {
+                explorer.pick(at("a.rs"));
+                explorer.mark_to(at("b.rs"), cx);
+                explorer.hold(false, explorer.chosen(), cx);
+                explorer.paste(at("dest"), window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(exists("dest/a.rs") && exists("dest/b.rs"));
+        assert!(exists("a.rs") && exists("b.rs"));
+        window
+            .update(cx, |explorer, window, cx| {
+                explorer.pick(at("c.rs"));
+                explorer.toggle_mark(at("d.rs"), cx);
+                explorer.hold(true, explorer.chosen(), cx);
+                explorer.paste(at("dest"), window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(exists("dest/c.rs") && exists("dest/d.rs"));
+        assert!(!exists("c.rs") && !exists("d.rs"));
+        window
+            .update(cx, |explorer, window, cx| {
+                assert!(explorer.clip.is_none());
+                explorer.pick(at("a.rs"));
+                explorer.toggle_mark(at("b.rs"), cx);
+                explorer.delete(explorer.chosen(), window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // One question for all of them.
+        assert!(cx.has_pending_prompt());
+        assert!(exists("a.rs") && exists("b.rs"));
+        cx.simulate_prompt_answer("OK");
+        cx.run_until_parked();
+        assert!(!exists("a.rs") && !exists("b.rs"));
+        assert!(exists("dest/a.rs"));
+        window
+            .update(cx, |explorer, _, _| assert!(explorer.marked.is_empty()))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_new_file_opens_once_it_is_named_and_a_new_folder_does_not(cx: &mut gpui::TestAppContext) {
+        let (_root, cwd, window) = tree_of(&["a.rs"], cx);
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _opens = cx.update(|cx| {
+            let opened = opened.clone();
+            cx.subscribe(
+                &window.entity(cx).unwrap(),
+                move |_, event: &OpenFile, _| {
+                    opened
+                        .borrow_mut()
+                        .push((event.path.clone(), event.preview));
+                },
+            )
+        });
+        let create = |is_dir: bool, name: &str, cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |explorer, window, cx| {
+                    explorer.start_create(is_dir, Some(cwd.clone()), window, cx);
+                    (explorer.name_input).update(cx, |input, cx| input.set_text(name.into(), cx));
+                    explorer.finish_name(true, window, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+        };
+        create(true, "notes", cx);
+        assert!(opened.borrow().is_empty());
+        create(false, "new.rs", cx);
+        // Kept open, not a preview: the shell gives it the keyboard.
+        assert_eq!(*opened.borrow(), [(format!("{cwd}/new.rs"), false)]);
+        assert!(Path::new(&format!("{cwd}/new.rs")).is_file());
     }
 }

@@ -4,8 +4,10 @@
 //! agent working again.
 use super::*;
 use crate::transcript::subagents::Subagent;
+use socode_core::code::run;
 use socode_core::provider::BackgroundTask;
-use std::collections::HashSet;
+use socode_core::provider::workflow::{self, AgentState, WorkflowAgent, WorkflowRun};
+use std::collections::{HashMap, HashSet};
 
 const ROW_HEIGHT: f32 = 38.;
 /// More rows than this scroll inside the card.
@@ -23,6 +25,43 @@ pub(super) struct BackgroundTasks {
     pub expanded: HashSet<String>,
     /// Tasks asked to stop, waiting for the provider to drop them.
     pub stopping: HashSet<String>,
+    /// Each Workflow task's agents, read from its transcript folder.
+    pub workflows: HashMap<String, WorkflowRun>,
+    /// Rereads the workflows' journals while any runs.
+    pub workflow_poll: Option<gpui::Task<()>>,
+    /// The ports each backgrounded shell command listens on.
+    pub ports: HashMap<String, Vec<u16>>,
+    /// Looks for those ports while any such command runs.
+    pub port_poll: Option<gpui::Task<()>>,
+    /// Commands asked to stop so they can start again in a terminal tab,
+    /// once their task is gone.
+    pub handing_over: HashMap<String, Handover>,
+    /// Tasks already handed over (or being), never handed twice.
+    pub handed: HashSet<String>,
+}
+
+/// A backgrounded shell command on its way to a terminal tab.
+#[derive(Clone)]
+pub(super) struct Handover {
+    pub label: String,
+    pub command: String,
+    pub cwd: String,
+}
+
+/// How often the ports of backgrounded commands are looked for.
+const PORT_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a stopped task may take to go before its tab starts anyway.
+const HANDOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// A moment for the stopped process to let go of its ports.
+const PORT_RELEASE: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// A shell command an agent backgrounded: what can move to a terminal tab.
+fn shell_command(task: &BackgroundTask) -> Option<&str> {
+    (!task.agent && task.workflow.is_none())
+        .then_some(task.command.as_deref())
+        .flatten()
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
 }
 
 impl Conversation {
@@ -38,7 +77,11 @@ impl Conversation {
         let live: HashSet<&str> = tasks.iter().map(|task| task.id.as_str()).collect();
         (self.background.expanded).retain(|id| live.contains(id.as_str()));
         (self.background.stopping).retain(|id| live.contains(id.as_str()));
+        (self.background.ports).retain(|id, _| live.contains(id.as_str()));
         self.background.tasks = tasks;
+        self.finish_handovers(cx);
+        self.watch_ports(cx);
+        self.watch_workflows(cx);
         self.publish_subagents(cx);
         cx.notify();
     }
@@ -47,6 +90,204 @@ impl Conversation {
         self.background.tasks.clear();
         self.background.expanded.clear();
         self.background.stopping.clear();
+        self.background.workflows.clear();
+        self.background.workflow_poll = None;
+        self.background.ports.clear();
+        self.background.port_poll = None;
+    }
+
+    /// While the agent has shell commands running in the background, looks
+    /// for the ports they listen on. A command that serves on a port is a
+    /// server the agent left for the user: it moves to a terminal tab.
+    fn watch_ports(&mut self, cx: &mut Context<Self>) {
+        if !self
+            .background
+            .tasks
+            .iter()
+            .any(|t| shell_command(t).is_some())
+        {
+            self.background.port_poll = None;
+            self.background.ports.clear();
+            return;
+        }
+        if self.background.port_poll.is_some() {
+            return;
+        }
+        self.background.port_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(commands) = this.read_with(cx, |this, _| {
+                    (this.background.tasks.iter())
+                        .filter(|task| !this.background.handed.contains(&task.id))
+                        .filter_map(|task| Some((task.id.clone(), shell_command(task)?.to_owned())))
+                        .collect::<Vec<_>>()
+                }) else {
+                    break;
+                };
+                if !commands.is_empty() {
+                    let lines: Vec<String> = commands.iter().map(|(_, c)| c.clone()).collect();
+                    let found = cx
+                        .background_executor()
+                        .spawn(async move { run::ports_of_commands(&lines) })
+                        .await;
+                    let updated = this.update(cx, |this, cx| {
+                        let mut changed = false;
+                        for ((id, _), ports) in commands.into_iter().zip(found) {
+                            if !this.background.tasks.iter().any(|task| task.id == id) {
+                                continue;
+                            }
+                            if ports.is_empty() {
+                                changed |= this.background.ports.remove(&id).is_some();
+                                continue;
+                            }
+                            if this.background.ports.get(&id) != Some(&ports) {
+                                this.background.ports.insert(id.clone(), ports);
+                                changed = true;
+                            }
+                            this.hand_over(&id, cx);
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+                cx.background_executor().timer(PORT_POLL).await;
+            }
+        }));
+    }
+
+    /// Whether a backgrounded shell command can move to a terminal tab:
+    /// only Claude stops one task and leaves the rest running.
+    fn can_hand_over(&self, task: &BackgroundTask) -> bool {
+        self.can_stop_task()
+            && shell_command(task).is_some()
+            && !self.background.handed.contains(&task.id)
+    }
+
+    /// Stops the agent's backgrounded command `id` and starts it again in
+    /// a terminal tab of the dock, where the user keeps it: the agent's turn
+    /// no longer waits on it.
+    pub(super) fn hand_over(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(task) = self.background.tasks.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        if !self.can_hand_over(&task) {
+            return;
+        }
+        let Some(command) = shell_command(&task).map(str::to_owned) else {
+            return;
+        };
+        self.background.handed.insert(task.id.clone());
+        self.background.handing_over.insert(
+            task.id.clone(),
+            Handover {
+                label: task.description.clone(),
+                command,
+                cwd: self.execution_cwd().to_owned(),
+            },
+        );
+        self.stop_background_task(&task.id, cx);
+        // A task that does not go in time starts its tab anyway; the tab
+        // says so if the port is still taken.
+        let id = task.id.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HANDOVER_WAIT).await;
+            let _ = this.update(cx, |this, cx| this.start_handover(&id, cx));
+        })
+        .detach();
+    }
+
+    /// Starts the tabs of the handed-over commands whose tasks are gone.
+    fn finish_handovers(&mut self, cx: &mut Context<Self>) {
+        let gone: Vec<String> = (self.background.handing_over.keys())
+            .filter(|id| !self.background.tasks.iter().any(|task| &task.id == *id))
+            .cloned()
+            .collect();
+        for id in gone {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PORT_RELEASE).await;
+                let _ = this.update(cx, |this, cx| this.start_handover(&id, cx));
+            })
+            .detach();
+        }
+    }
+
+    fn start_handover(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(handover) = self.background.handing_over.remove(id) else {
+            return;
+        };
+        let session = self.summary.id;
+        let outcome = crate::run_ui::start_agent_command(
+            session,
+            handover.label,
+            &handover.command,
+            &handover.cwd,
+            cx,
+        );
+        // A start that fails says why where the user sees it.
+        cx.background_executor()
+            .spawn(async move {
+                let _ = outcome.recv().await;
+            })
+            .detach();
+    }
+
+    /// A Workflow is one task to the provider; its agents show from the
+    /// run's journal, reread every second until the run ends.
+    fn watch_workflows(&mut self, cx: &mut Context<Self>) {
+        let tasks = &self.background.tasks;
+        (self.background.workflows)
+            .retain(|id, _| tasks.iter().any(|t| &t.id == id && t.workflow.is_some()));
+        if !tasks.iter().any(|task| task.workflow.is_some()) {
+            self.background.workflow_poll = None;
+            return;
+        }
+        if self.background.workflow_poll.is_some() {
+            return;
+        }
+        self.background.workflow_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(dirs) = this.read_with(cx, |this, _| {
+                    (this.background.tasks.iter())
+                        .filter_map(|t| Some((t.id.clone(), t.workflow.clone()?)))
+                        .collect::<Vec<_>>()
+                }) else {
+                    break;
+                };
+                if dirs.is_empty() {
+                    break;
+                }
+                let runs = cx
+                    .background_executor()
+                    .spawn(async move {
+                        (dirs.into_iter())
+                            .map(|(id, dir)| (id, workflow::read_run(&dir)))
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                let updated = this.update(cx, |this, cx| {
+                    let mut changed = false;
+                    for (id, run) in runs {
+                        let live = this.background.tasks.iter().any(|t| t.id == id);
+                        if live && this.background.workflows.get(&id) != Some(&run) {
+                            this.background.workflows.insert(id, run);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+            }
+        }));
     }
 
     /// Only Claude stops one task and leaves the turn running.
@@ -91,6 +332,11 @@ impl Conversation {
             })
             .role(Role::Button)
             .aria_label(if stopping { "Stopping…" } else { "Stop task" })
+            .tooltip(crate::theme::tip(if stopping {
+                "Stopping…"
+            } else {
+                "Stop task"
+            }))
             .size(px(22.))
             .flex_shrink_0()
             .rounded_md()
@@ -111,6 +357,54 @@ impl Conversation {
             .child(icon("square", 10.))
     }
 
+    /// The ports a task listens on, as the row says them.
+    fn ports_line(&self, task: &BackgroundTask) -> Option<String> {
+        let ports = self.background.ports.get(&task.id)?;
+        let list: Vec<String> = ports
+            .iter()
+            .map(|port| format!("localhost:{port}"))
+            .collect();
+        Some(format!("Listening on {}", list.join(", ")))
+    }
+
+    /// Moves a backgrounded command to a terminal tab of the dock.
+    fn handover_button(&self, task: &BackgroundTask, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.can_hand_over(task) || self.background.stopping.contains(&task.id) {
+            return None;
+        }
+        let id = task.id.clone();
+        Some(
+            div()
+                .id(SharedString::from(format!(
+                    "background-handover-{}",
+                    task.id
+                )))
+                .debug_selector({
+                    let id = task.id.clone();
+                    move || format!("background-handover-{id}")
+                })
+                .role(Role::Button)
+                .aria_label("Move to terminal")
+                .tooltip(crate::theme::tip("Move to terminal"))
+                .size(px(22.))
+                .flex_shrink_0()
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(content(0.45))
+                .cursor_pointer()
+                .hover(|s| s.bg(content(0.1)).text_color(content(0.95)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.hand_over(&id, cx);
+                }))
+                .child(icon("terminal", 11.))
+                .into_any_element(),
+        )
+    }
+
     fn background_row(
         &self,
         task: &BackgroundTask,
@@ -128,7 +422,9 @@ impl Conversation {
                 .map(|s| (s.row.id.clone(), s.row.display_name()))
         });
         let id = task.id.clone();
+        let handover = self.handover_button(task, cx);
         let stop = can_stop.then(|| self.stop_button(task, cx));
+        let ports = self.ports_line(task);
         let summary = div()
             .min_h(px(ROW_HEIGHT))
             .flex()
@@ -145,7 +441,16 @@ impl Conversation {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon(if task.agent { "bot" } else { "terminal" }, 13.)),
+                    .child(icon(
+                        if task.workflow.is_some() {
+                            "git-branch"
+                        } else if task.agent {
+                            "bot"
+                        } else {
+                            "terminal"
+                        },
+                        13.,
+                    )),
             )
             .child(
                 div()
@@ -169,6 +474,24 @@ impl Conversation {
                                 .child(format!("$ {}", first_line(&command))),
                         )
                     })
+                    .when_some(self.workflow_progress(task), |d, progress| {
+                        d.child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(content(0.4))
+                                .child(progress),
+                        )
+                    })
+                    .when_some(ports, |d, ports| {
+                        d.child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(gpui::rgb(LIVE))
+                                .child(ports),
+                        )
+                    })
                     .when_some(owner.clone().filter(|_| !nested), |d, (_, name)| {
                         d.child(
                             div()
@@ -179,7 +502,8 @@ impl Conversation {
                         )
                     }),
             )
-            .child(live_clock(task))
+            .child(live_clock(&task.id, task.started_at))
+            .children(handover)
             .children(stop)
             .child(
                 div()
@@ -279,12 +603,18 @@ impl Conversation {
         // A lone task folds into the header: its title takes the subtitle's
         // place and its clock sits at the end, so the card stays one row.
         let single = (count == 1).then(|| &tasks[0]);
-        let collapsible = count > 1;
+        // A lone Workflow's header stands for the run, its agents the rows.
+        let single_run = single
+            .and_then(|task| self.background.workflows.get(&task.id))
+            .filter(|run| !run.agents.is_empty());
+        let single_task = single.filter(|_| single_run.is_none());
+        let collapsible = count > 1 || single_run.is_some();
         let collapsed = collapsible && self.background.collapsed;
-        let title = if count == 1 {
-            "Running in background".to_owned()
-        } else {
-            format!("{count} tasks running in background")
+        let title = match single_run.map(WorkflowRun::running) {
+            Some(1) => "1 agent running in background".to_owned(),
+            Some(running) if running > 1 => format!("{running} agents running in background"),
+            _ if count == 1 => "Running in background".to_owned(),
+            _ => format!("{count} tasks running in background"),
         };
         let agent = Kind::from_id(&self.summary.provider).label();
         let header = div()
@@ -304,7 +634,7 @@ impl Conversation {
                 }))
             })
             // A lone task's header is its row: a click opens it.
-            .when_some(single.cloned(), |d, task| {
+            .when_some(single_task.cloned(), |d, task| {
                 d.cursor_pointer().on_click(
                     cx.listener(move |this, _, _, cx| this.open_background_task(&task, cx)),
                 )
@@ -334,7 +664,11 @@ impl Conversation {
                     .truncate()
                     .text_color(content(0.35))
                     .child(if let Some(task) = single {
-                        task.description.clone()
+                        match (self.workflow_progress(task), self.ports_line(task)) {
+                            (Some(progress), _) => format!("{progress} · {}", task.description),
+                            (None, Some(ports)) => format!("{} · {ports}", task.description),
+                            (None, None) => task.description.clone(),
+                        }
                     } else if collapsed {
                         tasks
                             .iter()
@@ -345,7 +679,13 @@ impl Conversation {
                         format!("{agent} continues when they finish")
                     }),
             )
-            .when_some(single, |d, task| d.child(live_clock(task)))
+            .when_some(single, |d, task| {
+                d.child(live_clock(&task.id, task.started_at))
+            })
+            .when_some(
+                single.and_then(|task| self.handover_button(task, cx)),
+                |d, button| d.child(button),
+            )
             .when_some(single.filter(|_| self.can_stop_task()), |d, task| {
                 d.child(self.stop_button(task, cx))
             })
@@ -376,16 +716,29 @@ impl Conversation {
             .id("background-tasks-rows")
             .max_h(px(ROW_HEIGHT * VISIBLE_ROWS))
             .overflow_y_scroll()
-            .children(nest(tasks).into_iter().map(|(task, nested)| {
-                let row = self.background_row(task, nested, &subagents, can_stop, cx);
-                self.background.motion.row(&task.id, row, row_width, window)
+            .children(nest(tasks).into_iter().flat_map(|(task, nested)| {
+                let mut rows = Vec::new();
+                if single_run.is_none() {
+                    let row = self.background_row(task, nested, &subagents, can_stop, cx);
+                    rows.push(self.background.motion.row(&task.id, row, row_width, window));
+                }
+                if let Some(run) = self.background.workflows.get(&task.id) {
+                    let indent = single_run.is_none();
+                    rows.extend(
+                        running_first(&run.agents)
+                            .map(|agent| workflow_agent_row(task, agent, indent)),
+                    );
+                }
+                rows
             }));
         let card = composer_shelf::card("background-tasks-card", self.classic_layout)
             .role(Role::Group)
             .aria_label("Background tasks")
             .child(header)
             .when(
-                !collapsed && single.is_none_or(|task| self.background.expanded.contains(&task.id)),
+                !collapsed
+                    && (single_run.is_some()
+                        || single.is_none_or(|task| self.background.expanded.contains(&task.id))),
                 |d| d.child(rows),
             );
         composer_shelf::shelf("background-tasks")
@@ -393,6 +746,104 @@ impl Conversation {
             .child(self.background.motion.card(card, card_width, window))
             .into_any_element()
     }
+}
+
+impl Conversation {
+    /// A Workflow task's line: its phase and how many agents are done.
+    fn workflow_progress(&self, task: &BackgroundTask) -> Option<String> {
+        let run = self.background.workflows.get(&task.id)?;
+        if run.agents.is_empty() {
+            return None;
+        }
+        let done = format!("{}/{} agents done", run.done(), run.agents.len());
+        Some(match run.phase() {
+            Some(phase) => format!("{phase} · {done}"),
+            None => done,
+        })
+    }
+}
+
+/// Working agents on top, so the card's first rows show what still runs.
+fn running_first(agents: &[WorkflowAgent]) -> impl Iterator<Item = &WorkflowAgent> {
+    let running = |a: &&WorkflowAgent| a.state == AgentState::Running;
+    (agents.iter().filter(running)).chain(agents.iter().filter(move |a| !running(a)))
+}
+
+/// One agent of a Workflow run: its label and phase, what it is doing, and
+/// its clock until it finishes.
+fn workflow_agent_row(task: &BackgroundTask, agent: &WorkflowAgent, indent: bool) -> AnyElement {
+    let status: AnyElement = match agent.state {
+        AgentState::Running => live_clock(
+            &format!("{}-{}", task.id, agent.id),
+            agent.started_at.unwrap_or(task.started_at),
+        )
+        .into_any_element(),
+        AgentState::Done => icon("check", 12.)
+            .text_color(gpui::rgb(LIVE))
+            .into_any_element(),
+        AgentState::Failed => icon("close", 12.)
+            .text_color(gpui::rgb(0xf87171))
+            .into_any_element(),
+    };
+    let line = match agent.state {
+        AgentState::Running => agent.activity.clone(),
+        AgentState::Done => Some("Done".to_owned()),
+        AgentState::Failed => Some("Failed".to_owned()),
+    };
+    let name = match &agent.phase {
+        Some(phase) => format!("{} · {phase}", agent.label),
+        None => agent.label.clone(),
+    };
+    div()
+        .id(SharedString::from(format!(
+            "background-workflow-{}-{}",
+            task.id, agent.id
+        )))
+        .debug_selector({
+            let id = agent.id.clone();
+            move || format!("background-workflow-agent-{id}")
+        })
+        .role(Role::ListItem)
+        .aria_label(format!("Workflow agent: {}", agent.label))
+        .min_h(px(ROW_HEIGHT))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .border_t_1()
+        .border_color(content(0.05))
+        .when(indent, |d| d.pl(px(NESTED_INDENT)))
+        .when(agent.state != AgentState::Running, |d| d.opacity(0.6))
+        .child(
+            div()
+                .size(px(24.))
+                .flex_shrink_0()
+                .rounded(px(7.))
+                .bg(content(0.07))
+                .text_color(content(0.6))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon("bot", 13.)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().truncate().text_color(content(0.8)).child(name))
+                .when_some(line, |d, line| {
+                    d.child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(content(0.4))
+                            .child(line),
+                    )
+                }),
+        )
+        .child(div().pr(px(4.)).child(status))
+        .into_any_element()
 }
 
 /// The subagent behind an agent task: its spawning call or its task id.
@@ -431,10 +882,9 @@ fn nest(tasks: &[BackgroundTask]) -> Vec<(&BackgroundTask, bool)> {
 }
 
 /// Elapsed time beside a breathing green dot.
-fn live_clock(task: &BackgroundTask) -> impl IntoElement {
-    let started_at = task.started_at;
+fn live_clock(id: &str, started_at: u64) -> impl IntoElement {
     crate::pulse::looping(
-        SharedString::from(format!("background-clock-{}", task.id)),
+        SharedString::from(format!("background-clock-{id}")),
         std::time::Duration::from_millis(2_000),
         crate::pulse::Rate::Low,
         move |phase| {
@@ -509,6 +959,7 @@ mod tests {
             started_at: socode_core::time::now_ms(),
             tool_use_id: None,
             parent: None,
+            workflow: None,
         }
     }
 
@@ -584,6 +1035,73 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_workflows_agents_show_as_rows_and_follow_its_journal(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("journal.jsonl");
+        let started = [
+            r#"{"type":"launched"}"#,
+            r#"{"type":"started","agentId":"a1","label":"analyse:1","phase":"Analyse"}"#,
+            r#"{"type":"started","agentId":"a2","label":"analyse:2","phase":"Analyse"}"#,
+        ]
+        .join("\n");
+        std::fs::write(&journal, format!("{started}\n")).unwrap();
+        let (window, _) = busy_conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                cx.set_reduce_motion(true);
+                let mut run = task("wf", false);
+                run.command = None;
+                run.workflow = Some(dir.path().to_path_buf());
+                view.set_background(vec![run], cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        assert!(
+            visual
+                .debug_bounds("background-workflow-agent-a1")
+                .is_some()
+        );
+        assert!(
+            visual
+                .debug_bounds("background-workflow-agent-a2")
+                .is_some()
+        );
+        assert!(
+            visual.debug_bounds("background-task-wf").is_none(),
+            "a lone workflow's header stands for its row"
+        );
+
+        let done = r#"{"type":"result","agentId":"a1","result":{}}"#;
+        std::fs::write(&journal, format!("{started}\n{done}\n")).unwrap();
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                let run = &view.background.workflows["wf"];
+                assert_eq!((run.done(), run.running()), (1, 1));
+                assert_eq!(
+                    view.workflow_progress(&view.background.tasks[0]).as_deref(),
+                    Some("Analyse · 1/2 agents done")
+                );
+            })
+            .unwrap();
+
+        window
+            .update(visual, |view, _, cx| view.set_background(Vec::new(), cx))
+            .unwrap();
+        window
+            .update(visual, |view, _, _| {
+                assert!(view.background.workflows.is_empty());
+                assert!(view.background.workflow_poll.is_none());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn a_command_row_opens_its_details_and_stop_names_the_task(cx: &mut TestAppContext) {
         let (window, received) = busy_conversation(cx);
         window
@@ -610,6 +1128,51 @@ mod tests {
             visual.debug_bounds("background-details-dev").is_some(),
             "stop does not toggle the row"
         );
+    }
+
+    #[gpui::test]
+    fn a_command_moves_to_the_terminal_once_and_says_its_ports(cx: &mut TestAppContext) {
+        let (window, received) = busy_conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                cx.set_reduce_motion(true);
+                view.set_background(vec![task("dev", false), task("review", true)], cx);
+                view.background.ports.insert("dev".into(), vec![3000, 3001]);
+            })
+            .unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        // A subagent has nothing to move.
+        assert!(visual.debug_bounds("background-handover-review").is_none());
+        window
+            .update(visual, |view, _, _| {
+                let dev = view.background.tasks[0].clone();
+                assert_eq!(
+                    view.ports_line(&dev).as_deref(),
+                    Some("Listening on localhost:3000, localhost:3001")
+                );
+            })
+            .unwrap();
+
+        let button = visual.debug_bounds("background-handover-dev").unwrap();
+        visual.simulate_click(button.center(), Default::default());
+        visual.refresh().unwrap();
+        let control = received.try_recv().expect("the task is stopped first");
+        assert_eq!(control.id, "dev");
+        assert!(matches!(control.decision, Decision::StopTask));
+        assert!(
+            visual.debug_bounds("background-handover-dev").is_none(),
+            "a command is handed over once"
+        );
+        window
+            .update(visual, |view, _, cx| {
+                let handover = view.background.handing_over.get("dev").cloned().unwrap();
+                assert_eq!(handover.command, "npm run dev");
+                assert_eq!(handover.label, "Task dev");
+                view.hand_over("dev", cx);
+            })
+            .unwrap();
+        assert!(received.try_recv().is_err(), "asking again changes nothing");
     }
 
     #[gpui::test]

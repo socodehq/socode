@@ -7,7 +7,7 @@ use super::output::{RunOutput, Tail};
 use crate::code::spawn::Spawn;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// How many finished runs are kept for their output before the oldest go.
 const FINISHED_KEPT: usize = 40;
@@ -77,11 +77,24 @@ struct Entry {
     tail: Tail,
 }
 
+/// A run an agent asked for, handed to the app to start in a terminal tab
+/// of the user's dock. The app answers on `reply` with the run's id or the
+/// sentence that says why it could not; a closed `reply` means the caller
+/// gave up waiting and the run must not be started.
+pub struct TabStart {
+    pub spawn: Spawn,
+    pub checkout: PathBuf,
+    pub started_by: StartedBy,
+    pub reply: async_channel::Sender<Result<RunId, String>>,
+}
+
 #[derive(Default)]
 struct Inner {
     last_id: u64,
     runs: Vec<Entry>,
     subscribers: Vec<async_channel::Sender<RunEvent>>,
+    /// Where `start_in_tab` sends its runs: the app's dock, once it is up.
+    launcher: Option<async_channel::Sender<TabStart>>,
 }
 
 impl Inner {
@@ -133,6 +146,52 @@ impl Registry {
         let (sender, receiver) = async_channel::unbounded();
         self.lock().subscribers.push(sender);
         receiver
+    }
+
+    /// Makes `start_in_tab` hand its runs to `launcher`: what the app does
+    /// once it can open terminal tabs.
+    pub fn set_launcher(&self, launcher: async_channel::Sender<TabStart>) {
+        self.lock().launcher = Some(launcher);
+    }
+
+    /// Starts `spawn` in a terminal tab of the user's dock, through the
+    /// launcher the app set, waiting up to `wait` for the tab. `None` when
+    /// there is no launcher or it did not answer in time: the caller starts
+    /// the run some other way, and the late tab is never opened.
+    pub fn start_in_tab(
+        &self,
+        spawn: Spawn,
+        checkout: &Path,
+        started_by: StartedBy,
+        wait: Duration,
+    ) -> Option<Result<RunId, String>> {
+        let launcher = self.lock().launcher.clone()?;
+        let (reply, answer) = async_channel::bounded(1);
+        let request = TabStart {
+            spawn,
+            checkout: checkout.to_path_buf(),
+            started_by,
+            reply,
+        };
+        if launcher.try_send(request).is_err() {
+            self.lock().launcher = None;
+            return None;
+        }
+        let deadline = Instant::now() + wait;
+        loop {
+            match answer.try_recv() {
+                Ok(result) => return Some(result),
+                Err(async_channel::TryRecvError::Closed) => return None,
+                Err(async_channel::TryRecvError::Empty) if Instant::now() >= deadline => {
+                    // Closing the channel tells the app not to open it late.
+                    answer.close();
+                    return answer.try_recv().ok();
+                }
+                Err(async_channel::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+            }
+        }
     }
 
     /// Records a run whose process a terminal is about to start. The
@@ -467,5 +526,47 @@ mod tests {
         assert_eq!(heard.last(), Some(&RunEvent::Changed(id)));
         // The clone is the same registry.
         assert_eq!(registry.clone().list().len(), 1);
+    }
+
+    #[test]
+    fn a_tab_start_goes_to_the_launcher_and_waits_for_its_answer() {
+        let registry = Registry::new();
+        let wait = Duration::from_secs(5);
+        // No app to open tabs: the caller starts the run itself.
+        assert!(registry
+            .start_in_tab(spawn("serve"), Path::new("/p"), StartedBy::Agent(1), wait)
+            .is_none());
+
+        let (launcher, starts) = async_channel::unbounded::<TabStart>();
+        registry.set_launcher(launcher);
+        let app = registry.clone();
+        let opened = std::thread::spawn(move || {
+            let request = starts.recv_blocking().unwrap();
+            assert_eq!(request.started_by, StartedBy::Agent(1));
+            let id = app.register(request.spawn, &request.checkout, request.started_by);
+            request.reply.try_send(Ok(id)).unwrap();
+            id
+        });
+        let answer =
+            registry.start_in_tab(spawn("serve"), Path::new("/p"), StartedBy::Agent(1), wait);
+        let id = opened.join().unwrap();
+        assert_eq!(answer, Some(Ok(id)));
+        assert!(!registry.get(id).unwrap().headless);
+    }
+
+    #[test]
+    fn a_tab_that_does_not_open_in_time_is_not_opened_late() {
+        let registry = Registry::new();
+        let (launcher, starts) = async_channel::unbounded::<TabStart>();
+        registry.set_launcher(launcher);
+        let answer = registry.start_in_tab(
+            spawn("serve"),
+            Path::new("/p"),
+            StartedBy::Agent(1),
+            Duration::from_millis(30),
+        );
+        assert_eq!(answer, None);
+        // The app sees the caller gave up and leaves it alone.
+        assert!(starts.try_recv().unwrap().reply.is_closed());
     }
 }

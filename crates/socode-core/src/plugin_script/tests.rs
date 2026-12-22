@@ -428,3 +428,127 @@ fn the_hello_script_example_runs_through_the_host() {
     );
     worker.stop();
 }
+
+const SERVED: &str = r#"
+export default function activate(socode) {
+  socode.commands.handle("insert", (args) => ({ insertText: `<${args.place}:${args.text}>`, message: "inserted" }));
+  socode.hooks.on("agent.tool.before", (payload, info) => {
+    if (payload.input.command === "rm -rf /") return { decision: "deny", reason: `no (${info.deadlineMs})` };
+    if (payload.input.command === "ls") return { changes: { input: { command: "ls -la" } } };
+  });
+  socode.tools.handle("echo", (input, info) => `echo ${input.word} ${info.session}`);
+  socode.tools.handle("fails", () => { throw new Error("tool broke"); });
+  socode.tools.handle("json", () => ({ n: 1 }));
+  socode.services.handle("upper", (input, info) => ({ text: String(input).toUpperCase(), caller: info.caller }));
+  socode.editor.provide("hover", (params) => ({ markdown: `**${params.path}:${params.position.line}**` }));
+  socode.panels.onMessage("board", (message, info) => ({ got: message, view: info.view }));
+}
+"#;
+
+#[test]
+fn hooks_tools_services_providers_and_panels_are_served() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(TestHost::default());
+    let contributes = json!({
+        "commands": [{ "id": "insert", "title": "Insert" }],
+        "buttons": [{ "id": "b", "title": "Insert", "command": "insert", "place": "composer.toolbar", "icon": "add" }],
+        "hooks": [{ "on": "agent.tool.before" }],
+        "agentTools": [
+            { "name": "echo", "title": "Echo", "description": "Echoes", "readOnly": true },
+            { "name": "fails", "title": "Fails", "description": "Fails" },
+            { "name": "json", "title": "Json", "description": "Json" }
+        ],
+        "services": [{ "id": "upper", "description": "Upper-cases" }],
+        "editorProviders": [{ "kind": "hover", "languages": ["*"] }],
+        "panels": [{ "id": "board", "title": "Board", "icon": "web", "area": "dock", "entry": "board.html" }]
+    });
+    let spec = plugin_with(
+        dir.path(),
+        "local.served",
+        contributes,
+        SERVED,
+        r#","capabilities":[{"kind":"agent:hooks"},{"kind":"agent:tools"},{"kind":"editor:read"}]"#,
+    );
+    let worker = start(&spec, host).unwrap();
+    let h = &worker.handlers;
+    assert_eq!(h.hooks, vec!["agent.tool.before"]);
+    assert_eq!(h.agent_tools.len(), 3);
+    assert!(h.serves("services", "upper"));
+    assert!(h.serves("providers", "hover"));
+    assert!(h.serves("panels", "board"));
+    assert_eq!(h.undeclared(&spec.manifest), None);
+    let ask = |method: &str, params: Value| {
+        worker
+            .request(method, params, Duration::from_secs(10))
+            .unwrap()
+    };
+
+    let answer = ask(
+        "command.invoke",
+        json!({ "command": "insert", "context": {}, "args": { "place": "composer.toolbar", "text": "hi" } }),
+    );
+    assert_eq!(answer["insertText"], "<composer.toolbar:hi>");
+    assert_eq!(answer["message"], "inserted");
+
+    let hook = |command: &str| {
+        ask(
+            "hook.run",
+            json!({ "hook": "agent.tool.before", "deadlineMs": 500,
+                    "payload": { "tool": "Bash", "input": { "command": command } } }),
+        )
+    };
+    assert_eq!(
+        hook("rm -rf /"),
+        json!({ "decision": "deny", "reason": "no (500)" })
+    );
+    assert_eq!(
+        hook("ls"),
+        json!({ "decision": "continue", "changes": { "input": { "command": "ls -la" } } })
+    );
+    assert_eq!(hook("pwd"), json!({ "decision": "continue" }));
+
+    let tool = |name: &str| {
+        ask(
+            "tool.call",
+            json!({ "tool": name, "input": { "word": "hi" }, "session": "s1" }),
+        )
+    };
+    assert_eq!(tool("echo")["content"][0]["text"], "echo hi s1");
+    assert_eq!(tool("fails")["isError"], true);
+    assert_eq!(tool("fails")["content"][0]["text"], "tool broke");
+    assert_eq!(tool("json")["content"][0]["text"], r#"{"n":1}"#);
+
+    let service = ask(
+        "service.call",
+        json!({ "service": "upper", "input": "abc", "caller": "local.other" }),
+    );
+    assert_eq!(
+        service,
+        json!({ "result": { "text": "ABC", "caller": "local.other" } })
+    );
+
+    let hover = ask(
+        "provider.request",
+        json!({ "kind": "hover", "params": { "path": "a.rs", "position": { "line": 3, "column": 1 } } }),
+    );
+    assert_eq!(hover["markdown"], "**a.rs:3**");
+
+    let panel = ask(
+        "panel.message",
+        json!({ "view": "v1", "contribution": "board", "message": { "n": 2 } }),
+    );
+    assert_eq!(
+        panel,
+        json!({ "result": { "got": { "n": 2 }, "view": "v1" } })
+    );
+
+    let missing = worker
+        .request(
+            "tool.call",
+            json!({ "tool": "nope", "input": {} }),
+            Duration::from_secs(10),
+        )
+        .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::UnknownMethod);
+    worker.stop();
+}

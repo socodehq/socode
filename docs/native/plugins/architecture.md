@@ -210,7 +210,7 @@ contributions stay.
 |---|---|---|
 | App startup | read the lockfile and cached `data` contributions; start no process | Startup is the cost every user pays every time. Parsed `data` contributions are cached per content hash, so a theme costs a file read, not a parse. |
 | Keystroke in the editor | never waits | Typing latency is the one thing a plugin must never be able to affect. Completion and hover are requests whose late answers are dropped. |
-| `editor.save.before` | 200 ms per plugin | Long enough for a formatter on a large file in a warm worker; short enough that ⌘S still feels immediate. |
+| `editor.save.before`, `terminal.send` | 200 ms per plugin | Long enough for a formatter on a large file in a warm worker; short enough that ⌘S still feels immediate. |
 | `agent.*.before` hooks | 500 ms per plugin | An agent tool call already takes seconds; half a second of policy check is invisible there, but a hung plugin must not stall the agent. |
 | Command invocation | 30 s | Commands are user-initiated and may do real work (a release step). Longer work should report progress through a stream or status item. |
 | UI tree apply | once per frame | GPUI draws at display refresh; applying more often than that is wasted work. |

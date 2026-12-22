@@ -178,7 +178,7 @@ impl Shell {
             })
             .collect()
     }
-    fn dock_open(&self) -> bool {
+    pub(super) fn dock_open(&self) -> bool {
         self.workspace
             .docks
             .get(&self.workspace.project)
@@ -574,6 +574,11 @@ impl Shell {
         }
         let move_anchor = self.move_terminal_anchor.clone();
         let controls = self.dock_tab_controls(dock, cx);
+        let plugin_buttons = if in_panel {
+            Vec::new()
+        } else {
+            self.terminal_plugin_buttons(live.get(dock.active).cloned(), cx)
+        };
         div()
             .h(px(36.))
             .flex_shrink_0()
@@ -854,6 +859,7 @@ impl Shell {
                                 cx.listener(|this, _, window, cx| this.new_terminal(window, cx)),
                             ),
                         )
+                        .children(plugin_buttons)
                         .child(
                             icon_button("move-terminal", "Move Terminal", side)
                                 .child(move_anchor.probe())
@@ -880,6 +886,46 @@ impl Shell {
                 )
             })
             .into_any_element()
+    }
+    /// Plugin buttons for the dock's selected terminal (`terminal.toolbar`);
+    /// none without them or without a terminal.
+    fn terminal_plugin_buttons(
+        &self,
+        terminal: Option<Entity<Terminal>>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        use crate::plugin_buttons::{self, Place};
+        let Some(terminal) = terminal else {
+            return Vec::new();
+        };
+        let buttons = plugin_buttons::buttons(Place::TerminalToolbar, None, false, cx);
+        buttons
+            .into_iter()
+            .map(|button| {
+                let terminal = terminal.downgrade();
+                plugin_buttons::icon_button(&button, 24.)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let Some(terminal) = terminal.upgrade() else {
+                            return;
+                        };
+                        let (title, cwd) = {
+                            let read = terminal.read(cx);
+                            (read.title.clone(), read.cwd.clone())
+                        };
+                        let mut args = serde_json::json!({
+                            "place": Place::TerminalToolbar.as_str(),
+                            // As plugin_api/terminal.rs names terminals.
+                            "terminal": terminal.entity_id().as_u64().to_string(),
+                            "title": title,
+                        });
+                        if !cwd.is_empty() {
+                            args["cwd"] = serde_json::Value::from(cwd);
+                        }
+                        plugin_buttons::run(&button, args, cx, |_, _| {});
+                    }))
+                    .into_any_element()
+            })
+            .collect()
     }
     /// UsageFooter's right side: the running-terminal chip, else the
     /// Terminal button.

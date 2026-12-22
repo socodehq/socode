@@ -1,0 +1,62 @@
+[package]
+workspace = "../socode-gpui"
+name = "socode-emulator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "SOCode's mobile emulator: iOS Simulators and Android emulators or devices behind one backend contract, the hub that owns their sessions, and the socode_emulator tool schemas. Depends on no other SOCode crate."
+
+[lib]
+path = "src/lib.rs"
+
+# Runs the private CoreSimulator and SimulatorKit calls out of the app's
+# process (decision 5 in task.md); bundled beside the app like socode-pty-exec.
+[[bin]]
+name = "socode-sim-helper"
+path = "src/bin/socode-sim-helper.rs"
+
+[features]
+# The fake backend and the generated NV12 frame source (hub_api::fake), for
+# the hub's tests and for running the app without a device
+# (SOCODE_EMULATOR_FAKE=1).
+fake = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+libc = "0.2"
+# Android's `uiautomator dump` XML becomes the accessibility tree.
+roxmltree = "0.21"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The simulator's private frameworks are reached only through the Objective-C
+# runtime (dlopen, NSClassFromString, selectors, dlsym).
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = "0.3"
+# CFRetained, CFDictionary and CFString for CoreVideo and IOSurface calls.
+objc2-core-foundation = "0.3"
+objc2-io-surface = "0.3"
+objc2-core-video = { version = "0.3", features = ["objc2-io-surface"] }
+objc2-core-graphics = "0.3"
+# Android's H.264 stream decodes into NV12 CVPixelBuffers.
+objc2-video-toolbox = "0.3"
+objc2-core-media = "0.3"
+# The IOSurface and frame signals cross from the helper over a Mach port.
+mach2 = "0.6"
+
+# `sim_preview` (P1): a GPUI window showing a booted simulator through the
+# helper, with the vendored GPUI the app uses (patched in the workspace).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false, features = ["test-support"] }
+# `--snapshot`: the same Metal renderer, headless, to save what it draws.
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9", features = ["test-support", "runtime_shaders"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", default-features = false, features = ["font-kit", "runtime_shaders"] }
+async-channel = "2"
+
+[[example]]
+name = "sim_preview"
+path = "examples/sim_preview.rs"

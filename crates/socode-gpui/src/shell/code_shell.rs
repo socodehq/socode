@@ -574,19 +574,24 @@ impl Shell {
                         .child(div().min_w_0().truncate().child(agent))
                 }))
                 .child(
-                    icon_button("rerun-dock-run", "Rerun", "rotate-ccw").on_click(
+                    icon_button_tinted(
+                        "rerun-dock-run",
+                        "Rerun",
+                        "rotate-ccw",
+                        true,
+                        RunTint::Restart,
+                    )
+                    .on_click(
                         cx.listener(move |_, _, _, cx| rerun.update(cx, |run, cx| run.rerun(cx))),
                     ),
                 )
                 .child(
-                    icon_button_enabled("stop-dock-run", "Stop", "square", running).when(
-                        running,
-                        |button| {
+                    icon_button_tinted("stop-dock-run", "Stop", "square", running, RunTint::Stop)
+                        .when(running, |button| {
                             button.on_click(cx.listener(move |_, _, _, cx| {
                                 stop.update(cx, |run, cx| run.stop(cx))
                             }))
-                        },
-                    ),
+                        }),
                 )
                 .into_any_element(),
         )

@@ -43,6 +43,7 @@ enforces.
 |---|---|---|
 | `workspace:read` | — | Projects, checkouts, the focused file, open tabs. |
 | `workspace:write` | — | Open files and tabs, switch projects, reveal things. |
+| `workspace:worktrees` | — | Create, merge and delete the projects' Git worktrees. |
 | `fs:read` | `paths: [..]` | Read files inside the paths. `script` only. |
 | `fs:write` | `paths: [..]` | Create, write, rename and delete inside the paths. `script` only. |
 | `net` | `hosts: [..]` | `net.fetch` to these hosts (`*.example.com` allowed, no bare `*`). `script` only. |
@@ -55,13 +56,19 @@ enforces.
 | `code:read` | — | Diagnostics, symbols, definitions, references, hover from the language servers. |
 | `editor:read` | — | Read open documents, selection and cursor. |
 | `editor:write` | — | Edit open documents (as an undoable edit), decorate them. |
-| `agent:read` | — | Agent sessions: list, status, metadata. Not conversation contents. |
-| `agent:launch` | — | Start a session with a prompt, or send a prompt to one. |
+| `agent:read` | — | Agent sessions: list, status, metadata. Not conversation contents (`agent:transcripts`). |
+| `agent:launch` | — | Start a session with a prompt, send a prompt to one, or ask a model a one-off question (`agents.ask`). |
 | `agent:tools` | — | Serve the manifest's `agentTools` to agents. |
 | `agent:hooks` | — | Run the manifest's agent `hooks`. |
-| `browser:read` | — | List the project's browser tabs, read a tab's URL, title and accessibility snapshot. |
+| `browser:read` | — | List the project's browser tabs, read a tab's URL, title, text and accessibility snapshot. |
 | `browser:open` | — | Open a URL in a project browser tab. |
+| `browser:control` | — | Drive the project's browser tabs: navigate, open background tabs, click, fill, press keys and run JavaScript in pages. |
 | `db:read` | — | List the user's database sources and run read-only queries on them. |
+| `db:write` | — | Run writing statements on sources the user set to "Read & write"; the user approves each one. |
+| `app:settings` | — | Change the app's theme, and read and change the appearance settings listed under `app.settings`. |
+| `agent:transcripts` | — | Read the messages of agent conversations (`agents.transcript`). |
+| `agent:control` | — | Stop, archive and open (focus) agent sessions. |
+| `plugins:call` | `plugins: [..]` | Call the services of the plugins listed (plugin keys). Both worker tiers. |
 | `notifications:show` | — | Show notices and desktop notifications. |
 | `clipboard:read` | — | Read the clipboard (gesture). |
 | `clipboard:write` | — | Write the clipboard (gesture). |
@@ -107,6 +114,49 @@ outside the plugin. **G** — needs a user gesture.
 | `workspace.openExternal` | S N | — | ✓ | ✓ | `{ url }` → `{}`; asks once per host, with "Always allow" |
 | `workspace.reveal` | S N | `workspace:write` | ✓ | | `{ path }` → `{}` (file tree) |
 | `workspace.showMode` | S N | — | ✓ | | `{ mode }` → `{}`; only the plugin's own modes |
+| `workspace.worktrees` | S N | `workspace:read` | | | `{ project? }` → `{ worktrees: [{ path, branch?, main }] }` |
+| `workspace.createWorktree` | S N | `workspace:worktrees` | ✓ | | `{ project?, branch, base? }` → `{ path, branch, main: false }` |
+| `workspace.mergeWorktree` | S N | `workspace:worktrees` | ✓ | | `{ project?, path? \| branch?, delete? }` → `{ merged, message, deleted }` |
+| `workspace.removeWorktree` | S N | `workspace:worktrees` | ✓ | | `{ project?, path? \| branch?, force? }` → `{}` |
+
+`project` is an open project's folder (the focused project when left out;
+another folder fails with `not_found`), and a worktree is named by its
+`path` or its `branch` (never the project's own checkout). These run the
+app's own worktree actions, as its Worktrees tab and agents' `worktrees.*`
+do: `createWorktree` starts the branch from `base` (the project's current
+branch when left out) and the rail shows it; `mergeWorktree` merges the
+worktree's branch into the branch it came from, refusing uncommitted
+changes and sessions still working there. A merge that does not go through
+(a conflict included) leaves both branches as they were and answers
+`merged: false` with the reason in `message`, not an error. With `delete`,
+a clean merge then deletes the worktree and its conversations move to the
+checkout of the base branch; when deleting would lose local files it stays
+(`merged: true, deleted: false`). `removeWorktree` refuses a worktree with
+uncommitted changes or ignored local files unless `force` is set, and a
+forced delete that would lose them first asks the user in a prompt naming
+the plugin ("*Plugin* wants to delete the worktree *branch* with
+uncommitted changes"); their no fails with `not_permitted`. A worktree with
+an open terminal, a running session, or a merge or delete under way fails
+(`conflict` or `action_failed` with the reason).
+
+### git
+
+| Method | Tiers | Capability | Mut | Params → Result |
+|---|---|---|---|---|
+| `git.diff` | S N | `workspace:read` | | `{ checkout, base? }` → `{ files: [{ path, status, added, removed }], patch, truncated }` |
+
+`checkout` is an open project's folder or one of its worktrees
+(`workspace.worktrees`); any other folder fails with `capability_denied`.
+Without `base` the diff is the working tree against `HEAD`: staged and
+unstaged changes, and untracked files (not ignored ones) as `added`. With
+`base` (a branch or commit) it is the working tree against the merge base of
+`base` and `HEAD`, so the branch's commits and its uncommitted changes show
+together. `path` is relative to the repository's top folder, a rename is
+named by its new path, and `status` is `added`, `modified`, `deleted`,
+`renamed`, `copied` or `typeChanged`; a binary file counts 0 lines. `patch`
+is a unified diff (`DiffView`'s `patch`) cut at the end of a line within
+1 MiB, and `truncated` says it was cut (or left out untracked files past
+the first 200). Git runs off the app's main thread.
 
 ### fs (script only)
 
@@ -203,8 +253,67 @@ project's last run.
 |---|---|---|---|---|
 | `agents.providers` | S N | `agent:read` | | `{}` → `{ providers: [{ kind, name, available }] }` |
 | `agents.sessions` | S N | `agent:read` | | `{ project? }` → `{ sessions: [{ id, title, provider, status, checkout, updatedAt }] }` |
-| `agents.launch` | S N | `agent:launch` | ✓ | `{ prompt, provider?, project?, checkout?, background? }` → `{ session }` |
+| `agents.launch` | S N | `agent:launch` | ✓ | `{ prompt, provider?, project?, checkout?, newWorktree?: { base? }, background?, model?, access?, plan?, title? }` → `{ session }` |
 | `agents.send` | S N | `agent:launch` | ✓ | `{ session, prompt }` → `{}` |
+| `agents.transcript` | S N | `agent:transcripts` | | `{ session, limit? }` → `{ session, messages: [{ index, role, text, tool? }] }` |
+| `agents.stop` | S N | `agent:control` | ✓ | `{ session }` → `{}`; stops a running turn and pauses its queued follow-ups |
+| `agents.archive` | S N | `agent:control` | ✓ | `{ session }` → `{}`; stops it, archives it and closes its pane (an archived one answers `{}`) |
+| `agents.focus` | S N | `agent:control` | ✓ | `{ session }` → `{}`; opens it in the main view, as a click in the sidebar does |
+| `agents.ask` | S N | `agent:launch` | | `{ prompt, system?, provider?, model? }` → `{ text, provider, model? }` |
+| `agents.usage` | S N | `agent:read` | | `{ session }` → `{ session, provider, model?, messages, turns, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd?, contextUsed?, contextWindow? }` |
+| `agents.limits` | S N | `agent:read` | | `{ provider? }` → `{ providers: [{ provider, windows: [{ label, usedPercent, resetsAt? }], credits?, error? }] }` |
+
+Session ids are strings (`"42"`); params take a string or a number.
+`agents.send`, `agents.stop`, `agents.archive` and `agents.focus` act only
+on the user's sessions `agents.sessions` lists; any other id fails with
+`not_found`.
+
+`agents.launch` starts with the user's defaults for the project and
+provider. `model` must be one the provider offers (`invalid_params`
+otherwise). `access` is `readOnly` or `default` (the user's own default):
+a plugin can lower an agent's access, never raise it. `plan: true` starts in
+plan mode. `title` (at most 160 characters) replaces the prompt's start as
+the title. `newWorktree` makes a worktree for the session, from `base` or
+the project's current branch; it needs `workspace:worktrees` as well
+(`capability_denied` otherwise) and excludes `checkout`.
+
+`agents.ask` asks a model one question with no conversation, no tools and
+nothing saved, through the text-only runs SOCode makes titles with. The
+user's default provider, model and account for the focused project answer
+unless `provider` or `model` names others; `system` comes before the prompt.
+`prompt` is at most 32 KiB and `system` 8 KiB; the answer is cut at 256 KiB
+and ends in `[cut: N more bytes]`. It fails with `timeout` after 120 s, and
+with `not_permitted` (naming the providers that can) for a provider without
+text-only runs.
+
+`agents.transcript` gives the newest `limit` messages (default 50, at most
+500) of a session `agents.sessions` lists, as the app has saved them (a
+reply still streaming may lag a little). `role` is `user`, `assistant` or
+`tool`; thinking and the app's own rows (cards, notices, task lists) are left
+out. A `tool` message's `text` is the tool's name and `tool` is `{ name,
+input, output }`, `input` the tool's arguments as JSON. Each text, input and
+output is cut at 32 KiB and then ends in `[cut: N more bytes]`. `index`
+counts the messages from the start of the conversation. An unknown or hidden
+session (a Mono's own chat, an orchestration worker) fails with `not_found`.
+
+`agents.usage` adds up the tokens each turn of a session `agents.sessions`
+lists reported, as saved (a running turn counts once it has finished).
+`messages` counts the user's and the agent's messages, `turns` the agent's
+runs (in conversations from before SOCode saved turn receipts, the user's
+prompts). Numbers no turn reported are 0; `model` is the last turn's;
+`contextUsed` and `contextWindow` are the context window's use at the last
+turn, when the provider said. SOCode keeps no cost yet, so `costUsd` is left
+out. An unknown or hidden session fails with `not_found`.
+
+`agents.limits` gives the plan limits SOCode's usage view shows (Claude,
+Codex, OpenCode, Pi, Antigravity, Devin), for the account selected in the
+focused project. Without `provider` it lists those the user is signed in to;
+an unknown `provider` fails with `invalid_params`, and one SOCode reads no
+limits for, or the user is not signed in to, answers an entry with `error`.
+`label` is the window's length (`5 hours`, `Weekly`, `Weekly (Opus)` for a
+one-model limit), `resetsAt` Unix seconds. The answer comes from the app's
+own cache; a provider not read lately is read first (plugins cause at most
+one read per provider a minute, and the answer waits up to 30 s for it).
 
 `agentTools` and `hooks` are served, not called: the host sends `tool.call`
 and `hook.run` to the plugin ([protocol.md](protocol.md) §5).
@@ -213,13 +322,107 @@ and `hook.run` to the plugin ([protocol.md](protocol.md) §5).
 
 | Method | Tiers | Capability | Mut | Params → Result |
 |---|---|---|---|---|
-| `browser.tabs` | S N | `browser:read` | | `{}` → `{ tabs: [{ tab, url, title }] }` (the project's tabs) |
-| `browser.snapshot` | S N | `browser:read` | | `{ tab }` → `{ text }` (the same accessibility snapshot as the `browser_snapshot` tool, passwords masked) |
-| `db.sources` | S N | `db:read` | | `{}` → `{ sources: [{ name, kind }] }` |
-| `db.query` | S N | `db:read` | | `{ source, database?, query, limit? }` → `{ columns, rows }` (always read-only, one statement, through the same path as `db_query`) |
+| `browser.tabs` | S N | `browser:read` | | `{}` → `{ tabs: [{ page, url, title, active }] }` (the focused project's tabs; `active`: the one the user sees) |
+| `browser.read` | S N | `browser:read` | | `{ page? }` → `{ page, url, title, markdown }` (the page's text as Markdown, as `browser_page_read` gives it) |
+| `browser.snapshot` | S N | `browser:read` | | `{ page? }` → `{ page, url, title, snapshot }` (the accessibility outline of `browser_snapshot`, with refs like `@e3`) |
+| `browser.goto` | S N | `browser:control` | ✓ | `{ page?, url, newTab? }` → `{ page, url, text }`; `newTab` opens a background tab instead |
+| `browser.click` | S N | `browser:control` | ✓ | `{ page?, ref?, selector? }` → `{ page, url, text }` |
+| `browser.fill` | S N | `browser:control` | ✓ | `{ page?, ref?, selector?, value }` → `{ page, url, text }` (replaces a field's text, or picks a `<select>` option) |
+| `browser.press` | S N | `browser:control` | ✓ | `{ page?, key }` → `{ page, url, text }` (`Enter`, `Tab`, `Meta+A`, …) |
+| `browser.eval` | S N | `browser:control` | ✓ | `{ page?, script }` → `{ page, value }` |
+| `db.sources` | S N | `db:read` | | `{}` → `{ sources: [{ name, kind, access }] }` (`kind`: `postgres` or `mongodb`; `access`: `read` or `write`) |
+| `db.query` | S N | `db:read` | | `{ source, statement, database? }` → `{ columns, rows, truncated }` (always read-only, one statement) |
+| `db.execute` | S N | `db:write` | ✓ | `{ source, statement, database? }` → `{ affected?, message }` (one writing statement; the user approves it) |
 
-Browser control beyond opening and reading, and database writes, are not in
-API 1.
+The browser methods run the agents' `socode_browser` tools, so they behave
+as those do. A plugin acts as a scope of its own on the focused project: it
+sees that project's browser tabs and the tabs it opened itself; the tabs it
+opens stay in the background and do not take the user's focus. `page` is a
+page id from `browser.tabs`; without it a method acts on the tab the user
+sees (`not_found` when none of the project's tabs is in view). An action
+targets one of `ref` (from the latest `browser.snapshot` of the page; a
+navigation makes refs stale) or `selector` (CSS: the first control at or
+under its first match). `text` says what the action did: a navigation, new
+tabs, downloads, console errors, a dialog, and the snapshot lines that
+changed. `browser.eval` runs `script` as an expression, or as the body of
+an async function when it has a `return` statement, and awaits a promise;
+`value` is its JSON value (`null` for `undefined`, a description for a DOM
+node or function). It asks nothing at each call: `browser:control` is the
+consent. Limits are the tools': a command waits its turn on the page and
+gives up after 30 s (`timeout`), answers are cut at 30 KB, saved passwords
+read as `••••`, and while the user is driving a page, input fails with
+`conflict` until they leave it alone. A failure's message starts with the
+tools' stable code (`browser_no_page`, `browser_stale_ref`,
+`browser_user_control`, …), which is also in `data.browserCode`. Plugins
+cannot answer JavaScript dialogs, grant site permissions or pass passkey
+prompts and certificate errors: the user does. Everything a page returns is
+untrusted web content.
+
+The database methods use the agents' `socode_db` bridge and its rules. A
+plugin sees the sources shared with agents in the focused project (the
+footer's Database menu: Read or Read & write). `db.query` runs one statement
+in a read-only session (PostgreSQL SQL, or a MongoDB shell call such as
+`db.users.find({})`), at most 100 rows; `truncated` means more rows exist or
+the answer was too large (about 100 KB, cells cut at 2,000 characters).
+Cells are the server's text, `null` for NULL; a MongoDB result has the
+documents' top-level fields as columns and nested documents and arrays as
+relaxed Extended JSON text. `db.execute` runs only on sources set to "Read &
+write" (`not_permitted` otherwise) and commits at once; SOCode asks the user
+about each call in a dialog that names the plugin, the source and the
+statement ("The plugin “Name” wants to change data"), unless the user set
+the source to never ask. A declined call fails with `not_permitted`, an
+unanswered one after 5 minutes with `timeout`. A source nothing is connected
+to is connected to only once the user allows it (the same dialog, once per
+run). Statements time out after 30 s. Calls are written to the bridge's
+audit log like agents' calls.
+
+### app
+
+| Method | Tiers | Capability | Mut | Params → Result |
+|---|---|---|---|---|
+| `app.themes` | S N | — | | `{}` → `{ themes: [{ id, title, plugin? }] }` (built-in themes, then plugins' with their key in `plugin`) |
+| `app.theme.get` | S N | — | | `{}` → `{ id, scheme }` (`scheme`: `light` or `dark`, as the app shows now) |
+| `app.theme.set` | S N | `app:settings` | ✓ | `{ id }` → `{}`; an id `app.themes` does not list fails with `invalid_params` |
+| `app.settings.get` | S N | `app:settings` | | `{ keys? }` → `{ values }` (every key below when `keys` is left out) |
+| `app.settings.set` | S N | `app:settings` | ✓ | `{ values }` → `{ applied }` |
+
+A change goes through Settings as the user's own would: the Settings page
+shows it and it is saved. `app.settings.set` checks every value first and
+changes all of them or none; a key not listed here, or a value of the wrong
+type or range, fails with `invalid_params` naming the allowed keys or
+values. Only these keys exist; accounts, tokens, paths, agent permissions
+and plugin approvals are never readable or writable:
+
+| Key | Value |
+|---|---|
+| `appearance.colorScheme` | `"system"`, `"dark"` or `"light"` |
+| `appearance.uiScale` | percent: 50, 60, 70, 80, 85, 90, 100, 110, … 200 (Settings' steps) |
+| `appearance.accentColor` | `"#rrggbb"`, or `null` for the theme's own accent |
+| `appearance.sidebarOpacity` | 15 to 100 |
+| `appearance.paneGlass` | `true` or `false` (glass behind the main pane) |
+| `terminal.fontSize` | 9 to 20 (points) |
+| `editor.wordWrap` | `true` or `false` |
+| `chat.transcriptLayout` | `"full"` or `"chat"` |
+
+### plugins
+
+| Method | Tiers | Capability | Mut | Params → Result |
+|---|---|---|---|---|
+| `plugins.list` | S N | — | | `{}` → `{ plugins: [{ key, name, services: [{ id, description }] }] }` (plugins that are on and declare `services`) |
+| `plugins.call` | S N | `plugins:call` | ✓ | `{ plugin, service, input? }` → `{ result }` |
+
+`plugins.call` needs `plugins:call` listing `plugin` in its `plugins` scope
+(`capability_denied` otherwise). The target must be on and declare the
+service in `contributes.services` ([contribution-points.md](contribution-points.md)
+§20) and its worker must serve it (`not_found` otherwise); its worker starts
+when needed. The host sends it `service.call { service, input, caller }`
+([protocol.md](protocol.md) §5) and gives its `result` back; it has 30 s
+(`timeout`), and its own errors come back as they are. `input` is at most
+64 KiB and `result` at most 1 MiB of JSON (`too_large`). A plugin cannot
+call itself (`not_permitted`). Calls a plugin makes while it serves a call
+form a chain: one that would call back a plugin already in the chain, or go
+more than 4 calls deep, fails with `conflict`. A plugin serving several
+calls at once counts as in each of their chains.
 
 ### notifications, clipboard
 
@@ -265,6 +468,7 @@ API 1.
 | `stream.open` | S N | — | | `{ kind, title?, capacity? }` → `{ stream }` ([protocol.md](protocol.md) §8) |
 | `stream.close` | S N | — | | `{ stream }` → `{}` |
 | `statusItem.update` | S N | — | | `{ id, text?, icon?, tone?, tooltip?, hidden? }` → `{}`; only items declared in `statusItems` |
+| `panel.post` | S N | — | | `{ view, message }` → `{}`; sends JSON (at most 64 KiB, else `too_large`) to the plugin's own HTML panels (ui.md §10): `view` is a view id from `panel.message` (`info.view`), which reaches that page only, or a panel id, which reaches every open page of that panel. No such page open: `not_found`. The page hears it with `socode.onMessage`. |
 
 Tree rendering itself (`ui.render`, `ui.patch`) is a protocol event, not a
 method; see [ui.md](ui.md).
@@ -282,12 +486,24 @@ capability of its domain.
 | `code.diagnosticsChanged` | `code:read` | `{ path, count }` |
 | `run.started` / `run.finished` | `run:read` | `{ run, config?, code? }` |
 | `agent.statusChanged` | `agent:read` | `{ session, status }` |
+| `agent.turnFinished` | `agent:read` | `{ session, outcome, text, error? }` |
+| `worktree.created` / `worktree.removed` | `workspace:read` | `{ project, path, branch? }` |
 | `theme.changed` | — | `{ scheme }` |
 
 `project.added` / `project.removed` follow the open projects (those open at
 start are not announced); `agent.statusChanged` carries `waiting`,
-`running`, `idle` or `archived` and fires only on a change; `run.finished`
+`running`, `idle` or `archived` and fires only on a change;
+`agent.turnFinished` fires once per finished turn of a session
+`agents.sessions` lists, with `outcome` `done`, `failed` (with `error`) or
+`stopped` (the user or a plugin stopped it) and `text` the turn's last reply,
+cut at 32 KiB (empty for a plugin without `agent:transcripts`); `session`
+is a string in both; `run.finished`
 carries `code` when the process exited by itself.
+`worktree.created` / `worktree.removed` fire once for each worktree SOCode
+creates or deletes, whoever asked (the user, an agent, a plugin); `project`
+is the repository's main checkout and `branch` is missing only for a
+removed worktree that had none. Worktrees made or deleted with Git outside
+SOCode are not announced.
 
 `editor.decorate` kinds: `error`, `warning`, `info`, `hint` (underlines
 with the message on hover) and `note`, `noteSuccess`, `noteError` (a
@@ -300,9 +516,7 @@ the cost of starting it is the plugin's.
 ## 5. Not in API 1
 
 - Reading another plugin's storage, secrets or views.
-- Agent conversation contents.
 - Focusing or closing terminals the plugin did not open.
-- Browser automation (click, fill, eval) and database writes.
-- Changing app settings, keybindings or themes at run time (themes are
-  `data` contributions).
+- Changing keybindings at run time (keybindings are `data` contributions),
+  and app settings other than those `app.settings` lists.
 - Any method on the `web` tier: web editors talk only to the document bridge.
