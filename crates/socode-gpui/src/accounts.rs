@@ -89,6 +89,9 @@ pub(crate) struct Cached {
     pub attempted: Option<Instant>,
     pub generation: u64,
     pub queued: bool,
+    /// The snapshot's windows came from a session's own reports, which the
+    /// usage endpoint could not give; its failures then say nothing new.
+    pub from_session: bool,
 }
 impl Cached {
     pub(crate) fn complete(&mut self, result: Result<Snapshot, FetchError>) {
@@ -97,13 +100,31 @@ impl Cached {
             Ok(snapshot) => {
                 self.snapshot = Some(snapshot);
                 self.error = None;
+                self.from_session = false;
             }
             Err(error) => {
                 if error.unavailable {
                     self.snapshot = None;
+                    self.from_session = false;
                 }
-                self.error = Some(error);
+                if !(self.from_session && self.snapshot.is_some()) {
+                    self.error = Some(error);
+                }
             }
+        }
+    }
+    /// Windows a session of this account reported (Claude's rate limit events).
+    pub(crate) fn record_session(&mut self, windows: &[usage::Window]) {
+        if windows.is_empty() {
+            return;
+        }
+        let snapshot = self.snapshot.get_or_insert_with(|| {
+            self.from_session = true;
+            Snapshot::default()
+        });
+        snapshot.record_windows(windows);
+        if self.from_session {
+            self.error = None;
         }
     }
 }
@@ -366,6 +387,15 @@ impl Accounts {
                 .unwrap_or_else(|| "Usage unavailable".into()),
             detail: None,
         }
+    }
+    pub(crate) fn record_session_usage(
+        &mut self,
+        key: Key,
+        windows: &[usage::Window],
+        cx: &mut Context<Self>,
+    ) {
+        self.usage.entry(key).or_default().record_session(windows);
+        cx.notify();
     }
     pub(crate) fn refresh(&mut self, key: Key, force: bool, cx: &mut Context<Self>) {
         if cfg!(test) {
@@ -875,6 +905,40 @@ impl Drop for Accounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_usage_survives_endpoint_failures_until_the_account_signs_out() {
+        let window = |percent: f64| usage::Window {
+            used_percent: percent,
+            minutes: 10_080,
+            resets_at: None,
+        };
+        let failed = || FetchError {
+            message: "Signed in, usage unreadable".into(),
+            unavailable: false,
+            label: None,
+        };
+        let mut state = Cached::default();
+        state.complete(Err(failed()));
+        assert!(state.error.is_some());
+        state.record_session(&[window(47.)]);
+        assert!(state.error.is_none());
+        state.complete(Err(failed()));
+        assert!(
+            state.error.is_none(),
+            "no stale-snapshot warning for session usage"
+        );
+        state.record_session(&[window(50.)]);
+        assert_eq!(
+            state.snapshot.as_ref().unwrap().windows[0].used_percent,
+            50.
+        );
+        state.complete(Err(FetchError {
+            message: "Not signed in".into(),
+            unavailable: true,
+            label: None,
+        }));
+        assert!(state.snapshot.is_none() && !state.from_session);
+    }
     #[test]
     fn usage_cache_preserves_stale_data_on_errors_and_separates_accounts_and_pi_billing() {
         let snapshot = Snapshot {

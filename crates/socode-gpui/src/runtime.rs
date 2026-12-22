@@ -48,6 +48,8 @@ pub(crate) struct Update {
     pub(crate) context: Option<socode_core::context::Usage>,
     pub(crate) metrics: Option<socode_core::agent::TurnMetrics>,
     pub(crate) usage_limit: Option<socode_core::usage::Limit>,
+    /// Plan windows the provider reported in this batch.
+    pub(crate) plan_usage: Option<Vec<socode_core::usage::Window>>,
     /// The tasks a yielded turn still waits on, when that changed.
     pub(crate) background: Option<Vec<provider::BackgroundTask>>,
     pub(crate) approvals: Vec<Approval>,
@@ -410,6 +412,7 @@ fn run_turn_using(
                 context: None,
                 metrics: None,
                 usage_limit: None,
+                plan_usage: None,
                 background: None,
                 approvals: Vec::new(),
                 approvals_resolved: Vec::new(),
@@ -475,6 +478,7 @@ fn run_turn_using(
                     context: None,
                     metrics: None,
                     usage_limit: None,
+                    plan_usage: None,
                     background: None,
                     approvals: Vec::new(),
                     approvals_resolved: Vec::new(),
@@ -524,6 +528,7 @@ fn run_turn_using(
                     context: None,
                     metrics: None,
                     usage_limit: None,
+                    plan_usage: None,
                     background: None,
                     approvals: Vec::new(),
                     approvals_resolved: Vec::new(),
@@ -587,6 +592,7 @@ fn run_turn_using(
                     context: None,
                     metrics: None,
                     usage_limit: None,
+                    plan_usage: None,
                     background: None,
                     approvals: Vec::new(),
                     approvals_resolved: Vec::new(),
@@ -815,6 +821,7 @@ fn run_turn_using(
                 let mut context_changed = false;
                 let mut metrics = None;
                 let mut background = None;
+                let mut plan_usage: Option<Vec<socode_core::usage::Window>> = None;
                 let mut approvals = Vec::new();
                 let mut approvals_resolved = Vec::new();
                 let mut questions = Vec::new();
@@ -1096,6 +1103,7 @@ fn run_turn_using(
                         Event::Status(text) => status = text,
                         Event::Background(tasks) => background = Some(tasks),
                         Event::UsageLimited(limit) => usage_limit = Some(limit),
+                        Event::Usage(windows) => plan_usage = Some(windows),
                         // Told to the conversation by the provider's listener.
                         Event::RemoteControl(_) | Event::RemoteControlFailed(_) => {}
                         Event::Done => {
@@ -1141,6 +1149,7 @@ fn run_turn_using(
                             context: context_changed.then_some(context),
                             metrics,
                             usage_limit: None,
+                            plan_usage,
                             background,
                             approvals,
                             approvals_resolved,
@@ -1344,6 +1353,7 @@ fn run_turn_using(
         context: None,
         metrics: None,
         usage_limit: if cancelled { None } else { usage_limit },
+        plan_usage: None,
         background: None,
         approvals: Vec::new(),
         approvals_resolved: Vec::new(),

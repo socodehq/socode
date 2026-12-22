@@ -8,7 +8,17 @@ pub(super) fn fetch_for(profile: &crate::accounts::Profile) -> Result<Snapshot, 
         .map_err(FetchError::failed)?
         .or_else(config_dir);
     let credentials = credentials(config).ok_or_else(|| {
-        FetchError::unavailable("Sign in with claude auth login, then refresh usage.")
+        // Newer Claude Code versions keep the login where this cannot read it.
+        // Signed in is not "not connected": the footer then keeps what the
+        // account's sessions report and shows no sign-in panel.
+        if profile.identity(crate::provider::Kind::Claude).is_some() {
+            FetchError::failed(
+                "Claude Code is signed in, but its usage can't be read here. \
+                 It updates after your next Claude message.",
+            )
+        } else {
+            FetchError::unavailable("Sign in with claude auth login, then refresh usage.")
+        }
     })?;
     let oauth = credentials.get("claudeAiOauth").unwrap_or(&credentials);
     let token = oauth["accessToken"]

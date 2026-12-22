@@ -164,6 +164,9 @@ pub enum Event {
     /// What the turn still waits on after the provider yielded; empty clears it.
     Background(Vec<BackgroundTask>),
     UsageLimited(crate::usage::Limit),
+    /// Plan windows the provider reported during the turn (Claude's
+    /// `rate_limit_event`), for the footer's usage.
+    Usage(Vec<crate::usage::Window>),
     Interjection {
         text: String,
         custom_type: String,
@@ -973,8 +976,12 @@ impl Protocol {
                 }
                 match v["type"].as_str().unwrap_or("") {
                     "rate_limit_event" if v["parent_tool_use_id"].is_null() => {
-                        self.claude_usage_limit =
-                            crate::usage::Limit::from_claude_info(&v["rate_limit_info"]);
+                        let info = &v["rate_limit_info"];
+                        self.claude_usage_limit = crate::usage::Limit::from_claude_info(info);
+                        let windows = crate::usage::claude_event_windows(info);
+                        if !windows.is_empty() {
+                            events.push(Event::Usage(windows));
+                        }
                     }
                     "control_response" if v["response"]["request_id"] == "native-init" => {
                         self.claude_prompt(stdin)?;
@@ -2517,6 +2524,25 @@ mod tests {
             .frame(woken, &mut Vec::new())
             .unwrap()
             .contains(&Event::Done));
+    }
+    #[test]
+    fn claude_rate_limit_event_reports_plan_windows_but_not_from_subagents() {
+        let mut claude = protocol(Kind::Claude);
+        let info = json!({"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.25,"resetsAt":1798005600}}});
+        let events = claude
+            .frame(
+                json!({"type":"rate_limit_event","rate_limit_info":info}),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        assert!(events.iter().any(|e| matches!(e, Event::Usage(w) if w.len() == 1 && w[0].minutes == 300 && w[0].used_percent == 25.)));
+        let events = claude
+            .frame(
+                json!({"type":"rate_limit_event","parent_tool_use_id":"t","rate_limit_info":info}),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        assert!(!events.iter().any(|e| matches!(e, Event::Usage(_))));
     }
     #[test]
     fn claude_replayed_task_notification_result_drops_its_usage_limit() {

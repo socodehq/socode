@@ -1496,6 +1496,18 @@ impl Conversation {
                         if let Some(metrics) = update.metrics {
                             this.transcript.update(cx, |v, _| v.metrics(metrics));
                         }
+                        if let Some(windows) = update.plan_usage.filter(|_| source_selected)
+                            && let Some(center) = crate::accounts::get(cx)
+                        {
+                            let key = crate::accounts::Key::new(
+                                Kind::from_id(&this.summary.provider),
+                                this.settings.account.clone(),
+                                this.account_model(),
+                            );
+                            center.update(cx, |center, cx| {
+                                center.record_session_usage(key, &windows, cx)
+                            });
+                        }
                         if update.turn_ready && !stopping {
                             this.follow_ups.ready = true;
                         }
