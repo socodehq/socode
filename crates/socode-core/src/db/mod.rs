@@ -7,6 +7,7 @@ pub mod analysis;
 pub mod conn;
 pub mod consoles;
 pub mod discover;
+pub mod edit;
 pub mod export;
 pub mod format;
 pub mod history;

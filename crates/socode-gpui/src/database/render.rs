@@ -865,6 +865,14 @@ impl DatabaseView {
             .then(|| self.find_pattern.clone())
             .flatten();
         let data = &result.rows[row];
+        let edits = &console.edits;
+        let editing = self
+            .cell_edit
+            .as_ref()
+            .filter(|(source, id, r, _)| {
+                *source == console.source && *id == console.id && *r == row
+            })
+            .map(|edit| edit.3);
         div()
             .absolute()
             .left(px(-sx))
@@ -877,7 +885,11 @@ impl DatabaseView {
                 d.bg(content(0.06))
             })
             .children(widths.into_iter().enumerate().map(|(col, width)| {
-                let value = data.get(col).and_then(|v| v.as_deref());
+                let edit = edits.get(&(row, col));
+                let value = match edit {
+                    Some(edit) => edit.as_deref(),
+                    None => data.get(col).and_then(|v| v.as_deref()),
+                };
                 let is_selected = selected == Some((row, col));
                 div()
                     .id(("database-cell", row * 4096 + col))
@@ -900,12 +912,18 @@ impl DatabaseView {
                             .is_some_and(|p| find::cell_matches(p, value)),
                         |d| d.bg(rgb(0xe2c08d).opacity(0.3)),
                     )
+                    .when(edit.is_some(), |d| d.bg(rgb(0xfb923c).opacity(0.22)))
                     .when(is_selected, |d| {
                         d.bg(accent_color().opacity(0.25))
                             .border_1()
                             .border_color(accent_color().opacity(0.7))
                     })
                     .child(match value {
+                        _ if editing == Some(col) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.cell_input.clone())
+                            .into_any_element(),
                         Some(text) => div()
                             .truncate()
                             .text_color(content(0.9))
@@ -923,9 +941,18 @@ impl DatabaseView {
                             if let Some(c) = this.consoles.get_mut(ix) {
                                 c.selected = Some((row, col));
                             }
+                            if this
+                                .cell_edit
+                                .as_ref()
+                                .is_some_and(|edit| (edit.2, edit.3) == (row, col))
+                            {
+                                return;
+                            }
+                            this.commit_cell_edit(cx);
                             window.focus(&this.grid_focus, cx);
+                            this.close_preview(true, cx);
                             if event.click_count >= 2 {
-                                this.open_preview(ix, row, col);
+                                this.open_cell(ix, row, col, window, cx);
                             }
                             cx.notify();
                         }),
@@ -1010,6 +1037,7 @@ impl DatabaseView {
         };
         let visible = grid::visible_rows(sy, body, rows);
         let viewport = self.grid_viewport.clone();
+        let slot = self.grid_slot.clone();
         // A Redis key's entries come in the server's order.
         let sortable = console.paging.as_ref().is_some_and(|p| p.redis.is_none());
         let sort = console.paging.as_ref().and_then(|p| p.sort.clone());
@@ -1023,12 +1051,22 @@ impl DatabaseView {
             .track_focus(&self.grid_focus)
             .key_context("DatabaseGrid")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                // The cell editor takes every key; Escape closes it unchanged.
+                if this.cell_edit.is_some() {
+                    if event.keystroke.key == "escape" {
+                        this.cell_edit = None;
+                        window.focus(&this.grid_focus, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.find.is_some() {
                     this.close_find(window, cx);
                     cx.stop_propagation();
                     return;
                 }
-                this.grid_key(event, cx)
+                this.grid_key(event, window, cx)
             }))
             .relative()
             .flex_1()
@@ -1038,6 +1076,7 @@ impl DatabaseView {
                 let Some(ix) = this.active_index() else {
                     return;
                 };
+                this.close_preview(true, cx);
                 let delta = event.delta.pixel_delta(px(grid::ROW_HEIGHT));
                 let (mut dx, mut dy) = (f32::from(delta.x), f32::from(delta.y));
                 if event.modifiers.shift && dx == 0. {
@@ -1053,6 +1092,7 @@ impl DatabaseView {
                 gpui::canvas(
                     move |bounds, _, _| {
                         viewport.set((f32::from(bounds.size.width), f32::from(bounds.size.height)));
+                        slot.set(Some(bounds));
                     },
                     |_, _, _, _| {},
                 )
@@ -1435,12 +1475,47 @@ impl DatabaseView {
                         .hover(|s| s.bg(content(0.07)))
                         .child(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(ix) = this.active_index() {
+                            if let Some(ix) = this.active_index()
+                                && !this.holds_edits(ix, cx)
+                            {
                                 this.consoles[ix].select_result(n);
                             }
                             cx.notify();
                         }))
                 }))
+        });
+        let pending = console.edits.len();
+        let running = console.running;
+        let edit_bar = (pending > 0).then(|| {
+            div()
+                .h(px(30.))
+                .flex_shrink_0()
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .border_b_1()
+                .border_color(content(0.07))
+                .text_size(px(12.))
+                .text_color(content(0.7))
+                .child(changes(pending))
+                .child(div().flex_1())
+                .child(
+                    crate::project_settings::button("database-edits-revert", "Revert")
+                        .h(px(22.))
+                        .on_click(cx.listener(|this, _, _, cx| this.revert_edits(cx))),
+                )
+                .child(
+                    modal::disabled(
+                        modal::primary_button("database-edits-submit", "Submit")
+                            .h(px(22.))
+                            .px(px(10.))
+                            .rounded(px(6.))
+                            .text_size(px(12.)),
+                        running,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_edits(cx))),
+                )
         });
         let find_bar = (self.find == Some(find::FindTarget::Results)).then(|| self.find_bar(cx));
         let key_strip = self.redis_key_strip(ix, cx);
@@ -1478,6 +1553,7 @@ impl DatabaseView {
             .flex()
             .flex_col()
             .children(tabs)
+            .children(edit_bar)
             .children(key_strip)
             .children(find_bar)
             .child(body)
@@ -1541,6 +1617,120 @@ impl DatabaseView {
                     }),
             )
             .into_any_element()
+    }
+
+    fn cell_preview_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let preview = self.cell_preview.as_ref()?;
+        const CAP: usize = 100_000;
+        let cut = preview.text.chars().count() > CAP;
+        let shown: String = preview.text.chars().take(CAP).collect();
+        let copy = preview.text.clone();
+        let editing = preview.edit.is_some();
+        let weak = cx.weak_entity();
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .pl(px(10.))
+            .pr(px(4.))
+            .py(px(2.))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(content(0.5))
+                    .child(preview.title.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .child(
+                        icon_button("database-cell-copy", "Copy value", "copy")
+                            .size(px(20.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let text = if editing {
+                                    this.preview_input.read(cx).content.to_string()
+                                } else {
+                                    copy.clone()
+                                };
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            })),
+                    )
+                    .child(
+                        icon_button("database-cell-close", "Close", "close")
+                            .size(px(20.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.focus_grid = true;
+                                this.close_preview(true, cx);
+                            })),
+                    ),
+            );
+        Some(
+            crate::popover::popover(
+                "database-cell-preview",
+                Anchor::Slot(preview.anchor.clone()),
+            )
+            .gap(2.)
+            .min_width(280.)
+            .max_width(480.)
+            .max_height(320.)
+            .on_dismiss(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.close_preview(true, cx));
+            })
+            .when(editing, |p| p.allow_outside_press())
+            .child(header)
+            .when_some(preview.reason, |p, reason| {
+                p.child(
+                    div()
+                        .px(px(10.))
+                        .text_size(px(11.))
+                        .text_color(content(0.45))
+                        .child(reason),
+                )
+            })
+            .child(if editing {
+                div()
+                    .px(px(10.))
+                    .pb(px(8.))
+                    .font_family(crate::fonts::mono())
+                    .text_color(content(0.9))
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.focus_grid = true;
+                            this.close_preview(false, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(self.preview_input.clone())
+                    .into_any_element()
+            } else {
+                div()
+                    .id("database-cell-preview-text")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(10.))
+                    .pb(px(8.))
+                    .font_family("monospace")
+                    .text_size(px(12.))
+                    .text_color(content(0.9))
+                    .child(SharedString::from(shown))
+                    .into_any_element()
+            })
+            .when(cut, |p| {
+                p.child(
+                    div()
+                        .px(px(10.))
+                        .pb(px(8.))
+                        .text_size(px(11.))
+                        .text_color(content(0.45))
+                        .child("Showing the first 100,000 characters. Copy takes the whole value."),
+                )
+            })
+            .into_any_element(),
+        )
     }
 
     fn preview_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2185,6 +2375,9 @@ impl Render for DatabaseView {
             window.focus(&input.focus_handle(cx), cx);
         }
         self.redis_deferred(window, cx);
+        if std::mem::take(&mut self.focus_grid) {
+            window.focus(&self.grid_focus, cx);
+        }
         self.sync_find(cx);
         let tree = self.tree_panel(cx);
         let main = self.main_panel(cx);
@@ -2338,6 +2531,7 @@ impl Render for DatabaseView {
                 )
             })
             .children(self.preview_overlay(cx))
+            .children(self.cell_preview_popover(cx))
             .children(self.remove_overlay(cx))
             .children(self.tunnel_overlay(cx))
             .children(self.history_overlay(cx))

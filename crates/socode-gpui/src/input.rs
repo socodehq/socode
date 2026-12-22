@@ -502,6 +502,16 @@ impl Input {
         input.max_height = 124.;
         input
     }
+    /// A grid cell's value in its popover: Enter is a newline, Cmd/Ctrl+Enter
+    /// submits, and the field grows to the popover's height.
+    pub(crate) fn cell_value(cx: &mut Context<Self>) -> Self {
+        let mut input = Self::memory_fact("Cell value", cx);
+        input.secondary_submit = true;
+        input.min_height = 36.;
+        input.height = 36.;
+        input.max_height = 264.;
+        input
+    }
     /// Lines of an action's dialog, such as its environment: two rows
     /// growing to five.
     pub(crate) fn action_lines(label: &str, placeholder: &str, cx: &mut Context<Self>) -> Self {

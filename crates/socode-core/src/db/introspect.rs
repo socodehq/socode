@@ -110,9 +110,15 @@ pub fn quote(name: &str) -> String {
     }
 }
 
-/// A string as a SQL literal.
+/// A string as a SQL literal; one with a backslash is an `E''` string, which
+/// reads the same whatever `standard_conforming_strings` is.
 pub fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    let quoted = text.replace('\'', "''");
+    if text.contains('\\') {
+        format!("E'{}'", quoted.replace('\\', "\\\\"))
+    } else {
+        format!("'{quoted}'")
+    }
 }
 
 /// One column of one relation, for completion.
@@ -505,6 +511,7 @@ mod tests {
     #[test]
     fn literals_double_their_quotes() {
         assert_eq!(literal("it's"), "'it''s'");
+        assert_eq!(literal(r"a\b'c"), r"E'a\\b''c'");
     }
 
     #[test]
