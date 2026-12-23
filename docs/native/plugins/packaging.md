@@ -331,11 +331,11 @@ root, read at a pinned commit:
   differ from the release entry.
 - One bad entry is skipped, not the whole catalog. A newer `catalogVersion` is
   refused with "Update SOCode to read this catalog".
-- `socode-gpui plugin release-entry <dir>` prints the entry for the current
-  commit.
+- The store's CI computes the entry (`socode-catalog build`, marketplace.md
+  §5.3).
 
 **Kill list.** A signed JSON list of keys and content hashes, fetched every
-6 hours and cached. A killed plugin is stopped, excluded from every registry,
+hour and cached. A killed plugin is stopped, excluded from every registry,
 and cannot be installed or rolled back to.
 
 **Auto-update.** Off by default for the first catalog release, then

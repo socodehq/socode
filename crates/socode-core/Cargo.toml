@@ -95,6 +95,8 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+# The store client's tests install from a catalog built the real way.
+socode-catalog = { path = "../socode-catalog" }
 # The emulator bridge's tests run the real hub over the fake backend.
 socode-emulator = { path = "../socode-emulator", features = ["fake"] }
 futures-executor = "0.3"

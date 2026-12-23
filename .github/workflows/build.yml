@@ -40,11 +40,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libdbus-1-dev pkg-config
       - run: node --test scripts/native-dependencies.test.mjs scripts/appcast.test.mjs scripts/bundle-macos.test.mjs
-      - run: cargo clippy --manifest-path crates/socode-gpui/Cargo.toml --locked -p socode-core --all-targets --profile native-dev -- -D warnings
+      - run: cargo clippy --manifest-path crates/socode-gpui/Cargo.toml --locked -p socode-core -p socode-plugins -p socode-catalog --all-targets --profile native-dev -- -D warnings
       - uses: taiki-e/install-action@nextest
       # Each test in its own process: tests share process-wide services (the
       # run registry), so in one process one test's leftovers wake the next.
-      - run: cargo nextest run --manifest-path crates/socode-gpui/Cargo.toml --locked -p socode-core --cargo-profile native-dev
+      - run: cargo nextest run --manifest-path crates/socode-gpui/Cargo.toml --locked -p socode-core -p socode-plugins -p socode-catalog --cargo-profile native-dev
 
   desktop:
     name: SOCode (macOS)

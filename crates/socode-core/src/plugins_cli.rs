@@ -20,18 +20,24 @@ use socode_plugins::install;
 use socode_plugins::theme::{self, App, Color, Defaults};
 use socode_plugins::Manifest;
 
+use crate::plugin_catalog;
 use crate::plugins::{self, host_version};
 use crate::store::Store;
 
 pub const USAGE: &str = "usage: socode-gpui plugin <command>
   create <dir> --template theme|editor|script|native-go [--id <id>] [--name <name>]
                                     write a new plugin folder from a template
-  validate <folder>                 check a plugin folder; prints its access and fingerprint
+  validate <folder> [--store]       check a plugin folder; prints its access and fingerprint
+                                    (--store: also what the plugin store asks for)
   inspect <folder>                  validate, plus every contribution and capability
   check [<folder>] [--view <id>] [--scenario <name>]
                                     run a plugin headless and print what its views draw
   list                              installed plugins and development folders
   install <folder> [--approve <fp>] install a folder (content-only plugins need no --approve)
+  search [<text>]                   plugins in the store
+  install <publisher.id>[@<version>] [--approve <fp>]
+                                    install or update a plugin from the store
+  catalog refresh                   fetch the store's catalog now
   enable <key> --approve <fp>       turn a plugin on with the access it was reviewed with
   disable <key>                     turn a plugin off
   uninstall <key>                   remove a plugin and its data
@@ -98,7 +104,7 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
             if skip {
                 skip = false;
             } else if arg.starts_with("--") {
-                skip = true;
+                skip = !matches!(arg.as_str(), "--store" | "--follow");
             } else {
                 out.push(arg.as_str());
             }
@@ -114,7 +120,18 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
         }
         "validate" => {
             let folder = positional.first().ok_or_else(|| fail("usage", USAGE))?;
-            validate(Path::new(folder))
+            let value = validate(Path::new(folder))?;
+            if !rest.iter().any(|a| a == "--store") {
+                return Ok(value);
+            }
+            store_ready(Path::new(folder), value)
+        }
+        "search" => search(database, &positional.join(" ")),
+        "catalog" if positional == ["refresh"] => {
+            let catalog = store_catalog(database)?;
+            catalog.refresh(now(), true).map_err(from_plugin)?;
+            let plugins = catalog.index().map_or(0, |index| index.plugins.len());
+            Ok(json!({ "ok": true, "plugins": plugins }))
         }
         "inspect" => {
             let folder = positional.first().ok_or_else(|| fail("usage", USAGE))?;
@@ -148,8 +165,21 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
         }
         "install" => {
             let folder = positional.first().ok_or_else(|| fail("usage", USAGE))?;
+            let from_store = store_target(folder);
+            let result = match from_store {
+                Some((key, version)) => {
+                    let prepared = store_catalog(database)?
+                        .prepare(key, version, now())
+                        .map_err(from_plugin)?;
+                    let store = open()?;
+                    let outcome = plugin_catalog::finish(&store, prepared, flag("--approve"))
+                        .map_err(from_plugin)?;
+                    Ok(outcome.key)
+                }
+                None => plugins::install_folder(&open()?, Path::new(folder), flag("--approve")),
+            };
             let store = open()?;
-            match plugins::install_folder(&store, Path::new(folder), flag("--approve")) {
+            match result {
                 Ok(key) => {
                     let plugin = plugins::load(&store, Verify::Lockfile)
                         .into_iter()
@@ -303,6 +333,86 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
         }
         _ => Err(fail("usage", USAGE)),
     }
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+fn store_catalog(database: &Path) -> Result<plugin_catalog::Catalog, Failure> {
+    let source = plugin_catalog::official().ok_or_else(|| {
+        fail(
+            "store_unavailable",
+            "this SOCode has no plugin store yet; install from a folder",
+        )
+    })?;
+    Ok(plugin_catalog::Catalog::new(source, data_dir(database)))
+}
+
+/// `publisher.id` or `publisher.id@1.2.0`, unless a folder has that name.
+fn store_target(text: &str) -> Option<(&str, Option<&str>)> {
+    if Path::new(text).exists() {
+        return None;
+    }
+    let (key, version) = match text.split_once('@') {
+        Some((key, version)) => (key, Some(version)),
+        None => (text, None),
+    };
+    socode_plugins::identity::split_key(key)?;
+    Some((key, version))
+}
+
+/// Store plugins whose name, key, tagline or keywords have every word of
+/// `text`.
+fn search(database: &Path, text: &str) -> Result<Value, Failure> {
+    let catalog = store_catalog(database)?;
+    // Without a network the last fetched list still answers.
+    let refreshed = catalog.refresh(now(), false);
+    let index = match (catalog.index(), refreshed) {
+        (Some(index), _) => index,
+        (None, Err(error)) => return Err(from_plugin(error)),
+        (None, Ok(_)) => return Err(fail("catalog_unavailable", "the store has no list")),
+    };
+    let text = text.to_lowercase();
+    let found: Vec<Value> = index
+        .plugins
+        .iter()
+        .filter(|p| {
+            let all = format!(
+                "{} {} {} {}",
+                p.name,
+                p.key,
+                p.tagline,
+                p.keywords.join(" ")
+            );
+            let all = all.to_lowercase();
+            text.split_whitespace().all(|word| all.contains(word))
+        })
+        .map(|p| {
+            json!({
+                "key": p.key,
+                "name": p.name,
+                "tagline": p.tagline,
+                "version": p.version,
+                "publisher": p.publisher,
+                "shelf": p.shelf,
+                "execution": p.execution,
+                "risk": p.risk,
+                "minimumSocode": p.minimum_socode,
+            })
+        })
+        .collect();
+    Ok(json!({ "ok": true, "plugins": found }))
+}
+
+/// `validate --store`: `value`, unless the store would refuse the folder.
+fn store_ready(folder: &Path, value: Value) -> Result<Value, Failure> {
+    let manifest = Manifest::read(folder).map_err(from_plugin)?;
+    let problems = socode_plugins::store::lint(folder, &manifest);
+    if problems.is_empty() {
+        return Ok(value);
+    }
+    Err(fail("store_not_ready", problems.join("\n")))
 }
 
 /// The key of the installed plugin or development folder `target` names.

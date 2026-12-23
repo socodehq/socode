@@ -312,6 +312,8 @@ socode-gpui plugin inspect <dir>
 
 ```
 socode-gpui plugin install <dir | git-url | owner/repo[@ref]> [--ref <ref>] [--approve spf1-…]
+socode-gpui plugin search [<text>]
+socode-gpui plugin install <publisher.id>[@<version>]   install or update from the store
 socode-gpui plugin update <key | --all>
 socode-gpui plugin uninstall <key>
 socode-gpui plugin enable <key> [--approve spf1-…]
@@ -324,10 +326,10 @@ socode-gpui plugin list
 - To publish today: validate, commit the built bundle or binaries, bump
   `version`, tag `v<version>`, push. Anyone can install with
   `owner/repo@v<version>`.
-- With the marketplace (later): `socode-gpui plugin release-entry <dir>`
-  prints the catalog entry for `HEAD` (version, commit, content hash, tier,
-  minimum SOCode, capabilities, contribution summary, native assets with
-  SHA-256) to add to the catalog by pull request.
+- For the store: `socode-gpui plugin validate <dir> --store` also checks what
+  the store asks for (`store.json`, README, CHANGELOG, licence, icon, a
+  reason for each capability, the oldest SOCode the plugin works on). The
+  store's CI computes the catalog entry itself (marketplace.md §5.3).
 - Publish only when the user asks: it uses their Git identity.
 
 ## 9. Approval for agents

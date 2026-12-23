@@ -152,8 +152,9 @@ only.
 
 ### 4.3 `store.json`
 
-Data that matters to the store but not to the running plugin, so editing it
-never changes the content hash or asks for consent again:
+Data that matters to the store but not to the running plugin. It is left out
+of the package, so editing it needs no new version, never changes the content
+hash and never asks for consent again:
 
 ```json
 {
@@ -161,6 +162,7 @@ never changes the content hash or asks for consent again:
   "tagline": "Your Linear issues beside the code.",
   "maintainers": ["acme", "jdoe"],
   "build": { "kind": "npm", "node": "22", "script": "build" },
+  "files": ["dist", "images"],
   "video": { "path": "images/demo.mp4", "poster": "images/demo.png" },
   "support": "https://github.com/acme/linear-issues/issues",
   "pricing": { "model": "free" }
@@ -174,6 +176,9 @@ never changes the content hash or asks for consent again:
   `build`), `go`, `rust`, `zig` (`native` only), each with its pinned
   toolchain version (`"node": "22"`, `"go": "1.23"`). CI images exist only
   for these; anything else asks for a reviewer.
+- `files` lists what ships beside the manifest, README, CHANGELOG, licence
+  and NOTICE. Required with a build (sources and `node_modules` do not ship);
+  without a build, leaving it out ships the whole folder.
 - `maintainers` are GitHub logins; `support` is an `https` URL or a
   `mailto:` address; `video` is MP4 or WebM up to 20 MiB with a poster.
 - Unknown fields are errors (the file is the author's, checked by
@@ -218,7 +223,8 @@ counts and curation reach every SOCode without a release.
 | `featured.json` | curated collections ("Agents", "Themes we like", "New this week"), signed | 1 h |
 | `killlist.json` | keys and content hashes to stop, signed, small | 1 h, also fetched before every automatic install |
 | `capabilities.json` | every capability kind with its consent line, risk group and help text, generated from `Kind::consent_text()` | per app version |
-| `packages/<key>/<contentHash>.tar.zst` | the plugin tree (plus one archive per native target) | immutable |
+| `packages/<key>/<contentHash>.tar.zst` | the plugin tree, without native binaries: those are release assets the manifest pins by SHA-256 (packaging.md §7) | immutable |
+| `root.json`, `roots/<serial>.json` | the current root and the whole chain (§5.1) | 10 min |
 | `images/<key>/<hash>-<size>.webp` | icon and screenshots, resized | immutable |
 
 Summary in `index.json` (about 400 bytes per plugin, so 2 000 plugins are
@@ -309,21 +315,60 @@ Wire format (`socode_plugins::catalog::{signed, trust}`):
 
 ### 5.2 How the app uses it
 
-- `CatalogService` in `socode-core` keeps the last good, verified catalog in
-  `<data>/Plugins/catalog/` and refreshes it when the store opens and every
-  6 hours, off the main thread. With no network the store shows the cache,
-  dated.
+- `socode_core::plugin_catalog` keeps the last good, verified catalog in
+  `<data>/Plugins/catalog/`. While the app runs it fetches the kill list
+  every hour and the rest every 6 hours, off the main thread, the kill list
+  first so a broken index cannot hold it back. With no network the cache
+  answers, and a stopped plugin stays stopped.
+- Without root keys built in (`PINNED_ROOT_KEYS`), the app never contacts
+  the catalog. A development build can use a catalog on this Mac:
+  `SOCODE_PLUGIN_CATALOG_URL` and `SOCODE_PLUGIN_CATALOG_ROOT_KEYS`
+  (base64, comma-separated); release builds ignore both.
 - Install from the catalog = the existing pipeline with a new fetch step:
-  download `packages/<key>/<hash>.tar.zst` (and the target's artifact
-  archive) into staging, unpack with the same limits (2 000 files, 50 MiB,
-  no symlinks, no absolute or `..` paths), then inspect, which refuses a
-  hash, execution or capability list different from the signed release.
+  fetch the plugin's entry and the kill list again, download
+  `packages/<key>/<hash>.tar.zst`, unpack with the same limits (2 000 files,
+  50 MiB, no symlinks, no absolute or `..` paths), refuse a hash, execution
+  or capability list different from the signed release, then download this
+  Mac's native binary and check it against the SHA-256 the manifest pins.
+- Approval: a new content-only plugin is turned on by the install click.
+  Code waits for the user's review. An update that asks for nothing new
+  keeps the approval it had; one that asks for more waits for a review. A
+  plugin the user turned off stays off through updates.
 - Lockfile: `source.kind: "catalog"` with `{ "catalog": "<url>", "serial",
   "publisher" }`; its identity for the access-growth rule is
   `catalog:<url>#<publisher>` (the serial is left out, so an update from the
   same catalog is not a moved source).
 - Several catalogs: the official one is built in; `plugins.catalogs` lists
   others as `{ url, rootKey }` (a company's private store, §10.3).
+
+### 5.3 Publishing
+
+`crates/socode-catalog` is the publishing side: a small program that needs no
+GPUI or Chromium, so a store repository's CI builds it quickly.
+
+```
+socode-catalog keygen --out <file>
+socode-catalog root   --catalog <dir> --sign <key file> --root-key <public> --catalog-key <public>
+socode-catalog lint   <plugins dir> --shelf official|community
+socode-catalog build  <plugins dir> --shelf … --catalog <dir> --previous <dir> --out <dir> --commit <sha>
+```
+
+- `build` writes the folder the server serves. It packs every plugin, adds a
+  release for each new version, signs everything again with a new serial and
+  a 7-day expiry, and then reads its own output the way the app does; a
+  catalog the app would refuse, or an entry it would skip, fails the build.
+- It refuses changed files under a version that is already listed, and a
+  version older than the listed one.
+- Release history comes from the catalog published before (`--previous`),
+  and only from entries a catalog key signed.
+- A plugin whose folder is removed leaves the list; its file stays on the
+  server for copies already installed.
+- The catalog key comes from `SOCODE_CATALOG_KEY` (a secret of the publish
+  environment). Root keys never go to CI: their holders run `root` on their
+  own Macs and commit the signed `roots/<serial>.json`.
+- `catalog/featured.json` and `catalog/killlist.json` in the repository are
+  the unsigned sources of the signed files;
+  `catalog/verified-publishers.json` lists the Verified logins.
 
 ## 6. Submission and review
 
@@ -823,8 +868,7 @@ reference pages, so docs and the app never disagree:
 - `plugin publish`: §6.1.
 - `plugin shot`: offscreen PNGs of every view, used for screenshots and the
   component gallery (design.md §14 follow-up).
-- `plugin release-entry`: the catalog entry the CI will compute
-  (packaging.md §11).
+- `socode-catalog lint` and `build`: what the CI runs (§5.3).
 - Templates for every tier (exist) plus "store-ready" files (`store.json`,
   README skeleton, CHANGELOG, icon placeholder).
 - A `socode_plugins` MCP tool `plugin_publish` that prepares the PR but
@@ -855,7 +899,7 @@ Not built now. What the design keeps open:
 
 | Step | Delivers | Proven by |
 |---|---|---|
-| M1 Catalog | `socode-plugins` (done 2026-12-20): catalog and kill list types, signature chain, release selection, risk level, `reason`, `store.json` and the store lint, real `since` tables and the SOCode floor check (`compat`). Still to do: `socode-core` `CatalogService` and the `catalog` source; R2 + Worker serving static signed files; `socodehq/official-plugins` with CI build and publish | Dracula, Excalidraw and agent-guard installed from the catalog in a release build |
+| M1 Catalog | `socode-plugins` (done 2026-12-20): catalog and kill list types, signature chain, release selection, risk level, `reason`, `store.json` and the store lint, real `since` tables and the SOCode floor check (`compat`). Done 2026-12-23: packages and pinned native binaries, the client (`plugin_catalog`) with kill list, `plugin search`, `plugin install <publisher.id>`, `plugin validate --store`, and the publishing tool (`socode-catalog`, §5.3). Still to do, each with the owner's go-ahead: root keys in `PINNED_ROOT_KEYS`, the `socodehq/official-plugins` repository, R2 and the Worker at `plugins.socode.dev`, a release | Dracula, Excalidraw and agent-guard installed from the catalog in a release build |
 | M2 Store | the native store (§9), the website at `socode.dev/plugins`, deep links, download counts, update checks and auto-update | install from the website button |
 | M3 Community | `socodehq/community-plugins`, store lint, reproducible builds, smoke test runner, AI review note, `plugin publish`, reviewer guide, report button, kill list in use | a first outside author's plugin, reviewed and listed |
 | M4 Accounts | GitHub sign-in, ratings and reviews, verified authors, author page with install charts | — |

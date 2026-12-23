@@ -77,10 +77,16 @@ pub fn consent(store: &Store, key: &str) -> Option<String> {
         .flatten()
 }
 
-/// Records the user's approval of exactly `fingerprint`.
+/// Records the user's approval of exactly `fingerprint`, and turns it on.
 pub fn approve(store: &Store, key: &str, fingerprint: &str) -> Result<(), String> {
-    store.save_setting(&format!("{CONSENT_PREFIX}{key}"), fingerprint)?;
+    keep_consent(store, key, fingerprint)?;
     set_disabled(store, key, false)
+}
+
+/// Carries an approval over to `fingerprint`, for an update that asks for
+/// nothing new. A plugin the user turned off stays off.
+pub(crate) fn keep_consent(store: &Store, key: &str, fingerprint: &str) -> Result<(), String> {
+    store.save_setting(&format!("{CONSENT_PREFIX}{key}"), fingerprint)
 }
 
 pub fn clear_consent(store: &Store, key: &str) -> Result<(), String> {
@@ -216,6 +222,10 @@ pub fn load_stored(stored: &Stored, verify: Verify) -> Vec<Plugin> {
             }
         })
         .collect();
+    crate::plugin_catalog::stop_killed(
+        &mut plugins,
+        &crate::plugin_catalog::cached_kills(&stored.data_dir),
+    );
     apply_requires(&mut plugins);
     plugins
 }

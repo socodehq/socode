@@ -203,7 +203,11 @@ any kind later without a format change. A kind may appear once. `data` and
 | `editor:write` | — | edit open documents; the `editor.save.before` hook | script, native |
 | `browser:read` | — | tabs, URLs, page text of the project's browser | script, native |
 | `browser:open` | — | open pages in the project's browser | script, native |
+| `browser:control` | — | go to pages, click, type and run scripts in the project's browser tabs (0.1.16) | script, native |
 | `db:read` | — | read-only queries on the user's database sources | script, native |
+| `db:write` | — | change data on connections set to Read & write; the user approves each change (0.1.16) | script, native |
+| `agent:control` | — | stop, archive and open agent conversations (0.1.16) | script, native |
+| `workspace:worktrees` | — | create, merge and delete worktrees (0.1.16) | script, native |
 | `app:settings` | — | change the theme; read and change the appearance settings `app.settings` lists | script, native |
 | `agent:transcripts` | — | read agent conversations (`agents.transcript`) | script, native |
 | `plugins:call` | `plugins` | call the services of the plugins listed | script, native |
