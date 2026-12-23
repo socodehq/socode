@@ -1,5 +1,6 @@
 //! Keep the history index independent of the much larger interactive chat state.
 use super::*;
+use socode_core::store::{ProviderSession, SessionHistory};
 
 pub(super) struct Metadata<'a> {
     pub summary: &'a Session,
@@ -116,6 +117,9 @@ pub(super) struct NewSessionDefaults {
     account: socode_core::accounts::Profile,
     access: socode_core::agent::AccessMode,
     effort: Option<String>,
+    /// The provider's own session the first turn resumes
+    /// (`shell/resume_session.rs`).
+    resume: Option<ProviderSession>,
 }
 
 impl NewSessionDefaults {
@@ -129,7 +133,48 @@ impl NewSessionDefaults {
                 .unwrap_or_default(),
             access: crate::conversation::default_access(cx),
             effort: crate::conversation::preferred_effort(kind.id(), cx),
+            resume: None,
         }
+    }
+
+    /// The session starts bound to the provider's session `resume`, so its
+    /// first turn resumes that one instead of opening a new one.
+    pub(super) fn resuming(mut self, resume: Option<ProviderSession>) -> Self {
+        self.resume = resume;
+        self
+    }
+
+    /// What the provider kept of the session this one resumes, for its
+    /// transcript; `None` for a new session and when its file cannot be read. It
+    /// reads a file that can be large: off the UI thread, and before the
+    /// store is taken.
+    pub(super) fn resumed_history(&self) -> Option<SessionHistory> {
+        socode_core::store::read_provider_session(self.resume.as_ref()?)
+    }
+
+    /// `create`, then the earlier turns of the session it resumes as its
+    /// transcript, under the name the provider gave the session. What cannot
+    /// be saved is left out of the summary too: without the rows the chat
+    /// is empty, and it resumes all the same.
+    pub(super) fn create_with_history(
+        self,
+        store: &mut socode_core::store::Store,
+        cwd: &str,
+        worktree_cwd: Option<String>,
+        history: Option<SessionHistory>,
+    ) -> Result<(Session, socode_core::agent::Settings), String> {
+        let (mut summary, settings) = self.create(store, cwd, worktree_cwd)?;
+        if let Some(history) = history.filter(|history| !history.rows.is_empty())
+            && store.write_rows(summary.id, 0, &history.rows).is_ok()
+        {
+            summary.has_messages = true;
+            if let Some(title) = history.title
+                && store.title(summary.id, &title).is_ok()
+            {
+                summary.title = title;
+            }
+        }
+        Ok((summary, settings))
     }
 
     /// Create the session and save its starting settings.
@@ -145,8 +190,16 @@ impl NewSessionDefaults {
             account,
             access,
             effort,
+            resume,
         } = self;
-        let summary = store.create(kind.id(), cwd)?;
+        let mut summary = store.create(kind.id(), cwd)?;
+        if let Some(ProviderSession { id, .. }) = resume {
+            store.provider_id(summary.id, &id)?;
+            // Its own title, so the first message does not rename it.
+            summary.title = format!("Resumed {}", id.chars().take(8).collect::<String>());
+            store.title(summary.id, &summary.title)?;
+            summary.provider_id = Some(id);
+        }
         let mut settings = new_session_settings(
             store
                 .desktop_preferences()

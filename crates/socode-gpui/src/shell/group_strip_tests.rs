@@ -505,6 +505,7 @@ fn settings_bring_the_title_row_back_over_the_strips(cx: &mut TestAppContext) {
     assert!(bounds(cx, format!("group-strip-{d}")).is_some());
     window
         .update(cx, |shell, w, cx| {
+            shell.workspace.preferences.settings_placement = "window".into();
             assert!(shell.strips_are_titlebar(cx));
             shell.open_settings(crate::settings::Section::General, w, cx);
             assert!(!shell.strips_are_titlebar(cx));

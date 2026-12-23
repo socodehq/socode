@@ -73,6 +73,33 @@ pub(crate) struct SprintPrefs {
     /// ("Hide Sprint" in the mode menu).
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub hidden: BTreeSet<String>,
+    /// Empty lanes stay open (the lane menu's "Fold empty lanes" off).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub show_empty_lanes: bool,
+    /// View id → the view's rules turned off here (the view filter menu).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub skipped_rules: BTreeMap<String, SkippedRules>,
+}
+
+/// A monday view's rules the board leaves out, by [`Rule::key`]; the
+/// view's name finds them on boards whose views get new ids (as a pin).
+///
+/// [`Rule::key`]: socode_core::integrations::views::Rule::key
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct SkippedRules {
+    pub name: String,
+    pub rules: BTreeSet<String>,
+}
+
+/// The rules turned off for `view` (by id, else by name).
+pub(crate) fn skipped_rules<'a>(
+    prefs: &'a SprintPrefs,
+    view: &BoardView,
+) -> Option<&'a BTreeSet<String>> {
+    (prefs.skipped_rules.get(&view.id))
+        .or_else(|| (prefs.skipped_rules.values()).find(|s| s.name == view.name))
+        .map(|s| &s.rules)
 }
 
 /// A monday view pinned as a board's default: its id, and its name for
@@ -215,6 +242,11 @@ impl Filters {
                 return false;
             }
         }
+        self.narrows(card, me)
+    }
+
+    /// Whether `card` stays under everything but the search.
+    pub(crate) fn narrows(&self, card: &Card, me: Option<&str>) -> bool {
         if self.mine && !me.is_some_and(|me| card.people_ids.iter().any(|id| id == me)) {
             return false;
         }

@@ -78,6 +78,8 @@ fn the_rail_lists_chats_above_the_projects_and_keeps_it(cx: &mut TestAppContext)
                 .position(|row| *row == ProjectRailRow::Heading("Projects"))
                 .unwrap();
             assert!(at < heading);
+            // Chats has its own heading, right above its card.
+            assert_eq!(rows[at - 1], ProjectRailRow::Heading(crate::chats::NAME));
             assert_eq!(rows.iter().filter(|row| **row == chats).count(), 1);
 
             shell.archive_project(CHATS, window, cx);

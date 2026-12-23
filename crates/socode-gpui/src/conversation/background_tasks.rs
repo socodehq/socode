@@ -65,7 +65,16 @@ fn shell_command(task: &BackgroundTask) -> Option<&str> {
 }
 
 impl Conversation {
-    pub(super) fn set_background(&mut self, tasks: Vec<BackgroundTask>, cx: &mut Context<Self>) {
+    pub(super) fn set_background(
+        &mut self,
+        mut tasks: Vec<BackgroundTask>,
+        cx: &mut Context<Self>,
+    ) {
+        // A command run without a description is described by its own text,
+        // line breaks included; the header and the rows have one line for it.
+        for task in &mut tasks {
+            task.description = one_line(&task.description);
+        }
         let animate = !cx.reduce_motion();
         for task in &tasks {
             if !self.background.tasks.iter().any(|old| old.id == task.id) {
@@ -97,8 +106,9 @@ impl Conversation {
     }
 
     /// While the agent has shell commands running in the background, looks
-    /// for the ports they listen on. A command that serves on a port is a
-    /// server the agent left for the user: it moves to a terminal tab.
+    /// for the ports they listen on, which their rows show. Nothing moves to
+    /// a terminal tab by itself: moving restarts the command, and a test or
+    /// a build may open a port for a moment too.
     fn watch_ports(&mut self, cx: &mut Context<Self>) {
         if !self
             .background
@@ -140,10 +150,9 @@ impl Conversation {
                                 continue;
                             }
                             if this.background.ports.get(&id) != Some(&ports) {
-                                this.background.ports.insert(id.clone(), ports);
+                                this.background.ports.insert(id, ports);
                                 changed = true;
                             }
-                            this.hand_over(&id, cx);
                         }
                         if changed {
                             cx.notify();
@@ -166,9 +175,9 @@ impl Conversation {
             && !self.background.handed.contains(&task.id)
     }
 
-    /// Stops the agent's backgrounded command `id` and starts it again in
-    /// a terminal tab of the dock, where the user keeps it: the agent's turn
-    /// no longer waits on it.
+    /// Asked for with the row's button: stops the agent's backgrounded
+    /// command `id` and starts it again in a terminal tab of the dock, where
+    /// the user keeps it: the agent's turn no longer waits on it.
     pub(super) fn hand_over(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(task) = self.background.tasks.iter().find(|t| t.id == id).cloned() else {
             return;
@@ -384,8 +393,8 @@ impl Conversation {
                     move || format!("background-handover-{id}")
                 })
                 .role(Role::Button)
-                .aria_label("Move to terminal")
-                .tooltip(crate::theme::tip("Move to terminal"))
+                .aria_label("Move to terminal (restarts the command)")
+                .tooltip(crate::theme::tip("Move to terminal (restarts the command)"))
                 .size(px(22.))
                 .flex_shrink_0()
                 .rounded_md()
@@ -922,6 +931,11 @@ fn live_clock(id: &str, started_at: u64) -> impl IntoElement {
     )
 }
 
+/// `text` with every run of spaces and line breaks as one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn first_line(command: &str) -> &str {
     command
         .lines()
@@ -1128,6 +1142,79 @@ mod tests {
             visual.debug_bounds("background-details-dev").is_some(),
             "stop does not toggle the row"
         );
+    }
+
+    #[gpui::test]
+    fn a_description_of_several_lines_keeps_its_row_one_line_high(cx: &mut TestAppContext) {
+        let (window, _) = busy_conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                cx.set_reduce_motion(true);
+                let mut script = task("script", false);
+                script.description =
+                    "python3 - <<'E'\np='tasks.rs'\n\ns=open(p).read()\nfor…".into();
+                view.set_background(vec![task("dev", false), script], cx);
+                assert_eq!(
+                    view.background.tasks[1].description,
+                    "python3 - <<'E' p='tasks.rs' s=open(p).read() for…"
+                );
+            })
+            .unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        let plain = visual.debug_bounds("background-task-dev").unwrap();
+        let script = visual.debug_bounds("background-task-script").unwrap();
+        assert_eq!(script.size.height, plain.size.height);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn a_command_that_listens_on_a_port_stays_with_the_agent(cx: &mut TestAppContext) {
+        use std::os::unix::process::CommandExt;
+        // The port scan reads real processes: a shell under this one that
+        // looks like an agent's CLI, running a command that listens.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let command = format!("/usr/bin/nc -l 127.0.0.1 {port}");
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg0("claude")
+            .args(["-c", &format!("{command}; true")])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        cx.executor().allow_parking();
+        let (window, received) = busy_conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                let mut dev = task("dev", false);
+                dev.command = Some(command);
+                view.set_background(vec![dev], cx);
+            })
+            .unwrap();
+        let mut ports = None;
+        for _ in 0..100 {
+            cx.executor().advance_clock(PORT_POLL);
+            cx.run_until_parked();
+            ports = window
+                .update(cx, |view, _, _| view.background.ports.get("dev").cloned())
+                .unwrap();
+            if ports.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = std::net::TcpStream::connect(("127.0.0.1", port));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(ports, Some(vec![port]), "its row says the port");
+        assert!(received.try_recv().is_err(), "nothing stops the task");
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.background.handing_over.is_empty());
+                assert!(view.can_hand_over(&view.background.tasks[0]));
+            })
+            .unwrap();
     }
 
     #[gpui::test]

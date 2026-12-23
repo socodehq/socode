@@ -9,7 +9,7 @@ mod files;
 mod filters;
 mod floating;
 mod host;
-mod html;
+pub(crate) mod html;
 mod memory_ui;
 mod notifications;
 mod overview;
@@ -164,21 +164,21 @@ impl EventEmitter<Changed> for Monos {}
 impl EventEmitter<TabOpened> for Monos {}
 impl EventEmitter<ShowDetails> for Monos {}
 impl Monos {
-    pub(crate) fn resource_sessions(
-        &self,
-        cx: &App,
-    ) -> Vec<(i64, crate::resource_pressure::SessionInfo)> {
+    /// Its chats, for the Memory panel: id, title, provider, folder and
+    /// whether it is answering.
+    pub(crate) fn memory_sessions(&self, cx: &App) -> Vec<(i64, String, String, String, bool)> {
         self.chats
             .values()
             .chain(self.running.values().map(|r| &r.view))
             .map(|v| {
-                let s = &v.read(cx).summary;
+                let chat = v.read(cx);
+                let s = &chat.summary;
                 (
                     s.id,
-                    crate::resource_pressure::SessionInfo {
-                        title: s.title.clone().into(),
-                        provider: s.provider.clone(),
-                    },
+                    s.title.clone(),
+                    s.provider.clone(),
+                    s.cwd.clone(),
+                    chat.busy,
                 )
             })
             .collect()

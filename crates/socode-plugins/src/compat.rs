@@ -158,7 +158,7 @@ mod tests {
 
     /// The release after the newest tag when the tables were derived;
     /// raise it with each release.
-    const NEXT_RELEASE: &str = "0.1.17";
+    const NEXT_RELEASE: &str = "0.1.22";
 
     fn manifest(engine: &str, capabilities: &str, contributes: &str) -> Manifest {
         Manifest::parse(&format!(
@@ -242,7 +242,7 @@ mod tests {
         assert_eq!(find("manifest field `manifestVersion`"), "0.1.0");
         assert_eq!(find("capability `agent:control`"), "0.1.16");
         assert_eq!(find("capability `storage:own`"), "0.1.0");
-        assert_eq!(find("capability reason"), "0.1.17");
+        assert_eq!(find("capability reason"), "0.1.22");
         assert_eq!(find("contribution `commands`"), "0.1.0");
         assert_eq!(find("contribution `buttons`"), "0.1.16");
         assert_eq!(find("event `worktree.created`"), "0.1.16");
@@ -259,7 +259,7 @@ mod tests {
 
         let min = minimum(&reqs).unwrap();
         assert_eq!(min.what, "capability reason");
-        assert_eq!(min.since.to_string(), "0.1.17");
+        assert_eq!(min.since.to_string(), "0.1.22");
         assert!(minimum(&[]).is_none());
     }
 
@@ -301,7 +301,7 @@ mod tests {
             check_engine(&reason, &BTreeSet::new(), &BTreeSet::new())
                 .unwrap_err()
                 .message,
-            "uses capability reason, added in SOCode 0.1.17; set engines.socode to \">=0.1.17\""
+            "uses capability reason, added in SOCode 0.1.22; set engines.socode to \">=0.1.22\""
         );
 
         let view = manifest(">=0.1.0", "", "");

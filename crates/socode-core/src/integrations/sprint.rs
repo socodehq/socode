@@ -708,6 +708,21 @@ pub fn board_snapshot(
     }
 }
 
+/// The cache name of the cards a tracker filtered to one sprint, when it
+/// asks for them apart from the whole board (monday dev's Tasks board).
+pub fn sprint_cards_key(board: &str, sprint: &str) -> String {
+    format!("sprint-{board}-{sprint}")
+}
+
+/// What the cache holds for the board a sprint view shows: the cards
+/// filtered to its sprint, else the whole board. The filtered ones come
+/// first: the whole board may stop before some of the sprint's cards.
+pub fn cached_board(cache: &Cache, board: &SprintBoard) -> Option<BoardSnapshot> {
+    (board.sprint.as_ref())
+        .and_then(|sprint| cache.json(&sprint_cards_key(&board.board_id, &sprint.id)))
+        .or_else(|| cache.board(&board.board_id))
+}
+
 /// A board's schema: the cached snapshot's, else one cheap request.
 pub fn board_schema(
     client: &(impl Tracker + ?Sized),
@@ -1016,6 +1031,44 @@ pub(crate) mod tests {
         )];
         schema.status_order = vec!["status".into()];
         schema
+    }
+
+    #[test]
+    fn a_sprints_cached_board_prefers_its_own_cards_to_the_whole_board() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path(), Provider::Monday);
+        let snapshot = |items: Vec<WorkItem>| BoardSnapshot {
+            schema: schema("tasks", "Tasks", &[]),
+            items,
+            fetched_at: 0,
+            truncated: false,
+        };
+        let sprint = Sprint {
+            id: "42".into(),
+            name: "Sprint 42".into(),
+            board_id: "sprints".into(),
+            number: None,
+            start: None,
+            end: None,
+            state: SprintState::Active,
+            goal: None,
+        };
+        let tasks = schema("tasks", "Tasks", &[]);
+        let roles = BoardRoles::default();
+        let view = SprintBoard::build(&tasks, &roles, &[], Some(sprint), None, day(2026, 12, 20));
+        assert_eq!(view.board_id, "tasks");
+        assert!(cached_board(&cache, &view).is_none());
+        cache
+            .save_board(&snapshot(vec![item("1", None, vec![])]))
+            .unwrap();
+        assert_eq!(cached_board(&cache, &view).unwrap().items[0].id, "1");
+        cache
+            .save_json(
+                &sprint_cards_key("tasks", "42"),
+                &snapshot(vec![item("2", None, vec![])]),
+            )
+            .unwrap();
+        assert_eq!(cached_board(&cache, &view).unwrap().items[0].id, "2");
     }
 
     #[test]

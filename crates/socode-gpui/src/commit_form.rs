@@ -13,7 +13,7 @@ use crate::{
     input::{self, Input},
     modal,
     popover::{Anchor, Menu, MenuAction, MenuEvent, MenuItem, menu_popover},
-    right_panel::spinner,
+    right_panel::{icon_action, spinner},
     theme::*,
 };
 use gpui::{
@@ -425,6 +425,34 @@ impl CommitForm {
         if !self.collapsed.remove(&key) {
             self.collapsed.insert(key);
         }
+        self.rebuild_rows();
+        cx.notify();
+    }
+    /// Whether any group or folder is closed, and whether any is open: what
+    /// Expand All and Collapse All have left to do.
+    fn foldable(&self) -> (bool, bool) {
+        let mut folds = self.rows.iter().filter_map(|row| match row {
+            Row::Group { open, .. } | Row::Tree(TreeRow::Dir { open, .. }) => Some(*open),
+            Row::Tree(TreeRow::File { .. }) => None,
+        });
+        (folds.clone().any(|open| !open), folds.any(|open| open))
+    }
+    pub(crate) fn expand_all(&mut self, cx: &mut Context<Self>) {
+        self.collapsed.clear();
+        self.rebuild_rows();
+        cx.notify();
+    }
+    /// Closes the groups and every folder in them, so a group opened again
+    /// shows its top folders only.
+    pub(crate) fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.collapsed = group_rows(&self.files, &HashSet::new())
+            .into_iter()
+            .filter_map(|row| match row {
+                Row::Group { key, .. } => Some(format!("g:{key}")),
+                Row::Tree(TreeRow::Dir { key, .. }) => Some(key),
+                Row::Tree(TreeRow::File { .. }) => None,
+            })
+            .collect();
         self.rebuild_rows();
         cx.notify();
     }
@@ -852,6 +880,23 @@ impl CommitForm {
         items.push(MenuItem::Separator);
         let all_checked = self.state(&members) == Check::All;
         items.push(MenuAction::new("check", if all_checked { "Uncheck" } else { "Check" }).into());
+        if matches!(
+            self.rows.get(row),
+            Some(Row::Group { .. } | Row::Tree(TreeRow::Dir { .. }))
+        ) {
+            let (can_expand, can_collapse) = self.foldable();
+            items.push(MenuItem::Separator);
+            items.push(
+                MenuAction::new("expand-all", "Expand All")
+                    .disabled(!can_expand)
+                    .into(),
+            );
+            items.push(
+                MenuAction::new("collapse-all", "Collapse All")
+                    .disabled(!can_collapse)
+                    .into(),
+            );
+        }
         items
     }
 
@@ -926,6 +971,8 @@ impl CommitForm {
                 }
             }
             "check" => self.toggle_files(&members, cx),
+            "expand-all" => self.expand_all(cx),
+            "collapse-all" => self.collapse_all(cx),
             _ => {}
         }
     }
@@ -1196,6 +1243,50 @@ impl CommitForm {
             .when(state == Check::Some, |d| {
                 d.child(div().w(px(7.)).h(px(2.)).rounded(px(1.)).bg(ink))
             })
+    }
+
+    /// Expand All and Collapse All, for the surface's header. None without files.
+    pub(crate) fn fold_buttons(
+        form: &Entity<Self>,
+        surface: Surface,
+        window: &Window,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let this = form.read(cx);
+        if this.rows.is_empty() {
+            return None;
+        }
+        let (can_expand, can_collapse) = this.foldable();
+        let (expand_id, collapse_id) = match surface {
+            Surface::Panel => ("commit-expand-all-panel", "commit-collapse-all-panel"),
+            Surface::Dialog => ("commit-expand-all-dialog", "commit-collapse-all-dialog"),
+        };
+        let expand = icon_action(expand_id, "Expand All", "unfold-vertical", can_expand)
+            .tooltip(tip("Expand All"))
+            .when(can_expand, |d| {
+                d.on_click(window.listener_for(form, |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.expand_all(cx)
+                }))
+            });
+        let collapse = icon_action(collapse_id, "Collapse All", "fold-vertical", can_collapse)
+            .tooltip(tip("Collapse All"))
+            .when(can_collapse, |d| {
+                d.on_click(window.listener_for(form, |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.collapse_all(cx)
+                }))
+            });
+        Some(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(expand)
+                .child(collapse)
+                .into_any_element(),
+        )
     }
 
     /// The file tree, scrolling.
@@ -2291,6 +2382,45 @@ pub(crate) mod tests {
             is_held: false,
             prefer_character_input: false,
         }
+    }
+
+    #[gpui::test]
+    fn collapse_all_closes_groups_and_folders_and_expand_all_opens_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = repo();
+        std::fs::create_dir_all(dir.path().join("docs/deep")).unwrap();
+        std::fs::write(dir.path().join("docs/guide.md"), "x\n").unwrap();
+        std::fs::write(dir.path().join("docs/deep/more.md"), "x\n").unwrap();
+        let window = open(cx, dir.path().to_string_lossy().to_string());
+        settle(cx);
+        window
+            .update(cx, |form, window, cx| {
+                let all = form.rows.len();
+                let checked = form.checked.clone();
+                assert_eq!(form.foldable(), (false, true));
+                assert!(action_ids(form.menu_items(0, cx)).contains(&"collapse-all".to_owned()));
+
+                form.run_menu_action("collapse-all", Surface::Panel, 0, window, cx);
+                assert_eq!(form.rows.len(), 2);
+                assert!(
+                    form.rows
+                        .iter()
+                        .all(|row| matches!(row, Row::Group { open: false, .. }))
+                );
+                assert_eq!(form.foldable(), (true, false));
+                assert_eq!(form.checked, checked);
+
+                // A group opened again still has its folders closed.
+                form.toggle_fold("g:untracked".into(), cx);
+                assert_eq!(form.rows.len(), 4);
+                assert_eq!(form.foldable(), (true, true));
+
+                form.run_menu_action("expand-all", Surface::Panel, 0, window, cx);
+                assert_eq!(form.rows.len(), all);
+                assert_eq!(form.foldable(), (false, true));
+            })
+            .unwrap();
     }
 
     #[gpui::test]

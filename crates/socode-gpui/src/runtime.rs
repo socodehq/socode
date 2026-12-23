@@ -1,7 +1,7 @@
 use socode_core::agent::{Approval, Control, Settings};
 use socode_core::{
     provider::{self, Event, Kind, Request},
-    store::{Session, Store},
+    store::{PendingFork, Session, Store},
     transcript::{Row, Transcript},
 };
 use std::sync::{
@@ -12,6 +12,8 @@ use std::time::Duration;
 pub(crate) mod contributions;
 #[cfg(all(test, unix))]
 mod follow_up_tests;
+#[cfg(all(test, unix))]
+mod fork_tests;
 mod handoff;
 #[cfg(all(test, unix))]
 mod handoff_tests;
@@ -34,6 +36,10 @@ pub(crate) struct Update {
     pub(crate) provider_turn_id: Option<String>,
     pub(crate) turn_ready: bool,
     pub(crate) follow_up_delivered: Vec<String>,
+    /// Messages the provider holds and has not read yet.
+    pub(crate) follow_up_waiting: Vec<String>,
+    /// Waiting messages the provider gave back unread.
+    pub(crate) follow_up_withdrawn: Vec<String>,
     pub(crate) follow_up_refused: Vec<String>,
     pub(crate) follow_up_errors: Vec<(String, String)>,
     pub(crate) delivered: Option<String>,
@@ -48,6 +54,8 @@ pub(crate) struct Update {
     pub(crate) context: Option<socode_core::context::Usage>,
     pub(crate) metrics: Option<socode_core::agent::TurnMetrics>,
     pub(crate) usage_limit: Option<socode_core::usage::Limit>,
+    /// Plan windows the provider reported in this batch.
+    pub(crate) plan_usage: Option<Vec<socode_core::usage::Window>>,
     /// The tasks a yielded turn still waits on, when that changed.
     pub(crate) background: Option<Vec<provider::BackgroundTask>>,
     pub(crate) approvals: Vec<Approval>,
@@ -286,6 +294,8 @@ fn run_turn_using(
     let mut visual_introduction = None;
     let mut prepared_handoff = None;
     let mut handoff_accepted = false;
+    // A forked conversation whose session has not been opened yet.
+    let mut fork_pending = false;
     // SessionReview's recorded turn: its project and id, once the baseline is taken.
     let mut checkpoint: Option<(String, String)> = None;
     let mut created_worktree = None;
@@ -398,6 +408,8 @@ fn run_turn_using(
                 turn_ready: false,
                 follow_up_delivered: Vec::new(),
                 follow_up_refused: Vec::new(),
+                follow_up_waiting: Vec::new(),
+                follow_up_withdrawn: Vec::new(),
                 follow_up_errors: Vec::new(),
                 delivered: settings.mono_message_id.clone(),
                 start,
@@ -410,6 +422,7 @@ fn run_turn_using(
                 context: None,
                 metrics: None,
                 usage_limit: None,
+                plan_usage: None,
                 background: None,
                 approvals: Vec::new(),
                 approvals_resolved: Vec::new(),
@@ -463,6 +476,8 @@ fn run_turn_using(
                     turn_ready: false,
                     follow_up_delivered: Vec::new(),
                     follow_up_refused: Vec::new(),
+                    follow_up_waiting: Vec::new(),
+                    follow_up_withdrawn: Vec::new(),
                     follow_up_errors: Vec::new(),
                     delivered: None,
                     start: transcript.rows.len(),
@@ -475,6 +490,7 @@ fn run_turn_using(
                     context: None,
                     metrics: None,
                     usage_limit: None,
+                    plan_usage: None,
                     background: None,
                     approvals: Vec::new(),
                     approvals_resolved: Vec::new(),
@@ -512,6 +528,8 @@ fn run_turn_using(
                     turn_ready: false,
                     follow_up_delivered: Vec::new(),
                     follow_up_refused: Vec::new(),
+                    follow_up_waiting: Vec::new(),
+                    follow_up_withdrawn: Vec::new(),
                     follow_up_errors: Vec::new(),
                     delivered: None,
                     start: transfer_row,
@@ -524,6 +542,7 @@ fn run_turn_using(
                     context: None,
                     metrics: None,
                     usage_limit: None,
+                    plan_usage: None,
                     background: None,
                     approvals: Vec::new(),
                     approvals_resolved: Vec::new(),
@@ -575,6 +594,8 @@ fn run_turn_using(
                     turn_ready: false,
                     follow_up_delivered: Vec::new(),
                     follow_up_refused: Vec::new(),
+                    follow_up_waiting: Vec::new(),
+                    follow_up_withdrawn: Vec::new(),
                     follow_up_errors: Vec::new(),
                     delivered: None,
                     start: transfer_row,
@@ -587,6 +608,7 @@ fn run_turn_using(
                     context: None,
                     metrics: None,
                     usage_limit: None,
+                    plan_usage: None,
                     background: None,
                     approvals: Vec::new(),
                     approvals_resolved: Vec::new(),
@@ -608,6 +630,28 @@ fn run_turn_using(
                 kind.id().to_uppercase()
             )
         })?;
+        if let Some(fork) = locked(&store)?.pending_fork(summary.id)? {
+            fork_pending = true;
+            // An attempt that never started may have left an id behind.
+            provider_id = None;
+            let cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
+            settings.fork = match fork {
+                PendingFork::Point(point)
+                    if settings.handoff.is_none()
+                        && settings.mono.is_none()
+                        && point.provider == summary.provider
+                        && point.account_id == settings.account.id
+                        // Claude Code finds a session only from its folder.
+                        && (kind != Kind::Claude
+                            || socode_core::files::path_key(&point.cwd)
+                                == socode_core::files::path_key(cwd)) =>
+                {
+                    Some(point)
+                }
+                _ => None,
+            };
+        }
+        let forking = settings.fork.is_some();
         // These providers parse slash arguments themselves. App context before
         // the command would turn it into an ordinary message instead.
         let prompt = settings.prepared_prompt.take().unwrap_or(prompt);
@@ -669,7 +713,7 @@ fn run_turn_using(
             format!("{intro}\n\n{brief}\n\n<local_time>{now}</local_time>\n{prompt}")
         } else if let Some(handoff) = &settings.handoff {
             socode_core::response::wrap_handoff_prompt(&handoff.from, &handoff.brief, &prompt)
-        } else if provider_id.is_none() && turn_start > 0 {
+        } else if provider_id.is_none() && turn_start > 0 && !forking {
             let mut history = String::new();
             for row in transcript.rows[..turn_start]
                 .iter()
@@ -815,6 +859,7 @@ fn run_turn_using(
                 let mut context_changed = false;
                 let mut metrics = None;
                 let mut background = None;
+                let mut plan_usage: Option<Vec<socode_core::usage::Window>> = None;
                 let mut approvals = Vec::new();
                 let mut approvals_resolved = Vec::new();
                 let mut questions = Vec::new();
@@ -823,6 +868,8 @@ fn run_turn_using(
                 let mut turn_ready = false;
                 let mut follow_up_delivered = Vec::new();
                 let mut follow_up_refused = Vec::new();
+                let mut follow_up_waiting = Vec::new();
+                let mut follow_up_withdrawn = Vec::new();
                 let mut follow_up_errors = Vec::new();
                 let mut boundary = false;
                 let mut commands = None;
@@ -839,6 +886,9 @@ fn run_turn_using(
                         Event::Ready => {
                             turn_ready = true;
                             boundary = true;
+                            if std::mem::take(&mut fork_pending) {
+                                locked(&store)?.clear_pending_fork(summary.id)?;
+                            }
                             if prepared_handoff.is_some() && !handoff_accepted {
                                 handoff_accepted = true;
                                 handoff = Some(None);
@@ -888,6 +938,8 @@ fn run_turn_using(
                             accepted_messages.push(message.id.clone());
                             follow_up_delivered.push(message.id);
                         }
+                        Event::FollowUpWaiting(id) => follow_up_waiting.push(id),
+                        Event::FollowUpWithdrawn(id) => follow_up_withdrawn.push(id),
                         Event::FollowUpRefused { id, .. } => follow_up_refused.push(id),
                         Event::FollowUpFailed { id, error } => follow_up_errors.push((id, error)),
                         Event::BeginAssistant => {
@@ -1096,6 +1148,7 @@ fn run_turn_using(
                         Event::Status(text) => status = text,
                         Event::Background(tasks) => background = Some(tasks),
                         Event::UsageLimited(limit) => usage_limit = Some(limit),
+                        Event::Usage(windows) => plan_usage = Some(windows),
                         // Told to the conversation by the provider's listener.
                         Event::RemoteControl(_) | Event::RemoteControlFailed(_) => {}
                         Event::Done => {
@@ -1129,6 +1182,8 @@ fn run_turn_using(
                             turn_ready,
                             follow_up_delivered,
                             follow_up_refused,
+                            follow_up_waiting,
+                            follow_up_withdrawn,
                             follow_up_errors,
                             delivered: None,
                             start,
@@ -1141,6 +1196,7 @@ fn run_turn_using(
                             context: context_changed.then_some(context),
                             metrics,
                             usage_limit: None,
+                            plan_usage,
                             background,
                             approvals,
                             approvals_resolved,
@@ -1164,6 +1220,21 @@ fn run_turn_using(
                 publication_result
             })
         });
+        let result = match result {
+            Err(error)
+                if forking
+                    && fork_pending
+                    && error != "Stopped"
+                    && !cancel.load(Ordering::Relaxed)
+                    && !socode_core::process::shutting_down() =>
+            {
+                locked(&store)?.save_pending_fork(summary.id, &PendingFork::Text)?;
+                Err(format!(
+                    "The session could not be forked: {error}\nSend the message again to continue from the text of this conversation."
+                ))
+            }
+            result => result,
+        };
         if result.is_ok()
             && let Some((fingerprint, rules)) = &mono_fingerprint
         {
@@ -1332,6 +1403,8 @@ fn run_turn_using(
         turn_ready: false,
         follow_up_delivered: accepted_messages,
         follow_up_refused: Vec::new(),
+        follow_up_waiting: Vec::new(),
+        follow_up_withdrawn: Vec::new(),
         follow_up_errors: Vec::new(),
         delivered: initial_delivery,
         start,
@@ -1344,6 +1417,7 @@ fn run_turn_using(
         context: None,
         metrics: None,
         usage_limit: if cancelled { None } else { usage_limit },
+        plan_usage: None,
         background: None,
         approvals: Vec::new(),
         approvals_resolved: Vec::new(),

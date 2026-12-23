@@ -253,7 +253,7 @@ without it:
 ]
 ```
 
-Every capability may carry a `reason` (since 0.1.17), shown under its line
+Every capability may carry a `reason` (since 0.1.22), shown under its line
 on the store page and the consent screen:
 
 ```json
@@ -267,7 +267,7 @@ A reason is one line of 1–160 characters after trimming, with no control
 characters. It is optional for folders and Git; the store requires one per
 capability (marketplace.md §4.4). It is not part of the consent fingerprint:
 rewording or adding a reason never asks again. Using it raises the plugin's
-minimum SOCode to 0.1.17.
+minimum SOCode to 0.1.22.
 
 Kinds scoped by `paths`, `hosts` or `programs` are `script`-only. A
 `native` plugin already reaches the file system, network and processes

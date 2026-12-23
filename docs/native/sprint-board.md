@@ -176,7 +176,8 @@ entry point:
 Entry points: the command palette (**Sprint: Open Board**, **Sprint: Toggle
 My Sprint Panel**, **Sprint: Refresh**, which asks monday.com for the board
 and the panel at once), View → Sprint Board and View → My Sprint in the
-menu bar, the Inbox's "Show on Sprint board" and an old monday note.
+menu bar, the Inbox's "Show on Sprint board", an old monday note, and the
+**Sprint mode** row of Settings → Integrations → Project board.
 
 ## My sprint
 
@@ -237,25 +238,39 @@ Dev tab (docs/native/modes.md).
   `any_of`/`not_any_of` on status label ids, people (`person-<id>`,
   `assigned_to_me`) and groups, `is_empty`/`is_not_empty` on any column,
   text, number and date comparisons, a view's group list and search term.
-  Rules it cannot translate (relative dates, dropdown ids, teams) are
-  skipped and a "Partially applied" chip says so. A tab's context menu
-  pins the view: it opens by default on that board (`SprintPrefs::
-  pinned_views`, keyed by the binding's board, matched by id, else by name
-  so one board per sprint keeps it) and wears a pin glyph.
+  Rules it cannot translate (relative dates, teams) are skipped. The
+  strip ends in a "View filter · N rules" chip (amber when a rule is
+  skipped) that opens the tab's menu, which lists the filter rule by rule
+  as people read it (`ViewFilter::describe`: "Status · is not Done",
+  "Not applied here" on skipped rules, "Any of" over an `or` group). A
+  rule's row turns it off here and back on (`SprintPrefs::skipped_rules`,
+  by view id, else by name, and by `Rule::key`, so editing other rules on
+  monday.com keeps the choice); the chip then reads "2 of 3 rules". The
+  tab's menu also pins the view: it opens by default on that board, comes
+  first in the strip (`SprintPrefs::pinned_views`, keyed by the binding's
+  board, matched by id, else by name so one board per sprint keeps it)
+  and wears a pin glyph.
 - **Toolbar.** Search over titles and IDs (⌘F), Only mine, the assignee
   facepile (a face filters to their cards; "+n" lists the rest), a filter
   menu (priority, type), swimlanes (none, assignee, priority) and the
   backlog panel.
 - **Lanes** follow the status labels (`SprintBoard.lanes`) with their
-  colour, count and points; each folds to a strip. The default order is
+  colour, count and points; each folds to a strip that reads its title
+  and count top to bottom (an SVG, since GPUI lays text out across only). The default order is
   monday's label order (the typed settings' `index`, or
   `labels_positions_v2` in `settings_str`); when monday did not state one,
   a usual workflow (not started and backlog, to do, other, in progress,
   review and test, stuck and blocked, done). Lane headers drag to reorder;
-  a header's menu has Move left, Move right, Fold, Hide lane, the hidden
-  lanes to show again and Reset to monday's order. The arrangement is
-  saved per board by lane title (`SprintPrefs::lanes`); a strip after the
-  lanes lists hidden ones. Cards show ID, title,
+  a header's menu has Move left, Move right, Fold, Fold empty lanes, Hide
+  lane, the hidden lanes to show again and Reset to monday's order. The
+  arrangement is saved per board by lane title (`SprintPrefs::lanes`); a
+  strip after the lanes lists hidden ones. A lane the shown monday view
+  and the toolbar's filters leave empty folds on its own
+  (`SprintBoardView::folded`; the search does not count, and nothing folds
+  while every lane is empty) until opened by hand, and opens again when
+  it has cards; "Fold empty lanes" turns that off
+  (`SprintPrefs::show_empty_lanes`). A card dropped on a strip goes to
+  that lane's end. Cards show ID, title,
   priority, type/epic, due date (red when overdue), subitems, points, people
   and a branch glyph when the card-link store has a chat on them. Arrows
   move the selection, Enter opens it, Escape clears.
@@ -447,6 +462,11 @@ status mapping and the PR write-back. Each tracker keeps its own binding in
 the project's file, so switching back finds the old one; saving one makes
 the project work from it (`ProjectIntegrations::set_binding`). A project
 opens on its tracker, else the first one connected.
+
+For the project in front, a **Sprint mode** row says where Sprint shows and
+has **Show Sprint** (Sprint hidden or never picked: shows it and opens it,
+or the board's picker without a board) or **Open Sprint board** (already on
+the bar). Searching Settings for "sprint" finds the section.
 
 For monday.com the section adds, under the status mapping (a Linear
 team's sprints are its cycles, so it has none of these):

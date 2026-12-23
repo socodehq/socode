@@ -110,7 +110,9 @@ impl Fixture {
         });
         cx.update(|cx| cx.set_reduce_motion(true));
         window
-            .update(cx, |shell, _, _| shell.terminals_in_dock = true)
+            .update(cx, |shell, _, _| {
+                shell.workspace.preferences.terminal_placement = "dock".into()
+            })
             .unwrap();
         cx.refresh().unwrap();
         let visual = VisualTestContext::from_window(window.into(), cx);

@@ -1208,7 +1208,9 @@ impl QuickComposer {
                                 .overflow_hidden()
                                 .child(photo)
                                 .into_any_element(),
-                            None => crate::file_icons::file_type_icon(&label, false, false, 14.),
+                            None => {
+                                crate::file_icons::file_type_icon(&label, path.is_dir(), false, 14.)
+                            }
                         })
                         .children(image_numbers[ix].map(|number| {
                             div()

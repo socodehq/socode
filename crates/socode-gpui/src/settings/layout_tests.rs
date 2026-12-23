@@ -249,6 +249,73 @@ fn the_terminal_page_sets_the_font_size_and_copy_on_select(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_general_page_chooses_what_a_click_on_a_branch_does(cx: &mut TestAppContext) {
+    let window = window(Section::General, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.prefs.branch_click, "checkout", "checkout until chosen");
+        })
+        .unwrap();
+    visual.run_until_parked();
+    for choice in ["actions", "checkout"] {
+        let option = visual
+            .debug_bounds(Box::leak(
+                format!("settings-branch-click-{choice}").into_boxed_str(),
+            ))
+            .unwrap();
+        visual.simulate_click(option.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                assert_eq!(view.prefs.branch_click, choice)
+            })
+            .unwrap();
+    }
+    assert!(
+        model::search("clicking a branch", "")
+            .iter()
+            .any(|r| r.setting == Some("branch-click"))
+    );
+}
+
+#[gpui::test]
+fn the_terminal_page_chooses_where_new_terminals_open(cx: &mut TestAppContext) {
+    let window = window(Section::Terminal, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let changed = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let seen = changed.clone();
+    window
+        .update(visual, |view, _, cx| {
+            assert_eq!(view.prefs.terminal_placement, "tab", "tabs until chosen");
+            cx.subscribe_self(move |_, event: &SettingsEvent, _| {
+                if let SettingsEvent::Changed(prefs) = event {
+                    seen.borrow_mut().push(prefs.terminal_placement.clone());
+                }
+            })
+            .detach();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    for choice in ["dock", "tab"] {
+        let option = visual
+            .debug_bounds(Box::leak(
+                format!("settings-terminal-placement-{choice}").into_boxed_str(),
+            ))
+            .unwrap();
+        visual.simulate_click(option.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                assert_eq!(view.prefs.terminal_placement, choice)
+            })
+            .unwrap();
+    }
+    // The shell hears each choice, so it applies without a restart.
+    assert_eq!(*changed.borrow(), ["dock", "tab"]);
+}
+
+#[gpui::test]
 fn terminal_settings_are_in_the_rail_and_found_by_search(cx: &mut TestAppContext) {
     let _ = cx;
     assert!(Section::ALL.contains(&Section::Terminal));
@@ -849,4 +916,55 @@ fn a_project_can_work_from_a_linear_team_beside_its_monday_board(cx: &mut TestAp
     let (provider, binding) = saved.binding().unwrap();
     assert_eq!((provider, binding.board.as_str()), (Provider::Linear, "t1"));
     assert_eq!(saved.binding_of(Provider::Monday).unwrap().board, "9");
+}
+
+#[gpui::test]
+fn the_project_board_offers_sprint_mode_and_search_finds_it(cx: &mut TestAppContext) {
+    assert!(
+        model::search("sprint", "")
+            .iter()
+            .any(|r| r.setting == Some("monday-project")),
+        "searching sprint finds the project board"
+    );
+    let window = window(Section::Integrations, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let opened = std::rc::Rc::new(RefCell::new(0));
+    let seen = opened.clone();
+    window
+        .update(visual, |view, _, cx| {
+            cx.subscribe_self(move |_, event: &SettingsEvent, _| {
+                if matches!(event, SettingsEvent::OpenSprint) {
+                    *seen.borrow_mut() += 1;
+                }
+            })
+            .detach();
+            view.ctx.cwd = "/work/acme".into();
+            view.selected_project = "/work/acme".into();
+            view.ctx.projects = vec![
+                ("/work/acme".into(), "acme".into()),
+                ("/work/other".into(), "other".into()),
+            ];
+            view.integrations.monday = Some(socode_core::inbox::Status {
+                connected: true,
+                ..Default::default()
+            });
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let button = visual
+        .debug_bounds("settings-open-sprint")
+        .expect("the project in front can show Sprint");
+    visual.simulate_click(button.center(), Default::default());
+    visual.run_until_parked();
+    assert_eq!(*opened.borrow(), 1);
+    // Another project's board: Sprint mode follows the project in front.
+    window
+        .update(visual, |view, _, cx| {
+            view.selected_project = "/work/other".into();
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-open-sprint").is_none());
 }

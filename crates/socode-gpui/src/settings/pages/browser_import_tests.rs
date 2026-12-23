@@ -6,8 +6,8 @@ use gpui::{
     point, size,
 };
 use socode_core::browser::import::{
-    CookieRead, ImportData, ImportError, ImportedCookie, ImportedLogin, LoginRead, SameSite,
-    SourceProfile,
+    BookmarkRead, CookieRead, ImportData, ImportError, ImportedBookmark, ImportedCookie,
+    ImportedLogin, LoginRead, SameSite, SourceProfile, TabRead,
 };
 use std::sync::{Arc, Mutex};
 
@@ -33,6 +33,8 @@ fn profile(browser: SourceBrowser, folder: &str, name: &str) -> SourceProfile {
         dir: format!("/fake/{}/{folder}", browser.id()).into(),
         has_cookies: true,
         has_logins: true,
+        has_bookmarks: true,
+        has_tabs: true,
     }
 }
 
@@ -87,6 +89,40 @@ impl Importer for FakeImporter {
                 }],
                 never_save: vec!["https://never.example".into()],
                 ..Default::default()
+            }),
+            bookmarks: request.bookmarks.then(|| BookmarkRead {
+                bookmarks: vec![
+                    ImportedBookmark::Page {
+                        title: "Mail".into(),
+                        url: "https://mail.example/".into(),
+                    },
+                    ImportedBookmark::Folder {
+                        title: "Work".into(),
+                        children: vec![ImportedBookmark::Page {
+                            title: "Docs".into(),
+                            url: "https://docs.example/".into(),
+                        }],
+                    },
+                ],
+                pages: 2,
+                skipped_unsupported: 1,
+                ..Default::default()
+            }),
+            tabs: request.tabs.then(|| TabRead {
+                tabs: vec![
+                    ImportedTab {
+                        url: "https://a.example/".into(),
+                        title: "A".into(),
+                        pinned: false,
+                    },
+                    ImportedTab {
+                        url: "https://b.example/".into(),
+                        title: "B".into(),
+                        pinned: true,
+                    },
+                ],
+                skipped_unsupported: 1,
+                encrypted: false,
             }),
         })
     }
@@ -161,6 +197,55 @@ fn window_with(
     window
 }
 
+/// The bookmarks the import asked to keep: the user, the browser's name
+/// and the top nodes.
+type BookmarksAsked = Arc<Mutex<Vec<(Option<UserProfileId>, String, usize)>>>;
+
+/// What the import asked to open, and for which browser user.
+type TabsAsked = Arc<Mutex<Vec<(Option<UserProfileId>, Vec<ImportedTab>)>>>;
+
+/// Stands in for the shell: takes the tabs the import asks to open and
+/// answers that all of them were new.
+fn open_tabs_as_the_shell(
+    window: WindowHandle<SettingsView>,
+    visual: &mut VisualTestContext,
+) -> (TabsAsked, gpui::Subscription) {
+    let (tabs, _, subscription) = stand_in_for_the_shell(window, visual);
+    (tabs, subscription)
+}
+
+/// As [`open_tabs_as_the_shell`], and keeps the bookmarks too, answering
+/// that one of them was new.
+fn stand_in_for_the_shell(
+    window: WindowHandle<SettingsView>,
+    visual: &mut VisualTestContext,
+) -> (TabsAsked, BookmarksAsked, gpui::Subscription) {
+    let asked = TabsAsked::default();
+    let kept = BookmarksAsked::default();
+    let subscription = window
+        .update(visual, |_, _, cx| {
+            let (asked, kept) = (asked.clone(), kept.clone());
+            cx.subscribe(&cx.entity(), move |_, _, event, _| match event {
+                crate::settings::SettingsEvent::ImportBrowserTabs { user, tabs, opened } => {
+                    asked.lock().unwrap().push((*user, tabs.clone()));
+                    let _ = opened.try_send(tabs.len());
+                }
+                crate::settings::SettingsEvent::ImportBrowserBookmarks {
+                    user,
+                    source,
+                    bookmarks,
+                    added,
+                } => {
+                    (kept.lock().unwrap()).push((*user, source.clone(), bookmarks.bookmarks.len()));
+                    let _ = added.try_send(Ok(1));
+                }
+                _ => {}
+            })
+        })
+        .unwrap();
+    (asked, kept, subscription)
+}
+
 fn click(visual: &mut VisualTestContext, selector: &'static str) {
     let at = visual
         .debug_bounds(selector)
@@ -188,9 +273,10 @@ fn importing_picks_a_browser_and_reports_what_came_over(cx: &mut TestAppContext)
             let panel = &view.browser_import;
             assert_eq!(panel.browser, Some(SourceBrowser::Chrome));
             assert_eq!(panel.profile.as_deref(), Some("Default"));
-            assert!(panel.cookies && panel.passwords);
+            assert!(panel.cookies && panel.passwords && panel.tabs && panel.bookmarks);
         })
         .unwrap();
+    let (tabs_asked, bookmarks_asked, _shell) = stand_in_for_the_shell(window, visual);
 
     click(visual, "settings-browser-import-browser-arc");
     // Passwords off and on again: the toggles answer.
@@ -205,7 +291,26 @@ fn importing_picks_a_browser_and_reports_what_came_over(cx: &mut TestAppContext)
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].profile.browser, SourceBrowser::Arc);
     assert_eq!(requests[0].profile.folder, "Default");
-    assert!(requests[0].cookies && requests[0].passwords);
+    assert!(requests[0].cookies && requests[0].passwords && requests[0].tabs);
+    assert!(requests[0].bookmarks);
+    // The bookmarks go to the user on screen, with the browser's name.
+    assert_eq!(
+        *bookmarks_asked.lock().unwrap(),
+        [(None, "Arc".to_owned(), 2)]
+    );
+    {
+        // The tabs go to the user on screen, pinned ones marked.
+        let asked = tabs_asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].0, None);
+        let urls: Vec<(&str, bool)> = (asked[0].1.iter())
+            .map(|tab| (tab.url.as_str(), tab.pinned))
+            .collect();
+        assert_eq!(
+            urls,
+            [("https://a.example/", false), ("https://b.example/", true)]
+        );
+    }
     assert_eq!(*importer.written.lock().unwrap(), 2);
     assert_eq!(*importer.saved.lock().unwrap(), 1);
     // Without users nor a project profile: the shared default profile.
@@ -222,6 +327,8 @@ fn importing_picks_a_browser_and_reports_what_came_over(cx: &mut TestAppContext)
                 &[
                     "Cookies: 2 imported, 1 skipped (1 Google)".to_owned(),
                     "Passwords: 1 read (1 new, 0 updated), 1 never-save sites".to_owned(),
+                    "Bookmarks: 1 added, 1 already there, 1 skipped (not web pages)".to_owned(),
+                    "Tabs: 2 opened, 1 skipped (not web pages)".to_owned(),
                 ]
             );
             assert!(
@@ -236,6 +343,23 @@ fn importing_picks_a_browser_and_reports_what_came_over(cx: &mut TestAppContext)
             .debug_bounds("settings-browser-import-status")
             .is_some()
     );
+
+    // Tabs alone: nothing else is asked for, and nothing else is written.
+    click(visual, "settings-toggle-browser-import-cookies");
+    click(visual, "settings-toggle-browser-import-passwords");
+    click(visual, "settings-toggle-browser-import-bookmarks");
+    click(visual, "settings-browser-import-run");
+    let requests = importer.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[1].cookies && !requests[1].passwords && requests[1].tabs);
+    assert!(!requests[1].bookmarks);
+    assert_eq!(bookmarks_asked.lock().unwrap().len(), 1);
+    assert_eq!(tabs_asked.lock().unwrap().len(), 2);
+    assert_eq!(*importer.written.lock().unwrap(), 2);
+    // With the tabs off too there is nothing to import.
+    click(visual, "settings-toggle-browser-import-tabs");
+    click(visual, "settings-browser-import-run");
+    assert_eq!(importer.requests.lock().unwrap().len(), 2);
 }
 
 #[gpui::test]
@@ -306,6 +430,7 @@ fn an_import_goes_into_the_browser_user_chosen_the_one_on_screen_at_first(cx: &m
         .add_user("Work", crate::modes::BrowseTint::Blue)
         .unwrap();
     browse.switch_user(work).unwrap();
+    let work_user = browse.users()[work].profile;
     let work_profile = crate::browser::Profile::Isolated("user-profile-2".into());
     let importer = Arc::new(FakeImporter::default());
     let context = SettingsContext {
@@ -324,11 +449,14 @@ fn an_import_goes_into_the_browser_user_chosen_the_one_on_screen_at_first(cx: &m
             assert_eq!(view.import_target(), work_profile)
         })
         .unwrap();
+    let (tabs_asked, _shell) = open_tabs_as_the_shell(window, visual);
     click(visual, "settings-browser-import-run");
     assert_eq!(
         importer.cookies_into.lock().unwrap().as_slice(),
         std::slice::from_ref(&work_profile)
     );
+    // The tabs open as that user's too.
+    assert_eq!(tabs_asked.lock().unwrap()[0].0, Some(work_user));
     assert_eq!(*importer.logins_into.lock().unwrap(), [work_profile]);
     // The first user, from the select: Chromium's default profile.
     click(visual, "settings-select-browser-import-into-user");
@@ -343,4 +471,6 @@ fn an_import_goes_into_the_browser_user_chosen_the_one_on_screen_at_first(cx: &m
         importer.logins_into.lock().unwrap().last(),
         Some(&crate::browser::Profile::Default)
     );
+    let first_user = browse.users()[0].profile;
+    assert_eq!(tabs_asked.lock().unwrap()[1].0, Some(first_user));
 }

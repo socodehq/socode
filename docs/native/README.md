@@ -104,6 +104,16 @@ Create worktree**, or the composer's "New worktree".
 
 Design notes: [worktrees.md](worktrees.md).
 
+## Branches
+
+The branches popup opens from the branch name in the footer or the Changes
+header, and from **Git → Branches…**. A click on a branch checks it out; its
+`›` or a right click opens its actions (checkout, new branch, rebase, merge,
+star, rename, delete). With **Settings → General → Clicking a branch** on
+**Show actions**, a click, Enter and → open those actions instead, Checkout
+first, ← and Esc go back, and a ⌘-click (Ctrl-click off macOS) still checks
+out at once.
+
 ## Warm agents
 
 An agent that answered keeps running so the next message starts at once.
@@ -118,6 +128,13 @@ its shells, warm agents and pages and release its loaded chats. Its chats,
 tabs and settings stay, and **Wake project** on its sleep screen brings it
 back. See
 [Sleeping projects](project-sleep.md).
+
+## Memory
+
+The footer's **Memory** item is a status dot (memory pressure) and SOCode's
+total; its panel shows what each project runs and what it uses, offers what
+can safely go (idle agents, unused projects, leftovers) and measures disk
+usage on request. See [Memory](memory.md).
 
 ## Develop
 
@@ -278,6 +295,11 @@ On Windows, the terminal prefers PowerShell 7 (`pwsh.exe`), then Windows
 PowerShell (`powershell.exe`), with `COMSPEC`/`cmd.exe` as the fallback. A `SHELL`
 environment variable pointing to an installed native executable overrides this
 order. Missing executables and Unix-only shell paths are ignored.
+
+Settings open in a dialog over the workspace, so the chat, terminal or diff
+stays in view. Settings → General → Settings open in → Full window opens them in
+its place instead; the choice (`settings_placement`: `dialog` or `window`)
+applies the next time Settings open.
 
 Provider CLI paths can be changed in Settings → Providers. CLI authentication
 continues to use each provider's existing sign-in.

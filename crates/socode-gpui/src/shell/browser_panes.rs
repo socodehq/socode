@@ -136,8 +136,9 @@ impl Shell {
         })
     }
 
-    /// A new page as a tab of the focused group (the router decides), for
-    /// the focused session's project. Without `url` its address field takes
+    /// A new page for the focused session's project: right of the only pane,
+    /// or a tab of the focused group once there are more (the router
+    /// decides). Without `url` its address field takes
     /// the keyboard.
     pub(super) fn new_browser_pane(
         &mut self,
@@ -156,8 +157,8 @@ impl Shell {
             return;
         };
         let pane = self.create_browser_pane(owner, url.unwrap_or_default());
-        self.place_or_open(pane, OpenIn::default(), cx);
         self.pane_motion = None;
+        self.place_or_open(pane, OpenIn::default(), cx);
         self.fit_sidebar(cx);
         self.open_browser_pane(pane, window, cx);
     }
@@ -561,7 +562,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn pages_are_tabs_of_the_focused_group_and_popups_stack_behind_their_opener(
+    fn a_page_splits_the_only_pane_then_pages_and_popups_stack_as_tabs(
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -570,11 +571,24 @@ mod tests {
             .update(cx, |shell, window, cx| {
                 shell.open(session, window, cx);
                 let tabs = shell.workspace.tabs.len();
-                // A new page joins the chat's group instead of a title tab
-                // of its own.
+                // The chat is the only pane: the page opens right of it, in
+                // the same title tab.
+                shell.new_browser_pane(Some("http://localhost:5173/".into()), window, cx);
+                let first = shell.workspace.active.unwrap();
+                assert!(shell.workspace.browser_panes.contains_key(&first));
+                assert_eq!(shell.workspace.group_tabs(session), [session]);
+                let layout = shell
+                    .workspace
+                    .layout(shell.workspace.tab_of(first).unwrap());
+                assert_eq!(
+                    layout,
+                    leaf(session).split_pane(session, SplitDir::Right, first)
+                );
+
+                // With two panes, a page joins the focused one's group.
+                shell.open(session, window, cx);
                 shell.new_browser_pane(Some("http://localhost:5173/".into()), window, cx);
                 let page = shell.workspace.active.unwrap();
-                assert!(shell.workspace.browser_panes.contains_key(&page));
                 assert_eq!(shell.workspace.group_tabs(session), [session, page]);
                 assert_eq!(
                     shell.workspace.tab_of(page),
@@ -597,7 +611,11 @@ mod tests {
                 assert_eq!(tabs[..2], [session, page]);
                 let background = tabs[2];
                 assert_eq!(shell.workspace.active, Some(page));
-                assert_eq!(shell.workspace.layout(page).leaf_ids(), [page]);
+                let shown = |shell: &super::super::Shell, pane| {
+                    let tab = shell.workspace.tab_of(pane).unwrap();
+                    shell.workspace.layout(tab).leaf_ids()
+                };
+                assert_eq!(shown(shell, page), [page, first]);
 
                 // One in front goes between the opener and that one, and is
                 // shown.
@@ -614,7 +632,7 @@ mod tests {
                     shell.workspace.group_tabs(page),
                     [session, page, front, background]
                 );
-                assert_eq!(shell.workspace.layout(front).leaf_ids(), [front]);
+                assert_eq!(shown(shell, front), [front, first]);
                 assert_eq!(
                     shell.workspace.browser_panes[&front].url,
                     "http://localhost:5173/b"
@@ -647,7 +665,7 @@ mod tests {
                 );
                 let tabs = shell.workspace.group_tabs(opener);
                 let popup = *tabs.last().unwrap();
-                assert_eq!(tabs, [session, opener, popup]);
+                assert_eq!(tabs, [opener, popup]);
                 assert_eq!(shell.workspace.active, Some(opener));
                 assert_eq!(
                     shell.workspace.browser_panes[&popup].url,

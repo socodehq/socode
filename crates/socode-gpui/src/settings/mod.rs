@@ -47,11 +47,27 @@ use crate::{
     theme::*,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
-    MouseMoveEvent, Role, ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*,
-    px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
+    MouseButton, MouseMoveEvent, Role, ScrollHandle, SharedString, Subscription, Task, Window,
+    actions, div, prelude::*, px,
 };
 use std::{cell::RefCell, collections::HashMap, time::Duration};
+
+actions!(settings, [FindSetting]);
+
+/// ⌘F (Ctrl+F) puts the cursor in the settings search.
+pub(crate) fn bind(cx: &mut App) {
+    let m = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.bind_keys([KeyBinding::new(
+        &format!("{m}-f"),
+        FindSetting,
+        Some("SettingsView"),
+    )]);
+}
 
 /// What Settings shows about the workspace around it.
 #[derive(Clone, Debug, Default)]
@@ -79,6 +95,8 @@ pub(crate) struct SettingsContext {
     pub inbox_connections: HashMap<String, (bool, String)>,
     /// The monday.com boards the Inbox follows (its `ViewState.monday_boards`).
     pub monday_boards: Vec<String>,
+    /// The mode bar shows Sprint for the project in front (`cwd`).
+    pub sprint_on_bar: bool,
     /// The app database, for the Worktrees page's preferences and metadata.
     pub store: Option<SettingsStore>,
 }
@@ -112,6 +130,7 @@ impl PartialEq for SettingsContext {
             && self.catalogs == other.catalogs
             && self.inbox_connections == other.inbox_connections
             && self.monday_boards == other.monday_boards
+            && self.sprint_on_bar == other.sprint_on_bar
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -132,6 +151,9 @@ pub(crate) enum SettingsEvent {
     MondayBoards(Vec<String>),
     /// A project's `.socode/integrations.json` changed: the Inbox lists again.
     IntegrationsChanged,
+    /// Settings → Integrations "Show Sprint" / "Open Sprint board": the
+    /// project in front's sprint, on the mode bar.
+    OpenSprint,
     Changed(Box<Preferences>),
     Section(Section),
     ChooseBackground,
@@ -152,6 +174,24 @@ pub(crate) enum SettingsEvent {
     Onboard,
     /// Settings → Browser → Users: a change to Browser mode's users.
     BrowserUser(BrowserUserAction),
+    /// Settings → Browser's import read another browser's open tabs: open
+    /// them as `user`'s (`None`: the user on screen) and answer with how
+    /// many were not open already.
+    /// Settings → Browser's import read another browser's bookmarks: keep
+    /// them as `user`'s pinned tabs and Favorites (`source` is the browser's
+    /// name, for the folder they go in), and
+    /// answer with how many were added or why none could be.
+    ImportBrowserBookmarks {
+        user: Option<socode_browser::profiles::UserProfileId>,
+        source: String,
+        bookmarks: socode_core::browser::import::BookmarkRead,
+        added: async_channel::Sender<Result<usize, String>>,
+    },
+    ImportBrowserTabs {
+        user: Option<socode_browser::profiles::UserProfileId>,
+        tabs: Vec<socode_core::browser::import::ImportedTab>,
+        opened: async_channel::Sender<usize>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -754,36 +794,40 @@ impl SettingsView {
                     .items_center()
                     .gap(px(6.))
                     .map(|d| if in_title_bar { d.pr_4() } else { d.pr_2() })
-                    .when(self.section == Section::Appearance, |d| {
-                        d.child(
-                            div()
-                                .id("restore-defaults")
-                                .role(Role::Button)
-                                .aria_label("Restore defaults")
-                                .flex()
-                                .flex_shrink_0()
-                                .items_center()
-                                .gap(px(6.))
-                                .rounded_md()
-                                .px_2()
-                                .py_1()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .text_color(content(0.5))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                                .child(
-                                    icon("rotate-ccw", 14.)
-                                        .text_color(gpui::transparent_black())
-                                        .map(|i| i.text_color(content(0.5))),
-                                )
-                                .child("Restore defaults")
-                                .on_click(cx.listener(|this, _, _, cx| this.restore_defaults(cx))),
-                        )
-                    })
+                    .children(self.restore_button(cx))
                     .children(search),
             )
             .into_any_element()
+    }
+
+    /// Appearance's Restore defaults, for the header of the page on screen.
+    pub(crate) fn restore_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (self.section == Section::Appearance).then(|| {
+            div()
+                .id("restore-defaults")
+                .role(Role::Button)
+                .aria_label("Restore defaults")
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(6.))
+                .rounded_md()
+                .px_2()
+                .py_1()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(content(0.5))
+                .cursor_pointer()
+                .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                .child(
+                    icon("rotate-ccw", 14.)
+                        .text_color(gpui::transparent_black())
+                        .map(|i| i.text_color(content(0.5))),
+                )
+                .child("Restore defaults")
+                .on_click(cx.listener(|this, _, _, cx| this.restore_defaults(cx)))
+                .into_any_element()
+        })
     }
 
     /// Moves the highlighted search result; false while no results show.
@@ -805,6 +849,15 @@ impl SettingsView {
 
     /// The settings search: atop the settings nav, or in the header while
     /// the nav is collapsed.
+    pub(crate) fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.search.focus_handle(cx), cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search.focus_handle(cx).is_focused(window)
+    }
+
     pub(crate) fn search_field(&mut self, in_nav: bool, cx: &mut Context<Self>) -> AnyElement {
         let results = model::search(&self.search_query, cx.compositor_name());
         let open = !self.search_query.trim().is_empty();
@@ -998,13 +1051,17 @@ impl SettingsView {
     }
 }
 
+/// What the nav's Back to app does.
+pub(crate) type NavBack = Box<dyn Fn(&mut Window, &mut App)>;
+
 /// SettingsNav: the rail body while Settings is open. The search heads it,
-/// the pages scroll beneath, and Back to app sits at the bottom.
+/// the pages scroll beneath, and Back to app sits at the bottom, unless there
+/// is no `back` (the Settings dialog, which has a close button).
 pub(crate) fn nav(
     section: Section,
     search: AnyElement,
     select: impl Fn(Section, &mut Window, &mut App) + Clone + 'static,
-    back: impl Fn(&mut Window, &mut App) + 'static,
+    back: Option<NavBack>,
 ) -> AnyElement {
     let row = |id: SharedString, label: &'static str, path: &'static str, active: bool| {
         div()
@@ -1106,7 +1163,7 @@ pub(crate) fn nav(
                 }))
                 .into_any_element(),
         )
-        .child(
+        .children(back.map(|back| {
             div()
                 .flex_shrink_0()
                 .flex()
@@ -1157,8 +1214,8 @@ pub(crate) fn nav(
                                 .child("Back to app"),
                         )
                         .on_click(move |_, window, cx| back(window, cx)),
-                ),
-        )
+                )
+        }))
         .into_any_element()
 }
 
@@ -1193,6 +1250,9 @@ impl Render for SettingsView {
                 &self.focus
             })
             .key_context("SettingsView")
+            .on_action(cx.listener(|this, _: &FindSetting, window, cx| {
+                this.focus_search(window, cx);
+            }))
             .size_full()
             .min_w_0()
             .min_h_0()

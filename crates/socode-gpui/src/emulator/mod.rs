@@ -788,6 +788,22 @@ impl EmulatorView {
         .detach();
     }
 
+    /// The device this view shows, for the Memory panel: its id (a
+    /// simulator's UDID or an Android serial), its name and whether it is iOS.
+    pub(crate) fn memory_device(&self) -> Option<(String, String, bool)> {
+        let session = self.hub.session_for(&self.worktree)?;
+        Some((
+            session.device.to_string(),
+            session.name.clone(),
+            session.platform == Platform::Ios,
+        ))
+    }
+
+    /// Shut down, as the toolbar's button does; for the Memory panel.
+    pub(crate) fn shut_down_from_memory(&mut self, cx: &mut Context<Self>) {
+        self.shut_down(cx);
+    }
+
     /// The toolbar's Shut down button: stop the stream and power the device
     /// off (`ShutdownMode::Force`).
     fn shut_down(&mut self, cx: &mut Context<Self>) {

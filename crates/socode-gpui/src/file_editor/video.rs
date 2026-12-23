@@ -95,6 +95,10 @@ impl Video {
             let clipped = bounds.intersect(&window.content_mask().bounds).map(|v| v * zoom);
             let bounds = bounds.map(|v| v * zoom);
             let mut host = host.borrow_mut();
+            if crate::modal::native_views_hidden(window) {
+                if let Some(host) = host.as_ref() { crate::monos::html::hide_clip(&host.clip); }
+                return;
+            }
             if clipped.size.width <= gpui::px(0.) || clipped.size.height <= gpui::px(0.) {
                 if let Some(host) = host.as_ref() { host.clip.setHidden(true); }
                 return;

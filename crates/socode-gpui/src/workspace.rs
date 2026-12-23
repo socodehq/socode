@@ -1970,6 +1970,19 @@ impl Workspace {
         (group.tabs.iter().copied())
             .find(|member| *member != id && self.leaf_tab(*member).is_some())
     }
+    /// The tabs of `id`'s group, most recently shown first, `id` leading;
+    /// the ones without a recency follow in strip order.
+    pub fn group_recent_tabs(&self, id: i64) -> Vec<i64> {
+        let tabs = self.group_tabs(id);
+        let mru = self.group_of(id).map(|ix| self.groups[ix].mru.as_slice());
+        let mut recent = vec![id];
+        for tab in mru.unwrap_or_default().iter().chain(&tabs) {
+            if tabs.contains(tab) && !recent.contains(tab) {
+                recent.push(*tab);
+            }
+        }
+        recent
+    }
     /// The tab that takes over when `id` closes: the group's most recently
     /// used other tab, else its right neighbour, else its left one.
     pub fn group_mru_next(&self, id: i64) -> Option<i64> {
@@ -2704,6 +2717,22 @@ mod tests {
         assert!(s.add_to_group(4, 1, None, false));
         assert!(s.add_to_group(5, 4, None, false));
         s
+    }
+    #[test]
+    fn recent_tabs_lead_and_the_rest_follow_in_strip_order() {
+        let mut s = stacked();
+        assert_eq!(s.group_tabs(1), [1, 5, 4]);
+        // Tabs added hidden queue behind the shown one as they came.
+        assert_eq!(s.group_recent_tabs(1), [1, 4, 5]);
+        s.show(5);
+        assert_eq!(s.group_recent_tabs(5), [5, 1, 4]);
+        // Recency is not saved: after a restart the strip's order follows.
+        s.groups[0].mru.clear();
+        assert_eq!(s.group_recent_tabs(4), [4, 1, 5]);
+        // A leaf without a group is alone.
+        let mut plain = Workspace::default();
+        plain.open(7);
+        assert_eq!(plain.group_recent_tabs(7), [7]);
     }
     #[test]
     fn a_hidden_tab_is_open_through_its_group_but_not_a_leaf() {

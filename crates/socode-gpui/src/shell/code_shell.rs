@@ -66,7 +66,7 @@ impl Shell {
     /// whose page is a native view drawn over the window's own content, nor
     /// over Settings.
     pub(super) fn code_overlays(&self, cx: &App) -> Vec<gpui::AnyView> {
-        if self.browser_mode() || self.settings.is_some() {
+        if self.browser_mode() || self.settings_in_front() {
             return Vec::new();
         }
         crate::code_shell::overlays::views(cx)
@@ -294,11 +294,9 @@ impl Shell {
         done(pane);
     }
 
-    /// The running work dialog, where the features' processes are listed.
+    /// The footer's Memory panel, where the features' processes are listed.
     pub(crate) fn open_running_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.resources
-            .update(cx, |monitor, cx| monitor.open(window, cx));
-        cx.notify();
+        self.memory.update(cx, |panel, cx| panel.open(window, cx));
     }
 
     // Dock tabs.

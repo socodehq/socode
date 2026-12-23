@@ -29,16 +29,11 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// `file-history/<id>/`. The transcript is copied last: it is what `--resume`
 /// looks for, so a partial copy is never mistaken for a complete one.
 fn transfer_claude(from: &Path, to: &Path, id: &str) -> Result<(), String> {
-    let name = format!("{id}.jsonl");
-    let project = std::fs::read_dir(from.join("projects"))
-        .ok()
-        .and_then(|projects| {
-            projects
-                .flatten()
-                .map(|entry| entry.path())
-                .find(|dir| dir.join(&name).is_file())
-        })
+    let transcript = (claude_transcripts(from, id).into_iter().next())
         .ok_or("Could not find the Claude conversation to carry over")?;
+    let project = transcript
+        .parent()
+        .ok_or("Invalid Claude project directory")?;
     let dest_project = to.join("projects").join(
         project
             .file_name()
@@ -50,8 +45,45 @@ fn transfer_claude(from: &Path, to: &Path, id: &str) -> Result<(), String> {
         &from.join("file-history").join(id),
         &to.join("file-history").join(id),
     )?;
-    copy_durable(&project.join(&name), &dest_project.join(&name))
+    let name = transcript.file_name().unwrap_or_default();
+    copy_durable(&transcript, &dest_project.join(name))
         .map_err(|e| format!("Could not carry the Claude conversation over: {e}"))
+}
+
+/// The transcripts of the Claude session `id` under the Claude home `home`,
+/// by folder name: one for each folder a session of that id ran in.
+fn claude_transcripts(home: &Path, id: &str) -> Vec<PathBuf> {
+    let name = format!("{id}.jsonl");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(home.join("projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path().join(&name))
+        .filter(|file| file.is_file())
+        .collect();
+    files.sort();
+    files
+}
+
+/// The files `profile`'s Claude Code keeps the session `id` in.
+pub(super) fn claude_session_files(profile: &Profile, id: &str) -> Vec<PathBuf> {
+    match (validate_thread_id(id), profile.home(Kind::Claude)) {
+        (Ok(()), Ok(home)) => claude_transcripts(&home, id),
+        _ => Vec::new(),
+    }
+}
+
+/// The rollout `profile`'s Codex keeps the thread `id` in, and whether it is
+/// an archived one.
+pub(super) fn codex_session_file(profile: &Profile, id: &str) -> Option<(PathBuf, bool)> {
+    validate_thread_id(id).ok()?;
+    let home = profile.home(Kind::Codex).ok()?;
+    [("sessions", false), ("archived_sessions", true)]
+        .into_iter()
+        .find_map(|(root, archived)| {
+            let file = find_thread(&home.join(root), id).ok().flatten()?;
+            Some((file, archived))
+        })
 }
 
 fn copy_tree(source: &Path, dest: &Path) -> Result<(), String> {

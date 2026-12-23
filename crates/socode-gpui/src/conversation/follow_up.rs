@@ -8,6 +8,9 @@ pub(super) struct FollowUps {
     pub motion: super::composer_shelf::Motion,
     pub persisted: u64,
     pub sending: Option<String>,
+    /// Steers the provider holds and has not read yet, in the order sent.
+    /// They stay in the saved queue until it reads them.
+    pub waiting: Vec<String>,
     pub requested: Option<String>,
     pub continuations: std::collections::VecDeque<String>,
     pub resuming: bool,
@@ -50,7 +53,99 @@ impl Conversation {
             ..Default::default()
         }
     }
+    /// Whether a queued message shows in the chat rather than in the queue
+    /// card: the agent has it, or gets it as soon as it is saved.
+    fn waits_in_chat(&self, message: &Message, cx: &gpui::App) -> bool {
+        if self.follow_ups.waiting.contains(&message.id) {
+            return true;
+        }
+        self.busy
+            && !self.stopping
+            && self.follow_ups.ready
+            && !self.follow_ups.state.paused
+            && self.settings.mono.is_none()
+            && self.settings.pending_provider_switch.is_none()
+            && Kind::from_id(&self.summary.provider).confirms_reading()
+            && message.steer
+            && message.can_steer()
+            && !message.deferred
+            && message.error.is_none()
+            && (self.follow_ups.sending.as_ref() == Some(&message.id)
+                || !self
+                    .questions
+                    .iter()
+                    .any(|(card, _)| card.read(cx).blocks_steering()))
+    }
+    /// Shows the messages the agent has yet to read under its running turn.
+    pub(super) fn sync_waiting(&mut self, cx: &mut Context<Self>) {
+        let waiting = self
+            .follow_ups
+            .state
+            .messages
+            .iter()
+            .filter(|message| self.waits_in_chat(message, cx))
+            .map(|message| crate::transcript::WaitingMessage {
+                id: message.id.clone(),
+                text: message.text.trim().to_owned().into(),
+                attachments: message.attachments.clone(),
+                can_take_back: self.follow_ups.waiting.contains(&message.id),
+            })
+            .collect();
+        self.transcript
+            .update(cx, |view, cx| view.set_waiting(waiting, cx));
+    }
+    /// The provider holds the message; the next one can follow it.
+    pub(super) fn follow_up_waiting(&mut self, id: &str) {
+        if self.stopping {
+            return;
+        }
+        if self.follow_ups.sending.as_deref() == Some(id) {
+            self.follow_ups.sending = None;
+        }
+        if self.follow_ups.requested.as_deref() == Some(id) {
+            self.follow_ups.requested = None;
+        }
+        if !self.follow_ups.waiting.iter().any(|waiting| waiting == id) {
+            self.follow_ups.waiting.push(id.to_owned());
+        }
+    }
+    /// Asks the provider for a message it has not read yet.
+    pub(super) fn take_back(&mut self, id: &str) {
+        if let Some(controls) = &self.controls
+            && self.follow_ups.waiting.iter().any(|waiting| waiting == id)
+        {
+            let _ = controls.send(Control {
+                id: id.to_owned(),
+                decision: Decision::Withdraw,
+            });
+        }
+    }
+    /// The provider gave the message back unread: it returns to the composer,
+    /// ahead of whatever was typed since.
+    pub(super) fn follow_up_withdrawn(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.follow_ups.waiting.retain(|waiting| waiting != id);
+        // After Stop the paused queue already has it.
+        if self.stopping {
+            return;
+        }
+        let messages = &mut self.follow_ups.state.messages;
+        let Some(at) = messages.iter().position(|message| message.id == id) else {
+            return;
+        };
+        let mut message = messages.remove(at);
+        let typed = self.input.read(cx).content.to_string();
+        let text = [message.text.trim_end(), typed.as_str()]
+            .into_iter()
+            .filter(|text| !text.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        self.input.update(cx, |input, cx| input.set_text(text, cx));
+        message.attachments.append(&mut self.attachments);
+        self.attachments = message.attachments;
+        self.save_follow_ups(cx);
+    }
     pub(super) fn save_follow_ups(&mut self, cx: &mut Context<Self>) {
+        self.sync_waiting(cx);
         self.follow_ups.state.revision += 1;
         let mut snapshot = self.follow_ups.state.clone();
         let revision = snapshot.revision;
@@ -126,13 +221,22 @@ impl Conversation {
         if invert && self.busy && message.steer {
             self.follow_ups.requested = Some(message.id.clone());
         }
-        self.follow_ups.motion.insert(
-            &message.id,
-            self.follow_ups.state.messages.is_empty(),
-            !cx.reduce_motion(),
-        );
+        if !self.waits_in_chat(&message, cx) {
+            let first = self.queue_card(cx).next().is_none();
+            self.follow_ups
+                .motion
+                .insert(&message.id, first, !cx.reduce_motion());
+        }
         self.follow_ups.state.messages.push(message);
         self.save_follow_ups(cx);
+    }
+    /// The messages the queue card lists.
+    fn queue_card<'a>(&'a self, cx: &'a gpui::App) -> impl Iterator<Item = &'a Message> {
+        self.follow_ups
+            .state
+            .messages
+            .iter()
+            .filter(move |message| !self.waits_in_chat(message, cx))
     }
     pub(super) fn save_message_draft(&mut self, cx: &mut Context<Self>) {
         if self.needs_history_restore() {
@@ -228,6 +332,7 @@ impl Conversation {
         cx.emit(SessionChanged);
     }
     pub(super) fn follow_up_delivered(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.follow_ups.waiting.retain(|waiting| waiting != id);
         if self.follow_ups.sending.as_deref() == Some(id) {
             self.follow_ups.sending = None;
         }
@@ -256,6 +361,8 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) {
         let uncertain = "The turn ended without confirming delivery of this message";
+        // Unread when the turn failed or stopped: they are queued again.
+        self.follow_ups.waiting.clear();
         if let Some(id) = self.mono_ui.sending.take() {
             if steers_settled && kind != Kind::OpenCode {
                 self.release_mono_steer(&id);
@@ -328,6 +435,7 @@ impl Conversation {
         }
     }
     pub(super) fn fail_follow_up(&mut self, id: &str, error: String, cx: &mut Context<Self>) {
+        self.follow_ups.waiting.retain(|waiting| waiting != id);
         if let Some(message) = self
             .follow_ups
             .state
@@ -388,7 +496,13 @@ impl Conversation {
         // for the turn that refused it, so it can only steer a later turn.
         let yielded = !self.background.tasks.is_empty();
         let steers = |m: &Message| m.steer || (yielded && m.can_steer());
-        let messages = &self.follow_ups.state.messages;
+        let messages: Vec<&Message> = self
+            .follow_ups
+            .state
+            .messages
+            .iter()
+            .filter(|message| !self.follow_ups.waiting.contains(&message.id))
+            .collect();
         // Paused queues allow explicit continuations after Stop. During normal
         // delivery a later steer must wait for the deferred turn's receipt.
         let available = if !self.follow_ups.state.paused
@@ -402,16 +516,16 @@ impl Conversation {
             .follow_ups
             .requested
             .as_ref()
-            .and_then(|id| available.iter().find(|m| &m.id == id))
+            .and_then(|id| available.iter().copied().find(|m| &m.id == id))
             .or_else(|| {
                 // An explicit steer may pass the queue. Steering only because
                 // background work is left keeps queue order: the head below
                 // goes, so a message with a mode is never passed.
                 self.busy
-                    .then(|| available.iter().find(|m| m.steer))
+                    .then(|| available.iter().copied().find(|m| m.steer))
                     .flatten()
             })
-            .or_else(|| available.first());
+            .or_else(|| available.first().copied());
         let Some(message) = message.cloned() else {
             return;
         };
@@ -446,10 +560,13 @@ impl Conversation {
                 return;
             }
             if let Some(controls) = &self.controls {
+                let mut steer = message.clone();
+                // It may be read much later than it was sent.
+                steer.sent_at.get_or_insert_with(socode_core::time::now_ms);
                 if controls
                     .send(Control {
                         id: message.id.clone(),
-                        decision: Decision::Steer(message.clone()),
+                        decision: Decision::Steer(steer),
                     })
                     .is_ok()
                 {
@@ -593,65 +710,196 @@ impl Conversation {
     }
     pub(super) fn message_queue(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let width = self.composer_anchor.get().map(|bounds| bounds.size.width);
+        let messages: Vec<Message> = self.queue_card(cx).cloned().collect();
         self.follow_ups.motion.retain(
-            self.follow_ups
-                .state
-                .messages
-                .iter()
-                .map(|message| message.id.as_str()),
+            messages.iter().map(|message| message.id.as_str()),
             !cx.reduce_motion() && width.is_some(),
         );
-        if self.follow_ups.state.messages.is_empty() {
+        if messages.is_empty() {
             return div().into_any_element();
         }
         let card_width = (width.unwrap_or_default() - px(16.)).max(px(0.));
         let row_width = (card_width - px(22.)).max(px(0.));
-        let failed = self
-            .follow_ups
-            .state
-            .messages
-            .iter()
-            .any(|m| m.error.is_some());
+        let failed = messages.iter().any(|m| m.error.is_some());
         let card = composer_shelf::card("message-queue-card", self.classic_layout)
-            .when(self.follow_ups.state.paused && !self.follow_ups.resuming, |d| d.child(
-                div().h(px(28.)).flex().items_center().gap_2().border_b_1().border_color(content(0.1))
-                    .child(icon("queue-pause", 14.))
-                    .child(div().flex_1().min_w_0().truncate().child(if failed { "A message couldn't be sent" } else { "Queue paused because you interrupted" }))
-                    .child(queue_button("queue-resume", if failed { "Retry queue" } else { "Resume queue" }, "queue-play").w_auto().px(px(6.)).gap(px(6.)).child(if failed { "Retry" } else { "Resume" }).on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))))
-            ))
-            .children(self.follow_ups.state.messages.iter().enumerate().map(|(index, message)| {
+            .when(
+                self.follow_ups.state.paused && !self.follow_ups.resuming,
+                |d| {
+                    d.child(
+                        div()
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .border_b_1()
+                            .border_color(content(0.1))
+                            .child(icon("queue-pause", 14.))
+                            .child(div().flex_1().min_w_0().truncate().child(if failed {
+                                "A message couldn't be sent"
+                            } else {
+                                "Queue paused because you interrupted"
+                            }))
+                            .child(
+                                queue_button(
+                                    "queue-resume",
+                                    if failed {
+                                        "Retry queue"
+                                    } else {
+                                        "Resume queue"
+                                    },
+                                    "queue-play",
+                                )
+                                .w_auto()
+                                .px(px(6.))
+                                .gap(px(6.))
+                                .child(if failed { "Retry" } else { "Resume" })
+                                .on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
+                            ),
+                    )
+                },
+            )
+            .children(messages.iter().enumerate().map(|(index, message)| {
                 let id = message.id.clone();
                 let editing = self.follow_ups.edit.as_ref().filter(|edit| edit.id == id);
                 let sending = self.follow_ups.sending.as_ref() == Some(&id);
-                div().id(SharedString::from(format!("queued-{id}"))).role(Role::Group).aria_label(format!("Queued message: {}", message.label())).min_h(px(32.)).flex().items_center().gap(px(10.)).when(index > 0, |d| d.border_t_1().border_color(content(0.05)))
+                div()
+                    .id(SharedString::from(format!("queued-{id}")))
+                    .role(Role::Group)
+                    .aria_label(format!("Queued message: {}", message.label()))
+                    .min_h(px(32.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .when(index > 0, |d| d.border_t_1().border_color(content(0.05)))
                     .child(icon("queue-list", 14.).text_color(content(0.35)))
-                    .map(|row| if let Some(edit) = editing {
-                        row.child(div().flex_1().min_w_0().px(px(6.)).py(px(2.)).rounded_md().border_1().border_color(content(0.3)).bg(content(0.05)).on_action(cx.listener(|this, _: &crate::shell::DismissMenu, window, cx| { this.finish_queue_edit(false, window, cx); cx.stop_propagation(); })).child(edit.input.clone()))
-                            .child(queue_button("queue-save", "Save queued message", "check").on_click(cx.listener(|this, _, window, cx| this.finish_queue_edit(true, window, cx))))
-                            .child(queue_button("queue-cancel", "Cancel queued message edit", "close").on_click(cx.listener(|this, _, window, cx| this.finish_queue_edit(false, window, cx))))
-                    } else {
-                        let (steer, edit, remove) = (id.clone(), id.clone(), id);
-                        row.child(div().flex_1().min_w_0().py_1().child(div().id("queued-message-text").role(Role::Label).aria_label(message.label()).truncate().text_color(content(0.75)).child(message.label())).when_some(message.error.clone(), |d, error| d.child(div().id("queue-error").role(Role::Alert).text_color(gpui::rgb(0xf87171)).child(error))))
-                            .when(Kind::from_id(&self.summary.provider).can_steer(), |d| d.child(queue_button("queue-steer", "Steer queued message", "queue-steer").w_auto().px_2().gap(px(6.)).opacity(if sending { 0.4 } else { 1. }).child("Steer").on_click(cx.listener(move |this, _, _, cx| {
-                                if !sending && let Some(message) = this.follow_ups.state.messages.iter_mut().find(|m| m.id == steer) {
-                                    if !message.can_steer() && this.busy { return; }
-                                    message.steer = true;
-                                    message.error = None;
-                                    this.follow_ups.requested = Some(steer.clone());
-                                    this.save_follow_ups(cx);
-                                }
-                            }))))
-                            .child(queue_button("queue-edit", "Edit queued message", "pencil-edit").opacity(if sending { 0.4 } else { 1. }).on_click(cx.listener(move |this, _, window, cx| { if !sending { this.edit_queued(edit.clone(), window, cx); } })))
-                            .child(queue_button("queue-remove", "Remove queued message", "trash").opacity(if sending { 0.4 } else { 1. }).on_click(cx.listener(move |this, _, _, cx| {
-                                if !sending {
-                                    this.follow_ups.state.messages.retain(|m| m.id != remove);
-                                    this.follow_ups.continuations.retain(|id| id != &remove);
-                                    if this.follow_ups.requested.as_ref() == Some(&remove) { this.follow_ups.requested = this.follow_ups.continuations.front().cloned(); }
-                                    this.save_follow_ups(cx);
-                                }
-                            })))
+                    .map(|row| {
+                        if let Some(edit) = editing {
+                            row.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(content(0.3))
+                                    .bg(content(0.05))
+                                    .on_action(cx.listener(
+                                        |this, _: &crate::shell::DismissMenu, window, cx| {
+                                            this.finish_queue_edit(false, window, cx);
+                                            cx.stop_propagation();
+                                        },
+                                    ))
+                                    .child(edit.input.clone()),
+                            )
+                            .child(
+                                queue_button("queue-save", "Save queued message", "check")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.finish_queue_edit(true, window, cx)
+                                    })),
+                            )
+                            .child(
+                                queue_button("queue-cancel", "Cancel queued message edit", "close")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.finish_queue_edit(false, window, cx)
+                                    })),
+                            )
+                        } else {
+                            let (steer, edit, remove) = (id.clone(), id.clone(), id);
+                            row.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .py_1()
+                                    .child(
+                                        div()
+                                            .id("queued-message-text")
+                                            .role(Role::Label)
+                                            .aria_label(message.label())
+                                            .truncate()
+                                            .text_color(content(0.75))
+                                            .child(message.label()),
+                                    )
+                                    .when_some(message.error.clone(), |d, error| {
+                                        d.child(
+                                            div()
+                                                .id("queue-error")
+                                                .role(Role::Alert)
+                                                .text_color(gpui::rgb(0xf87171))
+                                                .child(error),
+                                        )
+                                    }),
+                            )
+                            .when(Kind::from_id(&self.summary.provider).can_steer(), |d| {
+                                d.child(
+                                    queue_button(
+                                        "queue-steer",
+                                        "Steer queued message",
+                                        "queue-steer",
+                                    )
+                                    .w_auto()
+                                    .px_2()
+                                    .gap(px(6.))
+                                    .opacity(if sending { 0.4 } else { 1. })
+                                    .child("Steer")
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if !sending
+                                                && let Some(message) = this
+                                                    .follow_ups
+                                                    .state
+                                                    .messages
+                                                    .iter_mut()
+                                                    .find(|m| m.id == steer)
+                                            {
+                                                if !message.can_steer() && this.busy {
+                                                    return;
+                                                }
+                                                message.steer = true;
+                                                message.error = None;
+                                                this.follow_ups.requested = Some(steer.clone());
+                                                this.save_follow_ups(cx);
+                                            }
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(
+                                queue_button("queue-edit", "Edit queued message", "pencil-edit")
+                                    .opacity(if sending { 0.4 } else { 1. })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if !sending {
+                                            this.edit_queued(edit.clone(), window, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                queue_button("queue-remove", "Remove queued message", "trash")
+                                    .opacity(if sending { 0.4 } else { 1. })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !sending {
+                                            this.follow_ups
+                                                .state
+                                                .messages
+                                                .retain(|m| m.id != remove);
+                                            this.follow_ups
+                                                .continuations
+                                                .retain(|id| id != &remove);
+                                            if this.follow_ups.requested.as_ref() == Some(&remove) {
+                                                this.follow_ups.requested =
+                                                    this.follow_ups.continuations.front().cloned();
+                                            }
+                                            this.save_follow_ups(cx);
+                                        }
+                                    })),
+                            )
+                        }
                     })
-                    .map(|row| self.follow_ups.motion.row(&message.id, row, row_width, window))
+                    .map(|row| {
+                        self.follow_ups
+                            .motion
+                            .row(&message.id, row, row_width, window)
+                    })
             }));
         composer_shelf::shelf("message-queue")
             .child(self.follow_ups.motion.card(card, card_width, window))
@@ -1359,6 +1607,124 @@ mod tests {
             .update(cx, |view, _, cx| {
                 view.follow_up_delivered(&message.id, cx);
                 assert_eq!(view.follow_ups.state.messages[0].text, "queued");
+            })
+            .unwrap();
+    }
+
+    /// A Claude conversation mid-turn that steers, with two messages sent.
+    fn waiting_conversation(
+        cx: &mut TestAppContext,
+    ) -> (
+        WindowHandle<Conversation>,
+        std::sync::mpsc::Receiver<Control>,
+        [String; 2],
+    ) {
+        let window = conversation(cx);
+        cx.update(|cx| {
+            cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+                prefs.follow_up = "steer".into()
+            })
+        });
+        let (controls, received) = std::sync::mpsc::channel();
+        window
+            .update(cx, |view, _, _| {
+                view.summary.provider = "claude".into();
+                view.busy = true;
+                view.controls = Some(controls);
+                view.follow_ups.ready = true;
+            })
+            .unwrap();
+        let ids = ["first", "second"].map(|text| {
+            window
+                .update(cx, |view, _, cx| {
+                    view.input
+                        .update(cx, |input, cx| input.set_text(text.into(), cx));
+                    view.send(cx);
+                    assert!(
+                        view.queue_card(cx).next().is_none(),
+                        "a steer goes straight to the chat, never through the card"
+                    );
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let control = received
+                .try_recv()
+                .expect("a message must not wait for the one before it to be read");
+            let Decision::Steer(message) = control.decision else {
+                panic!("expected steering")
+            };
+            assert_eq!(message.text, text);
+            assert!(message.sent_at.is_some());
+            window
+                .update(cx, |view, _, cx| {
+                    view.follow_up_waiting(&message.id);
+                    view.pump_follow_ups(cx);
+                    view.sync_waiting(cx);
+                })
+                .unwrap();
+            message.id
+        });
+        assert!(received.try_recv().is_err(), "nothing is sent twice");
+        (window, received, ids)
+    }
+
+    #[gpui::test]
+    fn unread_steers_wait_in_the_chat_and_stay_saved_until_read(cx: &mut TestAppContext) {
+        let (window, _received, [first, _]) = waiting_conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(
+                    view.transcript.read(cx).waiting_texts(),
+                    ["first", "second"]
+                );
+                let saved = locked(&view.store)
+                    .unwrap()
+                    .follow_ups(view.summary.id)
+                    .unwrap();
+                assert_eq!(saved.messages.len(), 2, "a crash must not lose them");
+                view.follow_up_delivered(&first, cx);
+                assert_eq!(view.transcript.read(cx).waiting_texts(), ["second"]);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn stopping_returns_unread_steers_to_the_paused_queue(cx: &mut TestAppContext) {
+        let (window, received, [first, _]) = waiting_conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.stop(cx);
+                assert!(view.transcript.read(cx).waiting_texts().is_empty());
+                assert!(view.follow_ups.state.paused);
+                assert_eq!(view.queue_card(cx).count(), 2);
+                // The provider's answer to the withdrawal can still arrive.
+                view.follow_up_withdrawn(&first, cx);
+                assert_eq!(view.queue_card(cx).count(), 2);
+                assert!(view.input.read(cx).content.is_empty());
+            })
+            .unwrap();
+        assert!(received.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn a_withdrawn_steer_returns_to_the_composer_ahead_of_newer_text(cx: &mut TestAppContext) {
+        let (window, received, [first, _]) = waiting_conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.input
+                    .update(cx, |input, cx| input.set_text("typed since".into(), cx));
+                view.take_back(&first);
+                let control = received.try_recv().unwrap();
+                assert_eq!(control.id, first);
+                assert!(matches!(control.decision, Decision::Withdraw));
+                assert_eq!(
+                    view.transcript.read(cx).waiting_texts().len(),
+                    2,
+                    "the agent may have read it already"
+                );
+                view.follow_up_withdrawn(&first, cx);
+                assert_eq!(view.input.read(cx).content, "first\n\ntyped since");
+                assert_eq!(view.transcript.read(cx).waiting_texts(), ["second"]);
             })
             .unwrap();
     }

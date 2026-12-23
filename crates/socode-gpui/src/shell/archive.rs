@@ -3,16 +3,33 @@
 //! project's "Show archived…", the rail's "Archived projects…" and the
 //! command palette's "Show Archive" on the archive, and its rows open,
 //! archive, unarchive and delete through the same paths as the sidebar's.
-//! Archived worktrees are listed there too.
+//! Archived worktrees are listed there too. Its Claude Code shelf lists the
+//! sessions the project's Claude Code keeps and resumes one
+//! (`resume_session.rs`).
 use super::*;
 use crate::archive_view::{
     self, Archive, ArchiveView, ArchivedProject, ArchivedSession, Scope, Shelf,
 };
+use std::sync::atomic::AtomicBool;
 
 pub(super) struct ArchiveOpen {
     view: Entity<ArchiveView>,
+    /// The project the window was opened for.
+    project: Option<String>,
     restore: Option<FocusHandle>,
+    /// The Claude Code sessions being read for the shelf: given up when the
+    /// window closes or opens for another project.
+    claude: Option<gpui::Task<()>>,
     _events: Subscription,
+}
+
+/// Tells the reading of Claude Code's sessions to stop, once nothing waits
+/// for it.
+struct StopListing(Arc<AtomicBool>);
+impl Drop for StopListing {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl Shell {
@@ -102,6 +119,7 @@ impl Shell {
                 (path, label)
             });
         let archive = self.archive_snapshot(cx);
+        let path = project.as_ref().map(|(path, _)| path.clone());
         let view = cx.new(|cx| ArchiveView::new(project, scope, shelf, archive, cx));
         let events = cx.subscribe_in(
             &view,
@@ -135,6 +153,14 @@ impl Shell {
                         this.open_delete_worktree_dialog(project, path.clone(), window, cx);
                     }
                 }
+                archive_view::Event::ListClaudeCode => this.list_claude_sessions(cx),
+                archive_view::Event::Resume(id) => {
+                    let project = this.archive.as_ref().and_then(|open| open.project.clone());
+                    this.close_archive(window, cx);
+                    if let Some(project) = project {
+                        this.resume_listed(id.clone(), project, window, cx);
+                    }
+                }
                 archive_view::Event::Dismiss => {
                     this.close_archive(window, cx);
                 }
@@ -143,10 +169,56 @@ impl Shell {
         window.focus(&view.focus_handle(cx), cx);
         self.archive = Some(ArchiveOpen {
             view,
+            project: path,
             restore,
+            claude: None,
             _events: events,
         });
+        if shelf == Shelf::ClaudeCode {
+            self.list_claude_sessions(cx);
+        }
         cx.notify();
+    }
+
+    /// Reads, for the open window's Claude Code shelf, the sessions the
+    /// Claude Code of its project's account keeps for the project's
+    /// checkouts and that no session of the app continues: the 200 last
+    /// written, off the UI thread, once for a window and until it closes.
+    fn list_claude_sessions(&mut self, cx: &mut Context<Self>) {
+        let Some((view, project)) = (self.archive.as_ref())
+            .filter(|open| open.claude.is_none())
+            .and_then(|open| Some((open.view.downgrade(), open.project.clone()?)))
+        else {
+            return;
+        };
+        // Those a session continues, and those whose chat is on its way.
+        let known: HashSet<String> = (self.session_summaries.keys())
+            .filter_map(|id| self.session_metadata(*id, cx).summary.provider_id.clone())
+            .chain(self.resuming.iter().cloned())
+            .collect();
+        let account = crate::accounts::get(cx)
+            .map(|center| center.read(cx).selected(Kind::Claude, &project))
+            .unwrap_or_default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = StopListing(stop.clone());
+        let listed = cx.background_executor().spawn(async move {
+            let Ok(home) = account.home(Kind::Claude) else {
+                return Vec::new();
+            };
+            let checkouts = resume_session::checkouts(&project);
+            let folders: Vec<&str> = (checkouts.iter())
+                .map(|checkout| checkout.as_ref().map_or(&*project, |focus| &focus.path))
+                .collect();
+            socode_core::store::list_claude_sessions(&home, &folders, &known, 200, &stop)
+        });
+        let task = cx.spawn(async move |_, cx| {
+            let _stopped = stopped;
+            let sessions = listed.await;
+            let _ = view.update(cx, |view, cx| view.set_claude_sessions(sessions, cx));
+        });
+        if let Some(open) = &mut self.archive {
+            open.claude = Some(task);
+        }
     }
 
     pub(super) fn close_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

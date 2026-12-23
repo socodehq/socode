@@ -2,8 +2,9 @@
 //! between a folder's sessions goes there, in that place; dropped on a
 //! folder's row it goes first in that folder; dropped on the project's own
 //! row or its loose sessions it leaves its folder; a loose session dropped
-//! on another makes a folder of the two; a session of Chats dropped on
-//! another project moves there. A folder moves among the project's folders.
+//! on another does nothing, since only the menu makes folders; a session of
+//! Chats dropped on another project moves there. A folder moves among the
+//! project's folders.
 use super::project_rail::ProjectRailRow;
 use super::*;
 
@@ -39,8 +40,6 @@ pub(super) enum TreeDrop {
     },
     /// Takes the session out of its folder.
     Unfile,
-    /// A new folder of the session and this one.
-    NewFolder(i64),
     /// Moves the conversation to another project.
     Project(String),
     /// Moves the folder before this one, or last with `None`.
@@ -275,13 +274,6 @@ impl Shell {
             (TreeDragItem::Session(id), TreeDrop::Unfile) => {
                 self.update_project_groups(&project, cx, |groups| groups.remove_sessions(&[id]))
             }
-            (TreeDragItem::Session(id), TreeDrop::NewFolder(other)) => {
-                let folder = format!("{:x}", socode_core::time::now_ms() ^ ((id as u64) << 40));
-                self.update_project_groups(&project, cx, |groups| {
-                    groups.create_folder(&[other, id], folder.clone());
-                });
-                self.name_new_folder(&project, folder, window, cx);
-            }
             (TreeDragItem::Session(id), TreeDrop::Project(to)) => {
                 self.move_session_to_project(id, to, window, cx)
             }
@@ -408,24 +400,13 @@ impl Shell {
                     },
                 )
             }
-            Place::Loose {
-                project: p,
-                id: over,
-            } if p == project && *over != id => {
-                if from.is_some() {
-                    Some(TreeTarget {
-                        drop: TreeDrop::Unfile,
-                        mark: TreeMark::Project(p.clone()),
-                        caption: Some("Remove from folder".into()),
-                    })
-                } else {
-                    Some(TreeTarget {
-                        drop: TreeDrop::NewFolder(*over),
-                        mark: TreeMark::Row(TreeRow::Session(*over)),
-                        caption: Some("New folder with both".into()),
-                    })
-                }
-            }
+            // Loose sessions are listed newest first, so one dropped among
+            // them has nowhere to go unless it leaves a folder.
+            Place::Loose { project: p, .. } if p == project => from.is_some().then(|| TreeTarget {
+                drop: TreeDrop::Unfile,
+                mark: TreeMark::Project(p.clone()),
+                caption: Some("Remove from folder".into()),
+            }),
             Place::Project(path) if path == project => from.is_some().then(|| TreeTarget {
                 drop: TreeDrop::Unfile,
                 mark: TreeMark::Project(path.clone()),
@@ -926,21 +907,22 @@ mod tests {
                     .is_none())
                 .unwrap()
         );
-        // A loose session onto another loose one: a folder of the two.
+        // A loose session onto another loose one: nothing changes.
         let from = at(visual, format!("rail-session-{s3}")).center();
         let to = at(visual, format!("rail-session-{a}")).center();
         drag_to(visual, from, to);
-        assert!(visual.debug_bounds("tree-drop-row").is_some());
+        assert!(visual.debug_bounds("tree-drop-row").is_none());
+        let groups = |visual: &mut VisualTestContext| {
+            window
+                .update(visual, |shell, _, _| shell.groups[PROJECT].clone())
+                .unwrap()
+        };
+        let before = groups(visual);
         drop_at(visual, to);
+        assert_eq!(groups(visual), before, "no folder is made");
         window
             .update(visual, |shell, _, _| {
-                let groups = &shell.groups[PROJECT];
-                let folder = groups.folder_of(a).unwrap();
-                assert!(folder.session_ids.contains(&s3));
-                assert!(
-                    shell.folder_dialog.is_some(),
-                    "the new folder is named next"
-                );
+                assert!(shell.folder_dialog.is_none());
             })
             .unwrap();
     }

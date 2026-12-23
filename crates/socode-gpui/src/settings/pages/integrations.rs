@@ -823,6 +823,9 @@ impl SettingsView {
             ),
             vec![tracker],
         )];
+        if let Some(row) = self.sprint_mode_row(provider, cx) {
+            rows.push(row);
+        }
         if !self.tracker_connected(provider) {
             rows.push(note(match provider {
                 Provider::Monday => "Connect monday.com above to choose a board.",
@@ -1229,6 +1232,42 @@ impl SettingsView {
             ));
         }
         rows
+    }
+
+    /// Sprint mode for the project in front: where it shows, and a way there.
+    fn sprint_mode_row(
+        &mut self,
+        provider: Provider,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let on_bar = self.ctx.sprint_on_bar;
+        if self.selected_project != self.ctx.cwd || !(on_bar || self.tracker_connected(provider)) {
+            return None;
+        }
+        let label = if on_bar {
+            "Open Sprint board"
+        } else {
+            "Show Sprint"
+        };
+        let button = secondary_button("settings-open-sprint", label, false, false)
+            .debug_selector(|| "settings-open-sprint".into())
+            .child(label)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenSprint)))
+            .into_any_element();
+        Some(self.row(
+            None,
+            false,
+            "Sprint mode",
+            Some(
+                if on_bar {
+                    "The project's sprint is a kanban on the mode bar, at the bottom of the sidebar."
+                } else {
+                    "Shows the project's sprint as a kanban on the mode bar, at the bottom of the sidebar."
+                }
+                .into(),
+            ),
+            vec![button],
+        ))
     }
 
     fn monday_save_row(&mut self, cx: &mut Context<Self>) -> AnyElement {

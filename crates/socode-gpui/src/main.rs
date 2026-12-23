@@ -79,6 +79,7 @@ mod mcp_panel;
 mod mcp_sign_in;
 #[cfg(target_os = "macos")]
 mod memory_log;
+mod memory_panel;
 mod merge_dialog;
 mod merge_view;
 #[cfg(all(test, target_os = "macos"))]
@@ -119,7 +120,7 @@ mod questions;
 mod quick_composer;
 mod redis_view;
 mod reflow_motion;
-mod resource_pressure;
+mod replace_in_files;
 mod response_actions;
 mod reveal;
 mod review;
@@ -823,6 +824,7 @@ fn main() {
         diff_view::bind(cx);
         diff_window::bind(cx);
         commit_form::bind(cx);
+        inbox::bind(cx);
         fonts::init(cx);
         terminal::bind(cx);
         code_shell::register(cx);
@@ -837,6 +839,7 @@ fn main() {
         app_menu::bind(cx);
         app_update::install(cx);
         usage_footer::bind(cx);
+        memory_panel::bind(cx);
         cx.on_window_closed(|cx, _| {
             if should_quit_after_window_closed(cx) {
                 quit(cx)

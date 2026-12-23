@@ -148,7 +148,7 @@ impl Shell {
         if self.browser_mode() {
             return self.browse_split_panes().0.contains(&pane);
         }
-        self.settings.is_none()
+        !self.settings_fill_window()
             && (self.workspace.active_tab())
                 .is_some_and(|tab| self.workspace.layout(tab).contains(pane))
     }
@@ -200,8 +200,9 @@ impl Shell {
         pane
     }
 
-    /// Shows the page of `pane` (`browser_tab_show`): its tab becomes its
-    /// group's shown one. The keyboard stays where it is while what had it
+    /// Shows the page of `pane` (`browser_tab_show`): hidden behind the only
+    /// pane it splits to its right, else its tab becomes its group's shown
+    /// one. The keyboard stays where it is while what had it
     /// is still on screen.
     pub(super) fn show_agent_browser_page(
         &mut self,
@@ -210,7 +211,20 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let before = self.workspace.active;
-        if self.workspace.tab_of(pane) != self.workspace.active_tab() {
+        let in_front = self.workspace.tab_of(pane) == self.workspace.active_tab();
+        if let Some(visible) = self.workspace.visible_of(pane)
+            && visible != pane
+            && self.page_splits(pane, visible)
+        {
+            let leaves = self.active_leaves();
+            self.pane_motion = None;
+            self.workspace.place(pane, visible, Edge::Right);
+            if in_front {
+                self.begin_pane_motion(leaves, cx);
+            }
+            self.fit_sidebar(cx);
+        }
+        if !in_front {
             self.open_browser_pane(pane, window, cx);
             return;
         }
@@ -1122,6 +1136,49 @@ mod tests {
                     shell.browser_pane_profile(page),
                     crate::browser::Profile::Ephemeral(_)
                 ));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_shown_agent_page_splits_the_only_pane_and_later_ones_are_tabs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, other, session) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, window, cx| {
+                let shown = |shell: &Shell, pane| {
+                    let tab = shell.workspace.tab_of(pane).unwrap();
+                    shell.workspace.layout(tab).leaf_ids()
+                };
+                shell.open(session, window, cx);
+                let open = |shell: &mut Shell, session, cx: &mut Context<Shell>| {
+                    shell.open_agent_browser_page(session, "https://a.test/".into(), false, cx)
+                };
+                let first = open(shell, session, cx);
+                assert_eq!(shown(shell, session), [session], "it waits hidden");
+                shell.show_agent_browser_page(first, window, cx);
+                assert_eq!(shown(shell, session), [session, first]);
+                assert_eq!(shell.workspace.group_tabs(session), [session]);
+                assert_eq!(shell.workspace.active, Some(session), "the chat keeps it");
+                // Showing it again moves nothing.
+                shell.show_agent_browser_page(first, window, cx);
+                assert_eq!(shown(shell, session), [session, first]);
+
+                // Two panes already: a tab of the chat's group.
+                let second = open(shell, session, cx);
+                shell.show_agent_browser_page(second, window, cx);
+                assert_eq!(shown(shell, second), [second, first]);
+                assert_eq!(shell.workspace.group_tabs(second), [session, second]);
+
+                // A page of a title tab that is not in front splits there.
+                shell.open(other, window, cx);
+                let away = open(shell, other, cx);
+                shell.open(session, window, cx);
+                shell.show_agent_browser_page(away, window, cx);
+                assert_eq!(shown(shell, away), [other, away]);
+                assert_eq!(shell.workspace.active, Some(away));
             })
             .unwrap();
     }

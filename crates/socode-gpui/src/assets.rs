@@ -64,6 +64,7 @@ impl AssetSource for Assets {
    "response-note"=>include_bytes!("../assets/hugeicons/response-note.svg"),
    "response-activity"=>include_bytes!("../assets/hugeicons/response-activity.svg"),
    "response-handoff"=>include_bytes!("../assets/hugeicons/response-handoff.svg"),
+   "response-fork"=>include_bytes!("../assets/hugeicons/response-fork.svg"),
    "response-opinion"=>include_bytes!("../assets/hugeicons/response-opinion.svg"),
    "response-metrics"=>include_bytes!("../assets/hugeicons/response-metrics.svg"),
    "close"=>include_bytes!("../assets/close.svg"),
@@ -183,6 +184,9 @@ impl AssetSource for Assets {
    "volume-high"=>include_bytes!("../assets/hugeicons/volume-high.svg"),
    "volume-off"=>include_bytes!("../assets/hugeicons/volume-off.svg"),
    "ghost"=>include_bytes!("../assets/hugeicons/ghost.svg"),
+   // The Memory panel's code-service tile and its Disk usage link.
+   "source-code"=>include_bytes!("../assets/hugeicons/source-code.svg"),
+   "hard-drive"=>include_bytes!("../assets/hugeicons/hard-drive.svg"),
    "arrow-left"=>include_bytes!("../assets/hugeicons/arrow-left.svg"),
    "rotate-ccw"=>include_bytes!("../assets/hugeicons/rotate-ccw.svg"),
    "search-01"=>include_bytes!("../assets/hugeicons/search-01.svg"),

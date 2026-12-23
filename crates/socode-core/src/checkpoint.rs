@@ -951,6 +951,36 @@ fn within_untracked_limit(root: &Path, relative: &[u8]) -> bool {
         .unwrap_or(true)
 }
 
+/// Copies the checkout's own index to `to`, for the sizes and times Git keeps
+/// of files it has already read. False when there is none to use.
+fn seed_index(root: &Path, to: &Path) -> bool {
+    // Files Git is told not to look at would be missed by the snapshot too:
+    // lowercase tags are assumed unchanged, S are skipped.
+    let watched = run_git(root, &["ls-files", "-v", "-z", "--", "."]).is_ok_and(|files| {
+        !files
+            .split(|byte| *byte == 0)
+            .filter_map(|file| file.first())
+            .any(|tag| tag.is_ascii_lowercase() || *tag == b'S')
+    });
+    if !watched {
+        return false;
+    }
+    let Ok(path) = run_git(root, &["rev-parse", "--git-path", "index"]) else {
+        return false;
+    };
+    let path = String::from_utf8_lossy(&path);
+    let copy = || -> std::io::Result<()> {
+        let mut from = std::fs::File::open(root.join(path.trim_end_matches(['\r', '\n'])))?;
+        let modified = from.metadata()?.modified()?;
+        let mut to = std::fs::File::create(to)?;
+        std::io::copy(&mut from, &mut to)?;
+        // Git re-reads files as new as the index, which may have changed
+        // after it was written; a newer copy would hide those changes.
+        to.set_modified(modified)
+    };
+    copy().is_ok()
+}
+
 fn capture_workspace(root: &Path, reference: &str) -> Result<String, String> {
     if run_git(root, &["config", "--bool", "core.sparseCheckout"])
         .ok()
@@ -971,7 +1001,22 @@ fn capture_workspace(root: &Path, reference: &str) -> Result<String, String> {
         )
     };
     if run_git(root, &["rev-parse", "--verify", "HEAD"]).is_ok() {
-        run(&["read-tree", "HEAD"])?;
+        // `--reset` makes the index list HEAD's files, as a plain `read-tree`
+        // does, but keeps what the copy knows about unchanged ones, so the
+        // `add` below reads only files that changed.
+        let seeded = seed_index(root, &index.0)
+            && run(&[
+                "-c",
+                "core.splitIndex=false",
+                "read-tree",
+                "--reset",
+                "HEAD",
+            ])
+            .is_ok();
+        if !seeded {
+            let _ = std::fs::remove_file(&index.0);
+            run(&["read-tree", "HEAD"])?;
+        }
     } else {
         run(&["read-tree", "--empty"])?;
     }

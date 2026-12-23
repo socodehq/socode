@@ -737,6 +737,17 @@ impl BrowserView {
             .unwrap_or_default()
     }
 
+    /// Chromium's id of the renderer process that draws the page's main
+    /// frame (the `--renderer-client-id` it was started with), so the Memory
+    /// panel can count that process as this page's. A frame's identifier is
+    /// `<render process id>-<frame token>`; `None` before the frame exists or
+    /// if the format ever changes.
+    pub fn renderer_client_id(&self) -> Option<u32> {
+        let frame = self.browser.main_frame()?;
+        let identifier = CefString::from(&frame.identifier()).to_string();
+        renderer_client_id(&identifier)
+    }
+
     /// The view of a browser CEF created, with its page's state.
     pub(crate) fn from_browser(browser: Browser, state: &PageState) -> Self {
         // A pointer on macOS and Windows, an X11 window id on Linux.
@@ -1000,5 +1011,33 @@ impl Drop for BrowserView {
         crate::dialogs::set_sealed(self.browser.identifier(), None);
         // SAFETY: dropped once, here; the field is not used again.
         unsafe { ManuallyDrop::drop(&mut self.browser) };
+    }
+}
+
+/// The render process id at the front of a frame identifier
+/// (`<render process id>-<frame token>`).
+fn renderer_client_id(identifier: &str) -> Option<u32> {
+    let (process, token) = identifier.split_once('-')?;
+    if token.is_empty() {
+        return None;
+    }
+    process.parse().ok().filter(|id| *id > 0)
+}
+
+#[cfg(test)]
+mod renderer_id_tests {
+    use super::renderer_client_id;
+
+    #[test]
+    fn the_render_process_id_leads_a_frame_identifier() {
+        assert_eq!(
+            renderer_client_id("7-1A2B3C4D5E6F708192A3B4C5D6E7F801"),
+            Some(7)
+        );
+        assert_eq!(renderer_client_id("12-abc"), Some(12));
+        assert_eq!(renderer_client_id(""), None);
+        assert_eq!(renderer_client_id("abc-def"), None);
+        assert_eq!(renderer_client_id("5-"), None);
+        assert_eq!(renderer_client_id("0-x"), None);
     }
 }

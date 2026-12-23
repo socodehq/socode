@@ -8,6 +8,7 @@ pub(crate) struct Attachment {
     path: Option<PathBuf>,
     mime: SharedString,
     image: bool,
+    folder: bool,
     data: Option<Arc<str>>,
 }
 
@@ -24,6 +25,7 @@ impl Attachment {
             .or_else(|| path.as_ref()?.file_name()?.to_str().map(str::to_owned))
             .unwrap_or_else(|| "Image".into());
         let mime = value["mimeType"].as_str().unwrap_or("").to_owned();
+        let folder = value["kind"] == "folder";
         let image = value["kind"] == "image"
             || mime.starts_with("image/")
             || path
@@ -38,6 +40,7 @@ impl Attachment {
             path,
             mime: mime.into(),
             image,
+            folder,
             data,
         }
     }
@@ -70,6 +73,7 @@ impl Attachment {
                     path: image.path.clone(),
                     mime: image.mime_type.clone().into(),
                     image: true,
+                    folder: false,
                     data: image.data.as_deref().map(Arc::from),
                 });
             }
@@ -411,7 +415,10 @@ impl TranscriptView {
                         .rounded_md()
                         .bg(content(0.06))
                         .child(crate::file_icons::file_type_icon(
-                            &file.name, false, false, 16.,
+                            &file.name,
+                            file.folder,
+                            false,
+                            16.,
                         ))
                         .child(
                             div()

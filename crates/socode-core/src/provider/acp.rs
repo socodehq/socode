@@ -48,6 +48,13 @@ pub(super) struct State {
     mode: Option<&'static str>,
     /// The subagents an Antigravity turn started and still waits on.
     subagents: Vec<BackgroundTask>,
+    /// The `ask_question` calls of an Antigravity turn, by tool call, with
+    /// what the user answered (`None` until then, empty when skipped).
+    asked: HashMap<String, Option<String>>,
+    /// The answers not delivered yet, and the prompt that delivers them once
+    /// the waiting turn ends.
+    answered: Vec<String>,
+    answers: Option<String>,
 }
 
 /// Antigravity ships its ACP server two ways: the standalone
@@ -190,6 +197,8 @@ impl Protocol {
         self.acp.cancelling = true;
         self.acp.deadline = None;
         self.acp.background.clear();
+        self.acp.answered.clear();
+        self.acp.answers = None;
         if matches!(self.request.kind, Kind::Antigravity | Kind::Devin) {
             for (_, (wire, _, _)) in self.approvals.drain() {
                 write_json(
@@ -197,6 +206,12 @@ impl Protocol {
                     json!({"jsonrpc":"2.0","id":wire,"result":{"outcome":{"outcome":"cancelled"}}}),
                 )?;
             }
+        }
+        for (wire, _) in self.close_forms() {
+            write_json(
+                stdin,
+                json!({"jsonrpc":"2.0","id":wire,"result":{"action":"cancel"}}),
+            )?;
         }
         for id in self
             .approvals
@@ -223,6 +238,131 @@ impl Protocol {
             stdin,
             json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.acp.session}}),
         )
+    }
+
+    /// Delivers what the user answered to an `ask_question` call. `agy acp`
+    /// sends no request for the call and takes no reply to it: the call
+    /// waits until its turn ends. So the turn is cancelled once every open
+    /// question has its answer, and the answers lead the next prompt.
+    pub(super) fn acp_answer(
+        &mut self,
+        call: &Value,
+        question: &crate::agent::Question,
+        decision: Decision,
+        stdin: &mut impl Write,
+    ) -> Result<(), String> {
+        if self.acp.stage != Stage::Prompt || self.acp.cancelling {
+            return Ok(());
+        }
+        let answers = match decision {
+            Decision::Answer(answers) => answers,
+            _ => Vec::new(),
+        };
+        let answer = (question.items.iter().zip(&answers))
+            .filter(|(_, answer)| !answer.is_empty())
+            .map(|(item, answer)| format!("{}\n{}", item.prompt, answer.join(", ")))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if let Some(call) = call.as_str() {
+            self.acp.asked.insert(call.into(), Some(answer.clone()));
+        }
+        self.acp.answered.push(answer);
+        self.acp_deliver_answers(stdin)
+    }
+
+    fn acp_deliver_answers(&mut self, stdin: &mut impl Write) -> Result<(), String> {
+        if self.acp.answered.is_empty()
+            || self.questions.values().any(|(_, kind, ..)| kind == "agy")
+        {
+            return Ok(());
+        }
+        let mut answered = std::mem::take(&mut self.acp.answered);
+        answered.retain(|answer| !answer.is_empty());
+        self.acp.answers = Some(if answered.is_empty() {
+            "The user skipped the questions of your ask_question call. The call was closed. Do not ask them again: continue the task on your best judgment.".into()
+        } else {
+            format!(
+                "The user answered your ask_question call. The call was closed to deliver the answers. Do not ask these questions again: continue the task with the answers.\n\n{}",
+                answered.join("\n\n")
+            )
+        });
+        write_json(
+            stdin,
+            json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.acp.session}}),
+        )
+    }
+
+    /// The open `elicitation/create` forms, taken off the questions: their
+    /// wire ids and the events that close their cards.
+    fn close_forms(&mut self) -> Vec<(Value, Event)> {
+        let ids: Vec<_> = (self.questions.iter())
+            .filter(|(_, (_, kind, ..))| kind == "elicitation")
+            .map(|(id, _)| id.clone())
+            .collect();
+        (ids.into_iter())
+            .filter_map(|id| {
+                let (wire, ..) = self.questions.remove(&id)?;
+                if self.visible_question.as_deref() == Some(id.as_str()) {
+                    self.visible_question = None;
+                }
+                Some((wire, Event::QuestionResolved(id)))
+            })
+            .collect()
+    }
+
+    /// ACP's `elicitation/create` in form mode: the agent asks the user to
+    /// fill a flat form, and the reply to the request carries the answers.
+    /// `agy acp` has it for `ask_question` (`q1`, `q1_other`, ...), scoped to
+    /// the tool call, though 1.6.2 never sends it (`acp_answer`).
+    fn acp_elicitation(
+        &mut self,
+        v: &Value,
+        events: &mut Vec<Event>,
+        stdin: &mut impl Write,
+    ) -> Result<(), String> {
+        let params = &v["params"];
+        let reply = |stdin: &mut _, result: Value| {
+            write_json(stdin, json!({"jsonrpc":"2.0","id":v["id"],"result":result}))
+        };
+        if params["mode"].as_str().is_some_and(|mode| mode != "form")
+            || !params["requestedSchema"]["properties"].is_object()
+        {
+            return write_json(
+                stdin,
+                json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32602,"message":"Only form elicitation is supported"}}),
+            );
+        }
+        if self.acp.stage != Stage::Prompt || self.acp.cancelling || self.probe {
+            return reply(stdin, json!({"action":"cancel"}));
+        }
+        let call = params["toolCallId"]
+            .as_str()
+            .or_else(|| params["tool_call_id"].as_str());
+        if let Some(call) = call {
+            match self.acp.asked.get(call) {
+                // Answered already, with the prompt that follows this turn.
+                Some(Some(_)) => return reply(stdin, json!({"action":"cancel"})),
+                // The form takes the place of the card the waiting call got.
+                Some(None) => {
+                    let shown = json!(call).to_string();
+                    if self.questions.remove(&shown).is_some() {
+                        if self.visible_question.as_deref() == Some(shown.as_str()) {
+                            self.visible_question = None;
+                        }
+                        events.push(Event::QuestionResolved(shown));
+                    }
+                    self.acp_deliver_answers(stdin)?;
+                }
+                None => {
+                    self.acp.asked.insert(call.into(), None);
+                }
+            }
+        }
+        let request = json!({
+            "title":params["message"].as_str().filter(|message| !message.trim().is_empty()),
+            "questions":super::questions::form_rows(&params["requestedSchema"], params["message"].as_str()),
+        });
+        self.question(v["id"].clone(), "elicitation", request, events, stdin)
     }
 
     fn acp_waiting(&self) -> bool {
@@ -337,6 +477,9 @@ impl Protocol {
         self.acp.options.clear();
         self.acp.settings_applied = false;
         self.acp.spent_effort = false;
+        self.acp.asked.clear();
+        self.acp.answered.clear();
+        self.acp.answers = None;
         let setup = self.acp.setup.clone();
         self.acp_options(&setup)?;
         self.acp_next(stdin)
@@ -345,6 +488,10 @@ impl Protocol {
         let mut params = json!({"protocolVersion":1,"clientInfo":{"name":"socode","version":env!("CARGO_PKG_VERSION")},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"session":{"configOptions":{"boolean":{}}}}});
         if self.request.kind == Kind::Cursor {
             params["clientCapabilities"]["_meta"] = json!({"parameterizedModelPicker":true});
+        }
+        if self.request.kind == Kind::Antigravity {
+            // `acp_elicitation` serves forms; URL mode is not offered.
+            params["clientCapabilities"]["elicitation"] = json!({"form":{}});
         }
         self.acp_send(Stage::Initialize, "initialize", params, stdin)
     }
@@ -820,6 +967,8 @@ impl Protocol {
                         &mut events,
                         stdin,
                     )?;
+                } else if method == "elicitation/create" {
+                    self.acp_elicitation(&v, &mut events, stdin)?;
                 } else if method == "session/request_permission" {
                     let request = &v["params"];
                     let subject = request.get("subject").unwrap_or(request);
@@ -1134,7 +1283,17 @@ impl Protocol {
                         }
                     }
                 }
-                if self.request.kind == Kind::Hermes
+                // A form nobody answered ends with its turn.
+                events.extend(self.close_forms().into_iter().map(|(_, closed)| closed));
+                if let Some(answers) = self.acp.answers.take() {
+                    // The turn `acp_answer` ended; the answers start the next.
+                    self.acp_send(
+                        Stage::Prompt,
+                        "session/prompt",
+                        json!({"sessionId":self.acp.session,"prompt":[{"type":"text","text":answers}]}),
+                        stdin,
+                    )?;
+                } else if self.request.kind == Kind::Hermes
                     && !self.acp.background.is_empty()
                     && !self.acp.cancelling
                 {
@@ -1259,6 +1418,22 @@ impl Protocol {
                 {
                     call.state = ToolState::Running;
                 }
+                // An answered question ends with its turn (`acp_answer`),
+                // which `agy acp` reports as a failed call.
+                match self.acp.asked.get(id) {
+                    Some(Some(answer)) if !answer.is_empty() => {
+                        call.state = ToolState::Completed;
+                        call.output = answer.clone();
+                    }
+                    Some(Some(_)) => call.state = ToolState::Cancelled,
+                    _ => {}
+                }
+                let asks = self.request.kind == Kind::Antigravity
+                    && tool["name"] == "ask_question"
+                    && tool["status"] == "pending"
+                    && self.acp.stage == Stage::Prompt
+                    && !self.acp.cancelling
+                    && !self.acp.asked.contains_key(id);
                 if subagent {
                     let input = tool.get("rawInput").unwrap_or(&tool["args"]);
                     let text = |key: &str| {
@@ -1291,6 +1466,11 @@ impl Protocol {
                 events.push(Event::Tool(call.clone()));
                 if is_new {
                     self.acp.message += 1;
+                }
+                if asks {
+                    self.acp.asked.insert(id.into(), None);
+                    let input = tool.get("rawInput").unwrap_or(&tool["args"]);
+                    self.tool_question(id, input, events);
                 }
             }
             "usage_update" => {
@@ -1660,7 +1840,8 @@ pub(super) fn respond(
         | Decision::KeepOpen
         | Decision::Answer(_)
         | Decision::Steer(_)
-        | Decision::StopTask => ["reject_once", "reject_always"],
+        | Decision::StopTask
+        | Decision::Withdraw => ["reject_once", "reject_always"],
     };
     let options: Vec<_> = request["options"]
         .as_array()
@@ -2150,6 +2331,390 @@ mod tests {
             .iter()
             .any(|event| matches!(event, Event::Context { .. })));
         assert_eq!(events.last(), Some(&Event::Done));
+    }
+    /// What `agy acp` 1.6.2 sends for `ask_question`: a tool call that waits,
+    /// and no request. The answer ends the turn and leads the next prompt.
+    #[test]
+    fn antigravity_questions_are_asked_and_answered_with_the_next_prompt() {
+        let mut p = protocol(Kind::Antigravity);
+        let (sent, ..) = agy_turn(&mut p);
+        let call = |status: &str| {
+            json!({"method":"session/update","params":{"sessionId":"s","update":{
+                "sessionUpdate": if status == "started" { "tool_call" } else { "tool_call_update" },
+                "toolCallId":"q","name":"ask_question","kind":"other","title":"Run ask_question",
+                "status": if status == "started" { "in_progress" } else { status },
+                "rawInput":{"questions":[
+                    {"question":"Which color?","options":["Red","Blue"],"is_multi_select":false},
+                    {"question":"Which fruits?","options":["Apple","Pear","Plum"],"is_multi_select":true}
+                ]}
+            }}})
+        };
+        let mut out = Vec::new();
+        let asked = |events: &[Event]| {
+            events.iter().find_map(|event| match event {
+                Event::Question(question) => Some(question.clone()),
+                _ => None,
+            })
+        };
+        let events = p.frame(call("started"), &mut out).unwrap();
+        assert_eq!(asked(&events), None);
+        let events = p.frame(call("pending"), &mut out).unwrap();
+        let question = asked(&events).expect("the waiting call asks its questions");
+        let items: Vec<_> = (question.items.iter())
+            .map(|item| (item.prompt.as_str(), item.multiple, item.options.len()))
+            .collect();
+        assert_eq!(
+            items,
+            vec![("Which color?", false, 2), ("Which fruits?", true, 3)]
+        );
+        assert!(question.items.iter().all(|item| item.allow_custom));
+        // The same call reported again asks nothing twice.
+        assert_eq!(asked(&p.frame(call("pending"), &mut out).unwrap()), None);
+        assert!(out.is_empty());
+
+        p.respond(
+            Control {
+                id: question.id.clone(),
+                decision: Decision::Answer(vec![
+                    vec!["Blue".into()],
+                    vec!["Apple".into(), "Plum".into()],
+                ]),
+            },
+            &mut out,
+        )
+        .unwrap();
+        let cancel = last(&mut out);
+        assert_eq!(cancel["method"], "session/cancel");
+        assert_eq!(cancel["params"]["sessionId"], "s");
+        assert!(p.questions.is_empty());
+        // The server fails the call it closed; here it was answered.
+        p.frame(call("failed"), &mut out).unwrap();
+        assert_eq!(p.tools["q"].state, ToolState::Completed);
+        assert_eq!(
+            p.tools["q"].output,
+            "Which color?\nBlue\n\nWhich fruits?\nApple, Plum"
+        );
+        let prompt = sent.last().unwrap();
+        let events = p
+            .frame(
+                json!({"id":prompt["id"],"result":{"stopReason":"cancelled"}}),
+                &mut out,
+            )
+            .unwrap();
+        assert!(!events.contains(&Event::Done));
+        assert!(!p.done);
+        let next = last(&mut out);
+        assert_eq!(next["method"], "session/prompt");
+        let text = next["params"]["prompt"][0]["text"].as_str().unwrap();
+        assert!(text.ends_with("Which color?\nBlue\n\nWhich fruits?\nApple, Plum"));
+        let events = p
+            .frame(
+                json!({"id":next["id"],"result":{"stopReason":"end_turn"}}),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(events.last(), Some(&Event::Done));
+    }
+    /// The form `agy acp` builds for `ask_question`: `q1` with its choices
+    /// and `q1_other` for a typed answer, scoped to the waiting tool call.
+    fn agy_form(id: u64, call: &str) -> Value {
+        json!({"jsonrpc":"2.0","id":id,"method":"elicitation/create","params":{
+            "sessionId":"s","toolCallId":call,"mode":"form","message":"The agent has 2 questions.",
+            "requestedSchema":{"type":"object","properties":{
+                "q1":{"type":"string","title":"Which color?","enum":["Red","Blue"]},
+                "q1_other":{"type":"string","title":"Other","description":"Optional free-form answer to: Which color?"},
+                "q2":{"type":"array","title":"Which fruits?","items":{"type":"string","enum":["Apple","Pear","Plum"]}},
+                "q2_other":{"type":"string","title":"Other","description":"Optional free-form answer to: Which fruits?"}
+            }}
+        }})
+    }
+    #[test]
+    fn antigravity_offers_forms_and_answers_them_in_the_same_turn() {
+        let mut p = protocol(Kind::Antigravity);
+        let mut out = Vec::new();
+        p.acp_start(&mut out).unwrap();
+        assert_eq!(
+            last(&mut out)["params"]["clientCapabilities"]["elicitation"],
+            json!({"form":{}})
+        );
+        let mut p = protocol(Kind::Antigravity);
+        let (sent, ..) = agy_turn(&mut p);
+        // The call waits first, and gets a card of its own.
+        let events = p.frame(json!({"method":"session/update","params":{"sessionId":"s","update":{
+            "sessionUpdate":"tool_call","toolCallId":"c","name":"ask_question","kind":"other",
+            "title":"Run ask_question","status":"pending",
+            "rawInput":{"questions":[{"question":"Which color?","options":["Red","Blue"]}]}
+        }}}), &mut out).unwrap();
+        let card = (events.iter())
+            .find_map(|event| match event {
+                Event::Question(question) => Some(question.id.clone()),
+                _ => None,
+            })
+            .unwrap();
+        // The form replaces it.
+        let events = p.frame(agy_form(7, "c"), &mut out).unwrap();
+        assert!(out.is_empty());
+        assert_eq!(events[0], Event::QuestionResolved(card));
+        let Event::Question(question) = &events[1] else {
+            panic!("expected the form's questions")
+        };
+        assert_eq!(question.title, "The agent has 2 questions.");
+        let items: Vec<_> = (question.items.iter())
+            .map(|item| {
+                let options: Vec<_> = item.options.iter().map(|o| o.label.as_str()).collect();
+                (
+                    item.id.as_str(),
+                    item.prompt.as_str(),
+                    item.multiple,
+                    item.allow_custom,
+                    options,
+                )
+            })
+            .collect();
+        assert_eq!(
+            items,
+            vec![
+                ("q1", "Which color?", false, true, vec!["Red", "Blue"]),
+                (
+                    "q2",
+                    "Which fruits?",
+                    true,
+                    true,
+                    vec!["Apple", "Pear", "Plum"]
+                ),
+            ]
+        );
+        assert_eq!(p.questions.len(), 1);
+        p.respond(
+            Control {
+                id: question.id.clone(),
+                decision: Decision::Answer(vec![
+                    vec!["Green".into()],
+                    vec!["Apple".into(), "Plum".into(), "Fig".into()],
+                ]),
+            },
+            &mut out,
+        )
+        .unwrap();
+        // One reply to the request: no cancelled turn, no second prompt.
+        let text = String::from_utf8(std::mem::take(&mut out)).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        let reply: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(reply["id"], 7);
+        assert_eq!(
+            reply["result"],
+            json!({"action":"accept","content":{
+                "q1_other":"Green","q2":["Apple","Plum"],"q2_other":"Fig"
+            }})
+        );
+        // The call then ends as the server says.
+        p.frame(json!({"method":"session/update","params":{"sessionId":"s","update":{
+            "sessionUpdate":"tool_call_update","toolCallId":"c","name":"ask_question","status":"completed"
+        }}}), &mut out).unwrap();
+        assert_eq!(p.tools["c"].state, ToolState::Completed);
+        let prompt = sent.last().unwrap();
+        let events = p
+            .frame(
+                json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(events.last(), Some(&Event::Done));
+        assert!(out.is_empty());
+
+        // A form that comes before its call keeps the call from asking again.
+        let mut p = protocol(Kind::Antigravity);
+        let _ = agy_turn(&mut p);
+        let events = p.frame(agy_form(8, "d"), &mut out).unwrap();
+        assert!(matches!(events[..], [Event::Question(_)]));
+        let events = p.frame(json!({"method":"session/update","params":{"sessionId":"s","update":{
+            "sessionUpdate":"tool_call","toolCallId":"d","name":"ask_question","status":"pending",
+            "rawInput":{"questions":[{"question":"Which color?","options":["Red","Blue"]}]}
+        }}}), &mut out).unwrap();
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, Event::Question(_))));
+    }
+    #[test]
+    fn forms_take_every_field_type_and_close_when_skipped_or_stopped() {
+        let form = |id: u64, mode: &str| {
+            json!({"jsonrpc":"2.0","id":id,"method":"elicitation/create","params":{
+                "sessionId":"s","mode":mode,"message":"Deploy settings",
+                "requestedSchema":{"type":"object","properties":{
+                    "strategy":{"type":"string","title":"Strategy","oneOf":[
+                        {"const":"fast","title":"Fast","description":"Skips the canary"},
+                        {"const":"safe","title":"Safe"}
+                    ]},
+                    "regions":{"type":"array","title":"Regions","items":{"anyOf":[
+                        {"const":"eu","title":"Europe"},{"const":"us","title":"United States"}
+                    ]}},
+                    "notify":{"type":"boolean","title":"Notify the team?"},
+                    "replicas":{"type":"integer","title":"Replicas"},
+                    "note":{"type":"string","description":"A note for the log"}
+                },"required":["strategy"]}
+            }})
+        };
+        let open = |p: &mut Protocol, id: u64, out: &mut Vec<u8>| match &p
+            .frame(form(id, "form"), out)
+            .unwrap()[..]
+        {
+            [Event::Question(question)] => question.clone(),
+            events => panic!("expected one question, got {events:?}"),
+        };
+        let mut p = protocol(Kind::Antigravity);
+        let (sent, ..) = agy_turn(&mut p);
+        let mut out = Vec::new();
+        let question = open(&mut p, 1, &mut out);
+        let prompts: Vec<_> = (question.items.iter())
+            .map(|item| (item.prompt.as_str(), item.options.len(), item.allow_custom))
+            .collect();
+        assert_eq!(
+            prompts,
+            vec![
+                ("Strategy", 2, false),
+                ("Regions", 2, false),
+                ("Notify the team?", 2, false),
+                ("Replicas", 0, true),
+                ("A note for the log", 0, true),
+            ]
+        );
+        assert_eq!(question.items[0].options[0].description, "Skips the canary");
+        p.respond(
+            Control {
+                id: question.id,
+                decision: Decision::Answer(vec![
+                    vec!["Safe".into()],
+                    vec!["Europe".into(), "United States".into()],
+                    vec!["No".into()],
+                    vec!["3".into()],
+                    vec![],
+                ]),
+            },
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            last(&mut out)["result"],
+            json!({"action":"accept","content":{
+                "strategy":"safe","regions":["eu","us"],"notify":false,"replicas":3
+            }})
+        );
+        // Skipped.
+        let question = open(&mut p, 2, &mut out);
+        let decision = Decision::Deny;
+        p.respond(
+            Control {
+                id: question.id,
+                decision,
+            },
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            last(&mut out),
+            json!({"jsonrpc":"2.0","id":2,"result":{"action":"decline"}})
+        );
+        // Only forms are offered.
+        p.frame(form(3, "url"), &mut out).unwrap();
+        assert_eq!(last(&mut out)["error"]["code"], -32602);
+        // The turn ends under an open form: its card closes.
+        let question = open(&mut p, 4, &mut out);
+        let prompt = sent.last().unwrap();
+        let events = p
+            .frame(
+                json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(
+            events,
+            vec![Event::QuestionResolved(question.id), Event::Done]
+        );
+        assert!(p.questions.is_empty());
+        // Stopped: the form is cancelled before the turn.
+        let mut p = protocol(Kind::Antigravity);
+        let _ = agy_turn(&mut p);
+        open(&mut p, 5, &mut out);
+        p.acp_cancel(&mut out).unwrap();
+        let text = String::from_utf8(std::mem::take(&mut out)).unwrap();
+        let lines: Vec<Value> = (text.lines())
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            lines[0],
+            json!({"jsonrpc":"2.0","id":5,"result":{"action":"cancel"}})
+        );
+        assert_eq!(lines[1]["method"], "session/cancel");
+        assert_eq!(lines.len(), 2);
+        // A form that comes after the stop is cancelled too.
+        p.frame(form(6, "form"), &mut out).unwrap();
+        assert_eq!(last(&mut out)["result"], json!({"action":"cancel"}));
+    }
+    #[test]
+    fn antigravity_skipped_and_stopped_questions_end_their_call() {
+        let pending = |id: &str| {
+            json!({"method":"session/update","params":{"sessionId":"s","update":{
+                "sessionUpdate":"tool_call","toolCallId":id,"name":"ask_question",
+                "kind":"other","title":"Run ask_question","status":"pending",
+                "rawInput":{"questions":[{"question":"Which color?","options":["Red","Blue"]}]}
+            }}})
+        };
+        let ask = |p: &mut Protocol, id: &str, out: &mut Vec<u8>| {
+            (p.frame(pending(id), out).unwrap().into_iter()).find_map(|event| match event {
+                Event::Question(question) => Some(question.id),
+                _ => None,
+            })
+        };
+        // Skipped: the turn goes on without an answer.
+        let mut p = protocol(Kind::Antigravity);
+        let (sent, ..) = agy_turn(&mut p);
+        let mut out = Vec::new();
+        let id = ask(&mut p, "q", &mut out).unwrap();
+        let decision = Decision::Deny;
+        p.respond(Control { id, decision }, &mut out).unwrap();
+        assert_eq!(last(&mut out)["method"], "session/cancel");
+        let prompt = sent.last().unwrap();
+        p.frame(
+            json!({"id":prompt["id"],"result":{"stopReason":"cancelled"}}),
+            &mut out,
+        )
+        .unwrap();
+        let next = last(&mut out);
+        assert_eq!(next["method"], "session/prompt");
+        let text = next["params"]["prompt"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("The user skipped"));
+        // A second call of the same turn delivers its own answer only.
+        let id = ask(&mut p, "r", &mut out).unwrap();
+        let decision = Decision::Answer(vec![vec!["Red".into()]]);
+        p.respond(Control { id, decision }, &mut out).unwrap();
+        assert_eq!(last(&mut out)["method"], "session/cancel");
+        p.frame(
+            json!({"id":next["id"],"result":{"stopReason":"cancelled"}}),
+            &mut out,
+        )
+        .unwrap();
+        let text = last(&mut out)["params"]["prompt"][0]["text"].to_string();
+        assert!(text.contains("Red") && !text.contains("skipped"));
+
+        // Stopped: the cancel ends the turn and no prompt follows.
+        let mut p = protocol(Kind::Antigravity);
+        let (sent, ..) = agy_turn(&mut p);
+        let mut out = Vec::new();
+        ask(&mut p, "q", &mut out).unwrap();
+        p.acp_cancel(&mut out).unwrap();
+        let text = String::from_utf8(std::mem::take(&mut out)).unwrap();
+        assert_eq!(text.matches("session/cancel").count(), 1);
+        assert!(!text.contains("session/prompt"));
+        assert!(p.questions.is_empty());
+        let prompt = sent.last().unwrap();
+        let events = p
+            .frame(
+                json!({"id":prompt["id"],"result":{"stopReason":"cancelled"}}),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(events, vec![Event::Done]);
+        assert!(out.is_empty());
     }
     #[test]
     fn antigravity_subagents_run_until_the_turn_answers() {

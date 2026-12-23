@@ -283,6 +283,7 @@ impl Render for CommitDialog {
                 .min_h_0()
                 .into_any_element()
         };
+        let folds = CommitForm::fold_buttons(&form_entity, Surface::Dialog, window, cx);
         let generate = CommitForm::generate_button(&form_entity, window, cx);
         let amend = CommitForm::amend_toggle(&form_entity, window, cx);
         let pending = CommitForm::pending_overlay(&form_entity, Surface::Dialog, window, cx);
@@ -323,6 +324,7 @@ impl Render for CommitDialog {
                             .child(format!("{checked} of {total} selected")),
                     )
                     .child(div().flex_1())
+                    .children(folds)
                     .child(dialog_resize::maximize_button(
                         "commit-maximize",
                         self.size.maximized(),

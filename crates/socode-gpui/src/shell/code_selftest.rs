@@ -26,6 +26,7 @@ use std::{
 mod agent;
 mod debugging;
 mod insight;
+mod memory;
 mod running;
 mod scratches;
 mod search;
@@ -111,6 +112,10 @@ impl Driver {
         // Not in the default run: `--only search`.
         if only.split(',').any(|name| name == "search") {
             self.search(cx).await;
+        }
+        // Not in the default run: `--only memory`.
+        if only.split(',').any(|name| name == "memory") {
+            self.memory(cx).await;
         }
     }
 

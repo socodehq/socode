@@ -1,9 +1,13 @@
 use super::*;
 use gpui::{TestAppContext, WindowHandle};
-use socode_core::db::ResultColumn;
+use socode_core::db::{ResultColumn, edit::EditTarget};
+
+mod definition;
+mod edit;
 
 fn open(cx: &mut TestAppContext, dir: &std::path::Path) -> WindowHandle<DatabaseView> {
     cx.update(input::bind);
+    cx.update(bind);
     let dir = dir.to_path_buf();
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), move |_, cx| {
@@ -137,34 +141,124 @@ fn the_grid_renders_selects_copies_and_previews_json(cx: &mut TestAppContext) {
     cx.refresh().unwrap();
     window
         .update(cx, |view, window, cx| {
-            view.grid_key(&key("c", false), cx);
+            view.grid_key(&key("c", false), window, cx);
             assert_eq!(
                 cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
                 Some("{\"a\":[1,2]}"),
                 "copy takes the whole value"
             );
-            view.grid_key(&key("c", true), cx);
+            view.grid_key(&key("c", true), window, cx);
             assert_eq!(
                 cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
                 Some("1\t{\"a\":[1,2]}")
             );
-            view.grid_key(&key("down", false), cx);
+            view.grid_key(&key("down", false), window, cx);
             assert_eq!(view.consoles[0].selected, Some((1, 1)));
-            view.grid_key(&key("down", false), cx);
+            view.grid_key(&key("down", false), window, cx);
             assert_eq!(
                 view.consoles[0].selected,
                 Some((1, 1)),
                 "stops at the last row"
             );
-            view.grid_key(&key("space", false), cx);
-            assert_eq!(view.preview.as_ref().map(|p| p.1.as_str()), Some("NULL"));
+            view.grid_key(&key("space", false), window, cx);
+            assert_eq!(
+                view.cell_preview.as_ref().map(|p| p.text.as_str()),
+                Some("NULL")
+            );
             view.consoles[0].selected = Some((0, 1));
-            view.grid_key(&key("space", false), cx);
-            assert!(view.preview.as_ref().unwrap().1.contains("\n  \"a\": ["));
+            view.grid_key(&key("space", false), window, cx);
+            assert!(
+                view.cell_preview
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .contains("\n  \"a\": [")
+            );
             let _ = window;
         })
         .unwrap();
     cx.refresh().unwrap();
+}
+
+#[gpui::test]
+fn rows_are_numbered_selected_whole_and_copied_together(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    window
+        .update(cx, |view, _, cx| {
+            view.save_source(local_source("a"), None, cx);
+            let mut result = sample();
+            result.rows.push(vec![Some("3".into()), Some("c".into())]);
+            load(view, result);
+        })
+        .unwrap();
+    let m = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let clipboard = |visual: &mut gpui::VisualTestContext| {
+        visual.read(|cx| cx.read_from_clipboard().and_then(|c| c.text()))
+    };
+    let status = |visual: &mut gpui::VisualTestContext| {
+        window.read_with(visual, |v, _| v.status_line(0)).unwrap()
+    };
+    let none = gpui::Modifiers::default();
+    let shift = gpui::Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+
+    // A row number selects its whole row; shift extends to another row.
+    let second = visual
+        .debug_bounds("database-row-number-1")
+        .expect("row numbers are shown")
+        .center();
+    visual.simulate_click(second, none);
+    visual.simulate_keystrokes(&format!("{m}-c"));
+    assert_eq!(clipboard(visual).as_deref(), Some("2\t"));
+    assert!(
+        status(visual).contains("1 row selected"),
+        "{}",
+        status(visual)
+    );
+    let third = visual
+        .debug_bounds("database-row-number-2")
+        .unwrap()
+        .center();
+    visual.simulate_click(third, shift);
+    visual.simulate_keystrokes(&format!("{m}-c"));
+    assert_eq!(clipboard(visual).as_deref(), Some("2\t\n3\tc"));
+
+    // Select all takes every loaded row.
+    visual.simulate_keystrokes(&format!("{m}-a {m}-c"));
+    assert_eq!(
+        clipboard(visual).as_deref(),
+        Some("1\t{\"a\":[1,2]}\n2\t\n3\tc")
+    );
+    assert!(status(visual).contains("3 rows selected"));
+
+    // An arrow key leaves one cell selected and copies its value alone.
+    visual.simulate_keystrokes("up left");
+    visual.simulate_keystrokes(&format!("{m}-c"));
+    assert_eq!(clipboard(visual).as_deref(), Some("2"));
+    // Shift and an arrow select a block of cells.
+    visual.simulate_keystrokes(&format!("shift-down {m}-c"));
+    assert_eq!(
+        window
+            .read_with(visual, |v, _| (
+                v.consoles[0].anchor,
+                v.consoles[0].selected
+            ))
+            .unwrap(),
+        (Some((1, 0)), Some((2, 0)))
+    );
+    assert_eq!(clipboard(visual).as_deref(), Some("2\n3"));
+    // Shift with copy takes the selected rows whole.
+    visual.simulate_keystrokes(&format!("{m}-shift-c"));
+    assert_eq!(clipboard(visual).as_deref(), Some("2\t\n3\tc"));
 }
 
 #[gpui::test]
@@ -924,6 +1018,197 @@ fn a_script_with_several_queries_gets_a_tab_per_result(cx: &mut TestAppContext) 
         })
         .unwrap();
     cx.refresh().unwrap();
+}
+
+fn editable_sample(view: &mut DatabaseView, target: Result<EditTarget, &'static str>) {
+    let console = &mut view.consoles[0];
+    let mut first = sample();
+    first.rows[1][1] = Some("two\nlines".into());
+    console.all = vec![Arc::new(first), Arc::new(sample())];
+    console.targets = vec![Some(target), None];
+    console.select_result(0);
+}
+
+fn orders() -> EditTarget {
+    EditTarget {
+        schema: "public".into(),
+        table: "orders".into(),
+        columns: vec![Some("id".into()), Some("payload".into())],
+        key: vec![0],
+        meta: Default::default(),
+    }
+}
+
+#[gpui::test]
+fn cells_are_edited_in_place_and_wait_for_submit_or_revert(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    window
+        .update(cx, |view, window, cx| {
+            let mut source = local_source("a");
+            source.read_only = false;
+            view.save_source(source, None, cx);
+            editable_sample(view, Ok(orders()));
+            view.consoles[0].selected = Some((0, 1));
+            view.grid_key(&key("enter", false), window, cx);
+            assert_eq!(view.cell_edit.as_ref().map(|e| (e.2, e.3)), Some((0, 1)));
+            assert_eq!(view.cell_input.read(cx).content.as_str(), "{\"a\":[1,2]}");
+            view.cell_input
+                .update(cx, |i, cx| i.set_text("{\"a\":[1,2]}".into(), cx));
+            view.commit_cell_edit(cx);
+            assert!(view.cell_edit.is_none());
+            assert!(
+                view.consoles[0].edits.is_empty(),
+                "the same text is no edit"
+            );
+            view.grid_key(&key("enter", false), window, cx);
+            view.cell_input
+                .update(cx, |i, cx| i.set_text("{}".into(), cx));
+            view.commit_cell_edit(cx);
+            assert_eq!(view.cell_value(0, 0, 1).as_deref(), Some("{}"));
+            view.consoles[0].selected = Some((1, 0));
+            view.grid_key(&key("backspace", false), window, cx);
+            assert_eq!(view.consoles[0].edits.get(&(1, 0)), Some(&None));
+            view.grid_key(&key("enter", false), window, cx);
+        })
+        .unwrap();
+    cx.refresh().unwrap();
+    window
+        .update(cx, |view, window, cx| {
+            view.cell_edit = None;
+            view.consoles[0].selected = Some((1, 1));
+            view.grid_key(&key("enter", false), window, cx);
+            assert!(
+                view.cell_edit.is_none(),
+                "a value on two lines stays a preview"
+            );
+            assert_eq!(view.cell_preview.as_ref().unwrap().reason, None);
+
+            let source = view.consoles[0].source.clone();
+            let stmt = Stmt {
+                text: "select 1".into(),
+                start: 0,
+                end: 0,
+                mark: false,
+            };
+            view.execute(&source, 1, vec![stmt], None, cx);
+            assert!(!view.consoles[0].running);
+            assert_eq!(
+                view.notice.as_deref(),
+                Some("Submit or revert 2 changes first")
+            );
+            assert!(
+                view.holds_edits(0, cx),
+                "closing the console is refused too"
+            );
+            view.revert_edits(cx);
+            assert!(view.consoles[0].edits.is_empty());
+            assert_eq!(view.cell_value(0, 0, 1).as_deref(), Some("{\"a\":[1,2]}"));
+
+            view.consoles[0].edits.insert((0, 0), Some("9".into()));
+            view.consoles[0].select_result(1);
+            assert!(view.consoles[0].edits.is_empty());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_cell_preview_edits_an_editable_cell_and_escape_discards(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    window
+        .update(cx, |view, window, cx| {
+            let mut source = local_source("a");
+            source.read_only = false;
+            view.save_source(source, None, cx);
+            editable_sample(view, Ok(orders()));
+            let type_text = |view: &mut DatabaseView, text: &str, cx: &mut Context<_>| {
+                view.preview_input
+                    .update(cx, |i, cx| i.set_text(text.into(), cx))
+            };
+
+            view.consoles[0].selected = Some((0, 1));
+            view.grid_key(&key("space", false), window, cx);
+            assert!(view.cell_preview.as_ref().unwrap().edit.is_some());
+            assert_eq!(
+                view.preview_input.read(cx).content.as_ref(),
+                "{\"a\":[1,2]}",
+                "the field holds the raw value, not a pretty-printed one"
+            );
+            view.close_preview(true, cx);
+            assert!(
+                view.consoles[0].edits.is_empty(),
+                "opening alone is no edit"
+            );
+
+            view.grid_key(&key("space", false), window, cx);
+            type_text(view, "{}", cx);
+            view.close_preview(true, cx);
+            assert!(view.cell_preview.is_none());
+            assert_eq!(view.cell_value(0, 0, 1).as_deref(), Some("{}"));
+
+            view.grid_key(&key("space", false), window, cx);
+            type_text(view, "{\"b\": 1}", cx);
+            view.close_preview(false, cx);
+            assert_eq!(
+                view.cell_value(0, 0, 1).as_deref(),
+                Some("{}"),
+                "discarding keeps the earlier edit"
+            );
+
+            view.grid_key(&key("space", false), window, cx);
+            type_text(view, "{\"c\": 1}", cx);
+            view.revert_edits(cx);
+            assert!(view.cell_preview.is_none() && view.consoles[0].edits.is_empty());
+            view.close_preview(true, cx);
+            assert!(view.consoles[0].edits.is_empty());
+
+            view.consoles[0].selected = Some((1, 1));
+            view.grid_key(&key("enter", false), window, cx);
+            assert!(view.cell_preview.as_ref().unwrap().edit.is_some());
+            type_text(view, "three\nlines", cx);
+            view.close_preview(true, cx);
+            assert_eq!(view.cell_value(0, 1, 1).as_deref(), Some("three\nlines"));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn cells_that_cannot_be_edited_open_their_preview_with_the_reason(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    window
+        .update(cx, |view, window, cx| {
+            let mut source = local_source("a");
+            source.read_only = false;
+            view.save_source(source, None, cx);
+            let reason = |view: &mut DatabaseView, window: &mut Window, cx: &mut Context<_>| {
+                view.cell_preview = None;
+                view.grid_key(&key("enter", false), window, cx);
+                view.grid_key(&key("backspace", false), window, cx);
+                assert!(view.cell_edit.is_none() && view.consoles[0].edits.is_empty());
+                view.cell_preview.as_ref().unwrap().reason
+            };
+            let mut partial = orders();
+            partial.columns[1] = None;
+            editable_sample(view, Ok(partial));
+            view.consoles[0].selected = Some((0, 1));
+            assert_eq!(
+                reason(view, window, cx),
+                Some("Column is not from the table")
+            );
+            editable_sample(view, Err("No primary key in the result"));
+            assert_eq!(
+                reason(view, window, cx),
+                Some("No primary key in the result")
+            );
+            editable_sample(view, Ok(orders()));
+            view.sources[0].read_only = true;
+            assert_eq!(reason(view, window, cx), Some("Read-only data source"));
+            view.consoles[0].select_result(1);
+            assert_eq!(reason(view, window, cx), None);
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -1970,4 +2255,114 @@ fn a_production_redis_source_wants_a_sweeping_command_typed(cx: &mut TestAppCont
         })
         .unwrap();
     cx.refresh().unwrap();
+}
+
+#[test]
+fn boolean_columns_read_true_and_false() {
+    let cell = |v: &str| Some(v.to_owned());
+    let mut row = vec![cell("t"), cell("f"), None, cell("t")];
+    spell_bools(&mut row, &[0, 1, 2]);
+    assert_eq!(row, [cell("true"), cell("false"), None, cell("t")]);
+}
+
+#[gpui::test]
+fn pending_edits_survive_a_submit_under_way_and_closing_the_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    window
+        .update(cx, |view, window, cx| {
+            let mut source = local_source("a");
+            source.read_only = false;
+            view.save_source(source, None, cx);
+            editable_sample(view, Ok(orders()));
+            let source = view.consoles[0].source.clone();
+            let id = view.consoles[0].id;
+
+            // Closing keeps the tab, with what an open editor holds.
+            view.consoles[0].selected = Some((0, 1));
+            view.grid_key(&key("enter", false), window, cx);
+            view.cell_input
+                .update(cx, |i, cx| i.set_text("{}".into(), cx));
+            view.close_console(&source, id, window, cx);
+            assert_eq!(view.console_index(&source, id), Some(0));
+            assert_eq!(view.cell_value(0, 0, 1).as_deref(), Some("{}"));
+            assert_eq!(
+                view.notice.as_deref(),
+                Some("Submit or revert 1 change first")
+            );
+
+            // While a submit runs, no key changes a cell and Revert waits.
+            view.consoles[0].running = true;
+            view.grid_key(&key("backspace", false), window, cx);
+            view.grid_key(&key("enter", false), window, cx);
+            assert!(view.cell_edit.is_none());
+            let preview = view.cell_preview.as_ref().unwrap();
+            assert!(preview.edit.is_none());
+            assert_eq!(preview.reason, Some("The console is running"));
+            view.revert_edits(cx);
+            assert_eq!(view.cell_value(0, 0, 1).as_deref(), Some("{}"));
+            view.consoles[0].running = false;
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_block_of_cells_is_set_to_null_and_copied_as_shown(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    window
+        .update(cx, |view, window, cx| {
+            let mut source = local_source("a");
+            source.read_only = false;
+            view.save_source(source, None, cx);
+            let mut target = orders();
+            target.columns[0] = None;
+            editable_sample(view, Ok(target));
+            view.consoles[0].anchor = Some((0, 0));
+            view.consoles[0].selected = Some((1, 1));
+            view.grid_key(&key("delete", false), window, cx);
+            assert_eq!(view.consoles[0].edits.len(), 2, "only the table's column");
+            let shown = view.shown_result(0).unwrap();
+            assert!(shown.rows.iter().all(|r| r[0].is_some() && r[1].is_none()));
+            view.grid_key(&key("c", true), window, cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+                Some("1\t\n2\t")
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn escape_closes_a_read_only_preview_before_the_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    let closed = Rc::new(Cell::new(0));
+    let count = closed.clone();
+    let view = window.root(cx).unwrap();
+    let _events = cx.update(|cx| {
+        cx.subscribe(&view, move |_, event: &Event, _| {
+            if matches!(event, Event::Close) {
+                count.set(count.get() + 1);
+            }
+        })
+    });
+    window
+        .update(cx, |view, window, cx| {
+            view.save_source(local_source("a"), None, cx);
+            load(view, sample());
+            view.consoles[0].selected = Some((0, 0));
+            view.grid_key(&key("space", false), window, cx);
+            assert!(view.cell_preview.as_ref().unwrap().edit.is_none());
+            view.grid_key(&key("escape", false), window, cx);
+            assert!(view.cell_preview.is_none());
+        })
+        .unwrap();
+    assert_eq!(closed.get(), 0);
+    window
+        .update(cx, |view, window, cx| {
+            view.grid_key(&key("escape", false), window, cx)
+        })
+        .unwrap();
+    assert_eq!(closed.get(), 1);
 }

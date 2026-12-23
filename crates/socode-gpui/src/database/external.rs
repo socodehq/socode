@@ -185,8 +185,18 @@ impl DatabaseView {
                 console.error = Some((DbError::plain(error), statement.to_owned()));
             }
             (Some(result), None) => {
+                let pending = console.pending_all();
+                if pending > 0 {
+                    self.notice = Some(format!(
+                        "An agent's result replaced the grid: {} dropped",
+                        changes(pending)
+                    ));
+                }
                 console.error = None;
                 console.all = vec![Arc::new(result)];
+                console.targets = Vec::new();
+                console.bools = Vec::new();
+                console.forget_tabs();
                 console.select_result(0);
                 console.note = Some("Run by an agent".into());
                 console.paging = None;

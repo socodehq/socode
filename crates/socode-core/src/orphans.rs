@@ -35,6 +35,75 @@ pub fn reap() -> usize {
     }
 }
 
+/// An agent CLI a SOCode that is gone left running, as the Memory panel
+/// lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leftover {
+    pub pid: u32,
+    /// The executable's name, e.g. `claude`.
+    pub name: String,
+}
+
+/// What `reap` would end, without ending it. Startup already reaps; this
+/// finds what a SOCode that quit later (another window, a crash) left.
+/// Blocking: shells out to `ps`, so call it when the panel opens, not on
+/// every sample.
+pub fn list() -> Vec<Leftover> {
+    #[cfg(unix)]
+    {
+        let ours = std::process::id();
+        snapshot()
+            .into_iter()
+            .filter(|row| should_reap(row, ours, alive))
+            .map(|row| Leftover {
+                pid: row.pid,
+                name: agent_name(&row.args),
+            })
+            .collect()
+    }
+    #[cfg(not(unix))]
+    {
+        Vec::new()
+    }
+}
+
+/// Ends these leftovers and their trees, checking again first that each is
+/// still a leftover, so a pid reused since the list was read is left alone.
+/// Blocking: waits up to two seconds for the trees to go. Returns how many
+/// were ended.
+pub fn end(pids: &[u32]) -> usize {
+    #[cfg(unix)]
+    {
+        let ours = std::process::id();
+        let still: Vec<u32> = snapshot()
+            .iter()
+            .filter(|row| pids.contains(&row.pid) && should_reap(row, ours, alive))
+            .map(|row| row.pid)
+            .collect();
+        terminate(&still);
+        still.len()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pids;
+        0
+    }
+}
+
+#[cfg(any(unix, test))]
+fn agent_name(args: &str) -> String {
+    args.split_whitespace()
+        .map(|part| {
+            std::path::Path::new(part)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(part)
+        })
+        .find(|name| looks_like_agent(name))
+        .unwrap_or("agent")
+        .to_owned()
+}
+
 #[cfg(any(unix, test))]
 fn should_reap(row: &Snapshot, ours: u32, parent_alive: impl Fn(u32) -> bool) -> bool {
     if row.pid == ours || row.pid <= 1 || row.ppid == ours {
@@ -234,6 +303,13 @@ fn snapshot() -> Vec<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leftover_is_named_by_its_agent() {
+        assert_eq!(agent_name("node /opt/bin/claude --resume x"), "claude");
+        assert_eq!(agent_name("/usr/local/bin/codex app-server"), "codex");
+        assert_eq!(agent_name("something else"), "agent");
+    }
 
     fn row(args: &str, parent: Option<u32>) -> Snapshot {
         Snapshot {

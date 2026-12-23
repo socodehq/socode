@@ -932,3 +932,126 @@ fn git_commands_start_without_a_fork() {
     let command = git_command(Path::new("/"), &["status"]);
     assert!(crate::process::spawns_without_fork(&command), "{command:?}");
 }
+
+/// The files a snapshot of the checkout holds now, with their contents' ids.
+fn snapshot(f: &Fixture) -> String {
+    let commit = capture_workspace(&f.repo, &turn_ref("session", "snapshot", "before")).unwrap();
+    String::from_utf8(run_git(&f.repo, &["ls-tree", "-r", &commit]).unwrap()).unwrap()
+}
+
+/// The same without the checkout's index to start from, as a full read.
+fn full_snapshot(f: &Fixture) -> String {
+    let index = f.repo.join(".git/index");
+    let aside = f.dir.join("index");
+    std::fs::rename(&index, &aside).unwrap();
+    let full = snapshot(f);
+    std::fs::rename(&aside, &index).unwrap();
+    full
+}
+
+#[cfg(unix)]
+#[test]
+fn snapshots_do_not_read_files_unchanged_since_git_read_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    // Taking the file's read permission away must not count as a change.
+    run_git(&f.repo, &["config", "core.trustctime", "false"]).unwrap();
+    let path = f.repo.join("a.txt");
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    // Older than the index, so Git trusts what the index says about it.
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
+    run_git(&f.repo, &["update-index", "--refresh"]).unwrap();
+    let before = snapshot(&f);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        return; // Root reads anything.
+    }
+    assert_eq!(snapshot(&f), before);
+    // Without an index to start from the file has to be read.
+    std::fs::remove_file(f.repo.join(".git/index")).unwrap();
+    assert!(capture_workspace(&f.repo, &turn_ref("session", "full", "before")).is_err());
+}
+
+#[test]
+fn snapshots_from_the_checkouts_index_match_a_full_read() {
+    let f = Fixture::new();
+    f.write(".gitignore", "*.log\n");
+    // Staged although ignored: in the checkout's index, but not in HEAD.
+    f.write("forced.log", "staged\n");
+    run_git(&f.repo, &["add", "-f", "forced.log"]).unwrap();
+    // Staged with other contents than the file has, and staged as deleted.
+    f.write("a.txt", "staged\n");
+    run_git(&f.repo, &["add", "a.txt"]).unwrap();
+    f.write("a.txt", "worked\n");
+    run_git(&f.repo, &["rm", "--cached", "delete.txt"]).unwrap();
+    f.write("intent.txt", "intent\n");
+    run_git(&f.repo, &["add", "-N", "intent.txt"]).unwrap();
+    f.write("new.txt", "new\n");
+    let index = std::fs::read(f.repo.join(".git/index")).unwrap();
+    let files = snapshot(&f);
+    assert_eq!(files, full_snapshot(&f));
+    assert!(!files.contains("forced.log"));
+    for name in ["a.txt", "delete.txt", "intent.txt", "new.txt"] {
+        assert!(files.contains(name), "{name}");
+    }
+    assert_eq!(std::fs::read(f.repo.join(".git/index")).unwrap(), index);
+}
+
+#[test]
+fn snapshots_see_edits_made_right_after_git_wrote_its_index() {
+    let f = Fixture::new();
+    for n in 0..8 {
+        // The same size within the same clock tick as the index.
+        f.write("a.txt", &format!("one {n:02}\n"));
+        run_git(&f.repo, &["add", "a.txt"]).unwrap();
+        f.write("a.txt", &format!("two {n:02}\n"));
+        assert_eq!(snapshot(&f), full_snapshot(&f), "{n}");
+    }
+}
+
+#[test]
+fn snapshots_see_changes_to_files_git_was_told_to_overlook() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let f = Fixture::new();
+        run_git(&f.repo, &["update-index", flag, "a.txt"]).unwrap();
+        let before = snapshot(&f);
+        f.write("a.txt", "changed all the same\n");
+        assert_ne!(snapshot(&f), before, "{flag}");
+    }
+}
+
+#[test]
+fn snapshots_survive_a_damaged_index_and_a_conflict() {
+    let f = Fixture::new();
+    run_git(&f.repo, &["checkout", "-b", "other"]).unwrap();
+    f.write("a.txt", "theirs\n");
+    run_git(&f.repo, &["commit", "-am", "theirs"]).unwrap();
+    run_git(&f.repo, &["checkout", "-"]).unwrap();
+    f.write("a.txt", "ours\n");
+    run_git(&f.repo, &["commit", "-am", "ours"]).unwrap();
+    run_git(&f.repo, &["merge", "other"]).unwrap_err();
+    assert_eq!(snapshot(&f), full_snapshot(&f));
+    let full = full_snapshot(&f);
+    std::fs::write(f.repo.join(".git/index"), "not an index").unwrap();
+    assert_eq!(snapshot(&f), full);
+}
+
+#[test]
+fn linked_worktrees_start_from_their_own_index() {
+    let f = Fixture::new();
+    let linked = f.dir.join("linked");
+    run_git(
+        &f.repo,
+        &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
+    )
+    .unwrap();
+    std::fs::write(linked.join("a.txt"), "linked\n").unwrap();
+    f.write("a.txt", "main\n");
+    let read = |root: &Path| {
+        let commit = capture_workspace(root, &turn_ref("session", "linked", "before")).unwrap();
+        run_git(root, &["show", &format!("{commit}:a.txt")]).unwrap()
+    };
+    assert_eq!(read(&linked), b"linked\n");
+    assert_eq!(read(&f.repo), b"main\n");
+}

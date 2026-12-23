@@ -160,7 +160,7 @@ impl Shell {
     /// controls float in the corner like the project's panel tabs, over the
     /// details panel's header.
     pub(super) fn strips_are_titlebar(&self, _: &App) -> bool {
-        self.settings.is_none()
+        !self.settings_fill_window()
             && self.workspace.active_tab().is_some()
             && !self.project_asleep(&self.workspace.project)
             && (self.workspace.docks.get(&self.workspace.project))
@@ -1685,15 +1685,16 @@ impl Shell {
             }
         };
         // Where terminals open as tabs, the terminal key opens one as this
-        // row does; elsewhere the nearest is the key for a new terminal.
-        let terminal: &dyn gpui::Action = if self.terminal_in_title() {
-            &ToggleTerminal
+        // row does. With the dock chosen the row still adds a tab to this
+        // group and no key does the same, so it shows none.
+        let terminal = if self.terminal_in_title() {
+            row("terminal", "New Terminal", "terminal", &ToggleTerminal)
         } else {
-            &NewTerminal
+            MenuAction::new("terminal", "New Terminal").icon("terminal")
         };
         let mut items: Vec<MenuItem> = vec![
             row("session", "New Session", "plus", &NewCodex).into(),
-            row("terminal", "New Terminal", "terminal", terminal).into(),
+            terminal.into(),
             row("browser", "New Browser", "globe", &NewBrowser).into(),
         ];
         // One emulator per scope: the row goes to it once it is open.

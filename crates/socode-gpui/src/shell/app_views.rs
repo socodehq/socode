@@ -69,7 +69,7 @@ impl Shell {
     fn prepare_app_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_preview(cx);
         self.close_menu(cx);
-        if self.settings.is_some() {
+        if self.settings_in_front() {
             self.close_settings(window, cx);
         }
         self.navigation_revision += 1;

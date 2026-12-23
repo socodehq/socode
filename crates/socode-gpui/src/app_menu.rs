@@ -109,6 +109,7 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Find", Find),
             MenuItem::action("Replace", Replace),
+            MenuItem::action("Replace in Files…", ReplaceInFiles),
             MenuItem::action("Format Document", Format),
             MenuItem::action("Word Wrap", ToggleWordWrap).checked(prefs.file_word_wrap),
             MenuItem::separator(),

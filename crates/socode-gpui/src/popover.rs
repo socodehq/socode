@@ -52,6 +52,9 @@ pub(crate) struct Options {
     /// Height the popover wants before it is worth flipping to the other side.
     pub min_height: Option<f32>,
     pub max_height: Option<f32>,
+    /// When neither vertical side can hold the popover, slide it to keep the
+    /// whole card inside the viewport instead of pinning its edge to the anchor.
+    pub slide: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -63,6 +66,7 @@ impl Default for Options {
             width: None,
             min_height: None,
             max_height: None,
+            slide: false,
         }
     }
 }
@@ -148,11 +152,25 @@ pub(crate) fn place(
             o.padding,
             vw - width - o.padding,
         );
+        let viewport_max = (vh - o.padding * 2.).max(0.);
+        if o.slide && room < needed && flipped < needed {
+            let capped = max.min(viewport_max);
+            let height = wanted.min(capped);
+            let top = clamp(vh - o.padding - height, o.padding, vh - o.padding - height);
+            return Placement {
+                side,
+                left,
+                top: Some(top),
+                bottom: None,
+                width,
+                max_height: capped.min((vh - top - o.padding).max(0.)),
+            };
+        }
         // A minimum height can outgrow the room beside the anchor, but never
         // the viewport: past that the overflow would be unreachable.
         let available = room_on(side, &anchor, viewport, o.gap, o.padding)
             .max(o.min_height.unwrap_or(0.))
-            .min((vh - o.padding * 2.).max(0.));
+            .min(viewport_max);
         let max_height = max.min(available);
         if side == Side::Bottom {
             let top = (anchor.bottom + o.gap).min(vh - o.padding - max_height);
@@ -324,6 +342,7 @@ pub(crate) struct Popover {
     ignore: Vec<AnchorSlot>,
     on_dismiss: Option<Dismiss>,
     consume_outside_press: bool,
+    holds_text: bool,
     modal_classic: Option<bool>,
     animate: bool,
     /// Paint the opaque card even where the glass would blur what is behind.
@@ -333,16 +352,21 @@ pub(crate) struct Popover {
     children: Vec<AnyElement>,
 }
 pub(crate) fn popover(id: impl Into<ElementId>, anchor: Anchor) -> Popover {
+    let slide = matches!(anchor, Anchor::Point(_));
     Popover {
         id: id.into(),
         anchor,
-        options: Options::default(),
+        options: Options {
+            slide,
+            ..Options::default()
+        },
         padding: 0.,
         priority: 40,
         track: Vec::new(),
         ignore: Vec::new(),
         on_dismiss: None,
         consume_outside_press: true,
+        holds_text: false,
         modal_classic: None,
         animate: true,
         opaque: false,
@@ -355,6 +379,11 @@ impl Popover {
     /// link menus let that press select text or open another link's menu.
     pub(crate) fn allow_outside_press(mut self) -> Self {
         self.consume_outside_press = false;
+        self
+    }
+    /// Text typed in it is lost when it closes: [`dismiss_all`] leaves it.
+    pub(crate) fn holds_text(mut self) -> Self {
+        self.holds_text = true;
         self
     }
     pub(crate) fn without_animation(mut self) -> Self {
@@ -475,7 +504,7 @@ impl Popover {
         } else {
             tint()
         };
-        let viewport = f32::from(viewport_height) - self.options.padding * 2.;
+        let viewport = (f32::from(viewport_height) - self.options.padding * 2.).max(0.);
         let max_height = self
             .options
             .max_height
@@ -529,6 +558,7 @@ impl Popover {
             ignore: self.ignore,
             on_dismiss: self.on_dismiss,
             consume_outside_press: self.consume_outside_press,
+            holds_text: self.holds_text,
         })
         .with_priority(self.priority)
     }
@@ -654,6 +684,7 @@ struct Placed {
     ignore: Vec<AnchorSlot>,
     on_dismiss: Option<Dismiss>,
     consume_outside_press: bool,
+    holds_text: bool,
 }
 impl IntoElement for Placed {
     type Element = Self;
@@ -755,6 +786,7 @@ impl Element for Placed {
         let anchor = self.anchor.bounds();
         let ignore = self.ignore.clone();
         let consume = self.consume_outside_press;
+        let holds_text = self.holds_text;
         let outside = move |position: &Point<Pixels>| {
             !surface.contains(position)
                 && !anchor.contains(position)
@@ -767,7 +799,7 @@ impl Element for Placed {
         // Then consume that press in bubble so the
         // content behind cannot act on it too; the next press reaches it.
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if !outside(&event.position) {
+            if !outside(&event.position) || (holds_text && event.position == BESIDE_ALL) {
                 return;
             }
             match phase {
@@ -777,6 +809,30 @@ impl Element for Placed {
             }
         });
     }
+}
+
+/// Where no popover is, nor anything else of a window.
+const BESIDE_ALL: Point<Pixels> = point(px(-1.), px(-1.));
+
+/// Closes the window's open menus and popovers as a press beside them does,
+/// except those that hold text. Not from within an update of what shows them.
+pub(crate) fn dismiss_all(window: &mut Window, cx: &mut App) {
+    let (pointer, modifiers) = (window.mouse_position(), window.modifiers());
+    let press = MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: BESIDE_ALL,
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    };
+    window.dispatch_event(gpui::PlatformInput::MouseDown(press), cx);
+    // The press moved the pointer: put it back.
+    let back = gpui::MouseMoveEvent {
+        position: pointer,
+        pressed_button: None,
+        modifiers,
+    };
+    window.dispatch_event(gpui::PlatformInput::MouseMove(back), cx);
 }
 
 actions!(
@@ -1108,6 +1164,8 @@ pub(crate) struct Menu {
     width: f32,
     row_metrics: Option<(f32, f32)>,
     search_navigation: bool,
+    /// The first item is a field that stays above the scrolling rows.
+    pinned_field: bool,
     submenu_width: Option<f32>,
     active: Option<usize>,
     submenu: Option<usize>,
@@ -1133,7 +1191,6 @@ impl Menu {
     pub(crate) fn surface_region(&self) -> AnchorSlot {
         self.surface.clone()
     }
-    #[cfg(test)]
     pub(crate) fn items(&self) -> &[MenuItem] {
         &self.items
     }
@@ -1167,6 +1224,7 @@ impl Menu {
             width: MENU_WIDTH,
             row_metrics: None,
             search_navigation: false,
+            pinned_field: false,
             submenu_width: None,
             active,
             submenu: None,
@@ -1189,6 +1247,16 @@ impl Menu {
     /// A custom search field yields arrow and submit actions to this menu.
     pub(crate) fn search_navigation(mut self) -> Self {
         self.search_navigation = true;
+        self
+    }
+    /// The menu's first item, a field, stays above the rows as they scroll.
+    /// The arrow keys go from it to the rows; Enter stays the field's, so no
+    /// row is highlighted until they do. A menu without a field is unchanged.
+    pub(crate) fn pinned_field(mut self) -> Self {
+        if matches!(self.items.first(), Some(MenuItem::Custom(..))) {
+            self.pinned_field = true;
+            self.active = None;
+        }
         self
     }
     pub(crate) fn submenu_width(mut self, width: f32) -> Self {
@@ -1455,12 +1523,14 @@ impl Menu {
         }
     }
     /// Number of leading items pinned above the scrollable row list (a
-    /// heading, plus an immediately following separator if present).
+    /// heading or a pinned field, plus an immediately following separator if present).
     fn pinned_rows(&self) -> usize {
-        if matches!(
-            self.items.first(),
-            Some(MenuItem::Heading(..) | MenuItem::HeadingButton(..))
-        ) {
+        if self.pinned_field
+            || matches!(
+                self.items.first(),
+                Some(MenuItem::Heading(..) | MenuItem::HeadingButton(..))
+            )
+        {
             if matches!(self.items.get(1), Some(MenuItem::Separator)) {
                 2
             } else {
@@ -1486,11 +1556,12 @@ impl Menu {
             if ids.is_empty() {
                 return;
             }
+            // With no row highlighted, down goes to the first and up to the last.
             let from = self
                 .active
                 .and_then(|a| ids.iter().position(|ix| *ix == a))
-                .unwrap_or(0);
-            let next = ids[(from as isize + direction).rem_euclid(ids.len() as isize) as usize];
+                .map_or(if direction > 0 { -1 } else { 0 }, |at| at as isize);
+            let next = ids[(from + direction).rem_euclid(ids.len() as isize) as usize];
             self.active = Some(next);
             self.scroll
                 .scroll_to_item(next.saturating_sub(self.pinned_rows()));
@@ -2126,7 +2197,7 @@ impl Render for Menu {
             .key_context("PopoverMenu")
             .track_focus(&self.focus)
             .capture_action(cx.listener(|this, _: &crate::input::Up, window, cx| {
-                if !this.search_navigation {
+                if !this.search_navigation && !this.pinned_field {
                     cx.propagate();
                     return;
                 }
@@ -2135,7 +2206,7 @@ impl Render for Menu {
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &crate::input::Down, window, cx| {
-                if !this.search_navigation {
+                if !this.search_navigation && !this.pinned_field {
                     cx.propagate();
                     return;
                 }
@@ -2525,6 +2596,80 @@ mod tests {
         }
     }
 
+    struct SlideHost {
+        anchor: Point<Pixels>,
+        content_height: f32,
+        card: AnchorSlot,
+    }
+    impl Render for SlideHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                popover("slide-test", Anchor::Point(self.anchor))
+                    .without_animation()
+                    .width(200.)
+                    .track(self.card.clone())
+                    .child(div().h(px(self.content_height))),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn point_popover_stays_inside_the_window_when_taller_than_the_room_below(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let card = AnchorSlot::default();
+        let window = cx.update(|cx| {
+            cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(800.), px(600.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|_| SlideHost {
+                        anchor: point(px(100.), px(350.)),
+                        // Plus 2px for the frame's 1px border inset gives a 450px card.
+                        content_height: 448.,
+                        card: card.clone(),
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |host, window, _| {
+                let viewport = window.viewport_size();
+                let bounds = host.card.get().expect("card bounds are tracked");
+                assert!(bounds.left() >= px(8.));
+                assert!(bounds.right() <= viewport.width - px(8.));
+                assert!(bounds.top() >= px(8.));
+                assert!(bounds.bottom() <= viewport.height - px(8.));
+                assert_eq!(bounds.top(), px(142.));
+                assert_eq!(bounds.bottom(), viewport.height - px(8.));
+            })
+            .unwrap();
+
+        // A card taller than the window is capped to the viewport height minus padding.
+        window
+            .update(cx, |host, _, cx| {
+                host.content_height = 900.;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |host, window, _| {
+                let viewport = window.viewport_size();
+                let bounds = host.card.get().expect("card bounds are tracked");
+                assert_eq!(bounds.top(), px(8.));
+                assert_eq!(bounds.bottom(), viewport.height - px(8.));
+            })
+            .unwrap();
+    }
+
     struct MenuHost {
         menu: Entity<Menu>,
         anchor: Point<Pixels>,
@@ -2806,6 +2951,53 @@ mod tests {
             &with(|o| o.side = Side::Right),
         );
         assert_eq!((low.top, low.max_height), (Some(292.), 300.));
+    }
+
+    #[test]
+    fn point_popovers_flip_slide_and_cap_to_stay_in_the_viewport() {
+        let slide = with(|o| o.slide = true);
+        // Fits below the click: opens below with the usual gap.
+        let below = place(anchor(100., 100., 0., 0.), (200., 200.), VIEWPORT, &slide);
+        assert_eq!(below.side, Side::Bottom);
+        assert_eq!((below.top, below.bottom), (Some(106.), None));
+
+        // Fits above the click: flips above, bottom at click minus gap.
+        let above = place(anchor(100., 550., 0., 0.), (200., 200.), VIEWPORT, &slide);
+        assert_eq!(above.side, Side::Top);
+        assert_eq!((above.top, above.bottom), (None, Some(56.)));
+
+        // Fits neither below nor above, but fits in the window: slides to the bottom padding.
+        let slid = place(anchor(100., 300., 0., 0.), (200., 450.), VIEWPORT, &slide);
+        assert_eq!(
+            (slid.top, slid.bottom, slid.max_height),
+            (Some(142.), None, 450.)
+        );
+
+        // Even when above has more room than below, still slides when neither holds the card.
+        let slid_upper = place(anchor(100., 350., 0., 0.), (200., 450.), VIEWPORT, &slide);
+        assert_eq!(
+            (slid_upper.top, slid_upper.bottom, slid_upper.max_height),
+            (Some(142.), None, 450.)
+        );
+
+        // Taller than the viewport minus twice the padding: caps and starts at the top padding.
+        let capped = place(anchor(100., 300., 0., 0.), (200., 900.), VIEWPORT, &slide);
+        assert_eq!(
+            (capped.top, capped.bottom, capped.max_height),
+            (Some(8.), None, 584.)
+        );
+
+        // Without slide, Side::Bottom keeps the existing pinned-top placement.
+        let pinned = place(
+            anchor(100., 300., 0., 0.),
+            (200., 450.),
+            VIEWPORT,
+            &Options::default(),
+        );
+        assert_eq!(
+            (pinned.side, pinned.top, pinned.bottom, pinned.max_height),
+            (Side::Bottom, Some(306.), None, 286.)
+        );
     }
 
     #[gpui::test]

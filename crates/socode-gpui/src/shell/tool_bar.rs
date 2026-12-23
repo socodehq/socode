@@ -63,7 +63,7 @@ fn button(
 impl Shell {
     pub(super) fn tool_bar_shown(&self, cx: &App) -> bool {
         self.workspace.preferences.tool_window_bar
-            && self.settings.is_none()
+            && !self.settings_fill_window()
             && !self.workspace.in_chats()
             && !self.mono_active(cx)
             && self.git.read(cx).available()

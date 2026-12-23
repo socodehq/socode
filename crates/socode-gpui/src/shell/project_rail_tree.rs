@@ -984,9 +984,12 @@ impl Shell {
                 None => d
                     .child(
                         div()
+                            .id(("rail-session-title", id as u64 as usize))
+                            .debug_selector(move || format!("rail-session-title-{id}"))
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .tooltip(crate::theme::tip(title.clone()))
                             .child(SharedString::from(title)),
                     )
                     .when_some(subagents, |d, (count, chevron)| {
@@ -1988,7 +1991,7 @@ mod tests {
         // New Browser in that order and creates no session by itself.
         window
             .update(visual, |shell, w, cx| {
-                shell.terminals_in_dock = true;
+                shell.workspace.preferences.terminal_placement = "dock".into();
                 shell.select_rail_worktree(main.clone(), managed.clone(), w, cx);
                 assert_eq!(shell.worktree_focus[&main].path, managed);
                 assert_eq!(shell.workspace.active, Some(in_worktree));
@@ -2508,7 +2511,7 @@ mod tests {
                         branch: Some("feature".into()),
                     },
                 );
-                shell.terminals_in_dock = true;
+                shell.workspace.preferences.terminal_placement = "dock".into();
             })
             .unwrap();
         tree(window, visual, &[project]);

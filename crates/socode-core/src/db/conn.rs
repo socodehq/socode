@@ -139,7 +139,7 @@ pub fn config(source: &DataSource, password: Option<&str>) -> Config {
 }
 
 pub struct PgConnection {
-    client: Client,
+    pub(super) client: Client,
     driver: JoinHandle<()>,
     cancelling: AtomicBool,
 }
@@ -236,8 +236,10 @@ impl PgConnection {
         }
         if has_more {
             // The rest is not wanted: stop the server computing it, then
-            // read the stream out so the connection is idle again.
-            self.cancel();
+            // read the stream out so the connection is idle again. Awaited,
+            // so it cannot land on the next statement.
+            self.cancelling.store(true, Ordering::Release);
+            let _ = self.client.cancel_token().cancel_query(NoTls).await;
             while stream.next().await.is_some() {}
             self.cancelling.store(false, Ordering::Release);
         }
@@ -579,6 +581,13 @@ impl Connection {
             Self::Postgres(c) => c.columns(schema, table).await,
             Self::Mongo(c) => c.fields(schema, table).await,
             Self::Redis(_) => Ok(Vec::new()),
+        }
+    }
+
+    pub fn postgres(&self) -> Option<&PgConnection> {
+        match self {
+            Self::Postgres(c) => Some(c),
+            _ => None,
         }
     }
 

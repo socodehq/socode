@@ -49,7 +49,7 @@ enum Spot {
     /// Stacked in the group of this visible tab.
     Group(i64),
     /// A new group split to the right of this visible tab, so a file never
-    /// covers the chat or terminal in front.
+    /// covers the chat or terminal in front, nor a page the only pane.
     Beside(i64),
     /// The scope has no title tab yet: it becomes one.
     NewTab,
@@ -175,6 +175,15 @@ impl Shell {
             .map_or(Spot::Beside(focused), Spot::Group)
     }
 
+    /// Whether `id` is a browser page that opens beside `visible` rather
+    /// than over it: in Dev mode, while `visible` is its tab's only pane.
+    pub(super) fn page_splits(&self, id: i64, visible: i64) -> bool {
+        self.workspace.browser_panes.contains_key(&id)
+            && !self.browser_mode()
+            && (self.workspace.tab_of(visible))
+                .is_some_and(|tab| !self.workspace.layout(tab).is_split())
+    }
+
     /// Put `id`, which no tab holds, where the router says. False when its
     /// scope has no title tab yet, for the caller to open one.
     pub(super) fn place_new_tab(&mut self, id: i64, how: OpenIn, cx: &mut Context<Self>) -> bool {
@@ -185,7 +194,13 @@ impl Shell {
             return false;
         };
         let editor = self.workspace.review_owners.contains_key(&id);
-        match self.spot(&scope, editor, how, cx) {
+        let spot = match self.spot(&scope, editor, how, cx) {
+            Spot::Group(visible) if how.group.is_none() && self.page_splits(id, visible) => {
+                Spot::Beside(visible)
+            }
+            spot => spot,
+        };
+        match spot {
             Spot::NewTab => return false,
             Spot::Group(visible) => {
                 // A new tab goes after the group's last tab, not beside the

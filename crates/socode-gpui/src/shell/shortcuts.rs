@@ -96,6 +96,8 @@ fn devtools_lets_app(action: &dyn Action) -> bool {
             | "workspace::ActivateTab"
             | "workspace::NextTab"
             | "workspace::PreviousTab"
+            | "workspace::CycleNextTab"
+            | "workspace::CyclePreviousTab"
             | "workspace::BrowseCloseTab"
             | "workspace::BrowseActivateTab"
             | "workspace::BrowseNextTab"
@@ -249,7 +251,11 @@ pub(super) fn install(owner: WeakEntity<Shell>, window: &Window, cx: &mut App) -
                 // view's selection or its first-responder ownership.
                 owner.update(cx, |shell, cx| shell.focus_workspace(window, cx));
             }
-            root.dispatch_action(action.as_ref(), window, cx);
+            owner.update(cx, |shell, _| shell.native_shortcut = native);
+            // The Settings dialog keeps the workspace's shortcuts to itself.
+            let target = (owner.read(cx).settings_dialog_focus(cx)).unwrap_or_else(|| root.clone());
+            target.dispatch_action(action.as_ref(), window, cx);
+            owner.update(cx, |shell, _| shell.native_shortcut = false);
             forwarding.handled.set(true);
             cx.stop_propagation();
         } else if partial {
@@ -270,7 +276,7 @@ pub(super) fn install(owner: WeakEntity<Shell>, window: &Window, cx: &mut App) -
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Keystroke, TestAppContext};
+    use gpui::{Focusable, Keystroke, TestAppContext};
 
     #[test]
     fn a_native_view_keeps_editing_and_caret_keys_and_ime_input() {
@@ -359,6 +365,10 @@ mod tests {
             assert_eq!(first(&format!("{m}-="), false), Some("workspace::ZoomIn"));
             assert_eq!(first(&format!("{m}-="), true), Some("browser::ZoomIn"));
             assert_eq!(first(&format!("{m}-0"), true), Some("browser::ResetZoom"));
+            assert_eq!(
+                first(&format!("{m}-shift-r"), false),
+                Some("workspace::ReplaceInFiles")
+            );
             assert_eq!(
                 first(&format!("{m}-shift-r"), true),
                 Some("browser::ReloadIgnoringCache")
@@ -530,5 +540,145 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[gpui::test]
+    fn cmd_shift_r_opens_replace_modal_with_project_or_editor_file_scope(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::input::bind(cx);
+            crate::file_editor::bind(cx);
+            super::super::bind_keys(cx);
+            cx.set_reduce_motion(true);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let target = root.join("target.rs");
+        let sibling = root.join("other.rs");
+        std::fs::write(&target, "let needle = 1;\n").unwrap();
+        std::fs::write(&sibling, "let needle = 2;\n").unwrap();
+        let cwd = root.to_string_lossy().into_owned();
+        let target_path = target.to_string_lossy().into_owned();
+
+        let (window, _, id) = super::super::tests::window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |shell, w, cx| {
+                shell
+                    .git
+                    .update(cx, |git, cx| git.set_project(cwd.clone(), cx));
+                shell.open(id, w, cx);
+                shell.focus_workspace(w, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        // From the workspace, Cmd+Shift+R opens Replace in Files with In Project scope.
+        visual.simulate_keystrokes(&format!("{modifier}-shift-r"));
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                let open = shell
+                    .replace_in_files
+                    .as_ref()
+                    .expect("replace modal should open");
+                let dialog = open.view.read(cx);
+                assert_eq!(dialog.scope(), crate::replace_in_files::Scope::Project);
+                assert_eq!(dialog.target_file(), None);
+            })
+            .unwrap();
+        assert!(visual.debug_bounds("replace-in-files-modal").is_some());
+
+        // Escape closes it.
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.replace_in_files.is_none());
+            })
+            .unwrap();
+
+        // From a focused file editor, Cmd+Shift+R opens with This File scope for that file.
+        window
+            .update(visual, |shell, w, cx| {
+                shell.open_review(
+                    crate::review::ReviewTab::File {
+                        cwd: cwd.clone(),
+                        path: target_path.clone(),
+                    },
+                    w,
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                let pane_id = shell.workspace.active.unwrap();
+                let editor = shell.reviews[&pane_id]
+                    .read(cx)
+                    .active_editor()
+                    .expect("file editor open");
+                let input_focus = editor.read(cx).input.focus_handle(cx);
+                w.focus(&input_focus, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+
+        if cfg!(target_os = "macos") {
+            visual.simulate_keystrokes("cmd-shift-r");
+        } else {
+            visual.dispatch_action(super::super::ReplaceInFiles);
+        }
+        visual.run_until_parked();
+
+        let dialog = window
+            .update(visual, |shell, _, cx| {
+                let open = shell
+                    .replace_in_files
+                    .as_ref()
+                    .expect("replace modal should open from file editor");
+                let view = open.view.clone();
+                view.update(cx, |d, cx| {
+                    assert_eq!(d.scope(), crate::replace_in_files::Scope::File);
+                    assert_eq!(d.target_file(), Some(target_path.as_str()));
+                    d.set_query("needle".into(), cx);
+                });
+                view
+            })
+            .unwrap();
+
+        for _ in 0..300 {
+            visual
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(100));
+            visual.run_until_parked();
+            if visual.update(|_, cx| {
+                let d = dialog.read(cx);
+                !d.is_loading() && !d.result_paths().is_empty()
+            }) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        visual.update(|_, cx| {
+            assert_eq!(
+                dialog.read(cx).result_paths(),
+                vec![target_path.clone()],
+                "This File scope searches only the focused editor's file"
+            );
+        });
+
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.replace_in_files.is_none());
+            })
+            .unwrap();
     }
 }

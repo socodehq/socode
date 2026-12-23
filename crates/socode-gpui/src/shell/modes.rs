@@ -171,9 +171,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Browser mode is on screen: it is the mode, and Settings are closed.
+    /// Browser mode is on screen: it is the mode, and Settings do not stand
+    /// in its place (it stays drawn behind their dialog).
     pub(super) fn browser_mode(&self) -> bool {
-        self.workspace.mode == AppMode::Browser && self.settings.is_none()
+        self.workspace.mode == AppMode::Browser && !self.settings_fill_window()
     }
 
     /// The places the rail rests at: the bar's modes, Browser once as the
@@ -241,7 +242,7 @@ impl Shell {
 
     /// How far into Browser mode the window is, 0 to 1, for its tint.
     pub(super) fn browser_presence(&self) -> f32 {
-        if self.settings.is_some() {
+        if self.settings_fill_window() {
             return 0.;
         }
         self.mode_stops().browser(self.mode_position())
@@ -277,7 +278,7 @@ impl Shell {
         };
         let to = to as f32;
         // Settings cover every mode: picking one closes them.
-        if self.settings.is_some() {
+        if self.settings_in_front() {
             self.close_settings(window, cx);
         }
         self.mode_slide = (!cx.reduce_motion() && (from - to).abs() > 0.001)
@@ -390,6 +391,9 @@ impl Shell {
 
     /// The keyboard goes to the page on screen, or the workspace without one.
     pub(super) fn focus_browse_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_dialog_keeps_focus(window, cx) {
+            return;
+        }
         match (self.workspace.browse.active).and_then(|pane| self.browser_page(pane, cx)) {
             Some(page) => page.update(cx, |page, cx| page.focus(window, cx)),
             None => window.focus(&self.focus, cx),
@@ -409,7 +413,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         let stops = self.mode_stops();
-        if self.settings.is_some() || stops.len() < 2 {
+        if self.settings_in_front() || stops.len() < 2 {
             self.mode_swipe = None;
             return false;
         }
@@ -926,6 +930,85 @@ impl Shell {
         let pane = self.workspace.browse.pane_of(tab)?;
         self.browse_select(pane, window, cx);
         Some(pane)
+    }
+
+    /// The index of the user an import goes to: the one with `profile`, or
+    /// the one on screen (`None`, or a user that is gone).
+    fn browse_import_user(
+        &self,
+        profile: Option<socode_browser::profiles::UserProfileId>,
+    ) -> usize {
+        let browse = &self.workspace.browse;
+        (profile)
+            .and_then(|profile| browse.users().into_iter().find(|u| u.profile == profile))
+            .map_or(browse.active_user(), |user| user.index)
+    }
+
+    /// Keeps another browser's bookmarks (Settings' and the onboarding's
+    /// import) as pinned tabs of the user with `profile`: in a pinned
+    /// folder named after `source` ("Google Chrome Bookmarks") with the
+    /// source's folders inside, or, for a sidebar (Arc's), its Favorites
+    /// as Favorites and its pinned tabs and folders directly among the
+    /// user's. Importing again adds only what is new. Returns how many
+    /// pages were added, or why none could be.
+    pub(crate) fn browse_import_bookmarks(
+        &mut self,
+        profile: Option<socode_browser::profiles::UserProfileId>,
+        source: &str,
+        read: &socode_core::browser::import::BookmarkRead,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        use socode_browser::import::{Bookmark, ImportedPage};
+        use socode_core::browser::import::ImportedBookmark;
+        fn node(bookmark: &ImportedBookmark) -> Bookmark {
+            match bookmark {
+                ImportedBookmark::Folder { title, children } => Bookmark::Folder {
+                    title: title.clone(),
+                    children: children.iter().map(node).collect(),
+                },
+                ImportedBookmark::Page { title, url } => Bookmark::Page(ImportedPage {
+                    title: title.clone(),
+                    url: url.clone(),
+                }),
+            }
+        }
+        let index = self.browse_import_user(profile);
+        let nodes: Vec<Bookmark> = read.bookmarks.iter().map(node).collect();
+        let favorites: Vec<ImportedPage> = (read.favorites.iter())
+            .filter_map(|favorite| match node(favorite) {
+                Bookmark::Page(page) => Some(page),
+                Bookmark::Folder { .. } => None,
+            })
+            .collect();
+        let folder = (!read.sidebar).then(|| format!("{source} Bookmarks"));
+        self.browse_edit(cx, |model, now| {
+            model.import_bookmarks(index, folder.as_deref(), &nodes, &favorites, now)
+        })
+        .map(|counts| counts.bookmarks)
+        .map_err(str::to_owned)
+    }
+
+    /// Opens another browser's open tabs (Settings' and the onboarding's
+    /// import) as tabs of the user with `profile` (`None`, or a user that
+    /// is gone: the one on screen), above its own and in their order. The
+    /// page on screen stays; a page the user has open already is not
+    /// opened twice. Returns how many were opened.
+    pub(crate) fn browse_import_tabs(
+        &mut self,
+        profile: Option<socode_browser::profiles::UserProfileId>,
+        tabs: &[socode_core::browser::import::ImportedTab],
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let index = self.browse_import_user(profile);
+        let tabs: Vec<socode_browser::import::ImportedTab> = tabs
+            .iter()
+            .map(|tab| socode_browser::import::ImportedTab {
+                title: tab.title.clone(),
+                url: tab.url.clone(),
+                pinned: tab.pinned,
+            })
+            .collect();
+        self.browse_edit(cx, |model, now| model.import_open_tabs(index, &tabs, now))
     }
 
     /// The user at `index` moves to `to` in the order.

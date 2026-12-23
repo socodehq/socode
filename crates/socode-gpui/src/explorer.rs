@@ -47,14 +47,18 @@ const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
 const ROW: f32 = 30.;
 const ENTRY_FONT_SIZE: f32 = 13.;
 
-/// A reference to an existing file, distinct from files copied into the tree.
+/// A reference to an existing file or folder, distinct from files copied into
+/// the tree. Chats take both; panes and notes take only files.
 #[derive(Clone)]
-pub(crate) struct DraggedFile(pub PathBuf);
+pub(crate) struct DraggedFile {
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
 
 impl Render for DraggedFile {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let name = self
-            .0
+            .path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
@@ -71,7 +75,7 @@ impl Render for DraggedFile {
             .bg(pane_fill())
             .text_size(px(12.))
             .text_color(content(1.))
-            .child(file_type_icon(&name, false, false, 16.))
+            .child(file_type_icon(&name, self.is_dir, false, 16.))
             .child(div().max_w(px(240.)).truncate().child(name))
     }
 }
@@ -1403,6 +1407,21 @@ impl Explorer {
         );
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_root_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = Target {
+            path: String::new(),
+            is_dir: true,
+            root: true,
+        };
+        self.open_menu(target, gpui::point(px(700.), px(400.)), window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
     fn open_menu(
         &mut self,
         target: Target,
@@ -1876,11 +1895,13 @@ impl Explorer {
                         d.border_1().border_color(accent_color().opacity(0.4))
                     })
                     .when(cut, |d| d.opacity(0.5))
-                    .when(!is_dir, |d| {
-                        d.on_drag(DraggedFile(PathBuf::from(&entry.path)), |file, _, _, cx| {
-                            cx.new(|_| file.clone())
-                        })
-                    })
+                    .on_drag(
+                        DraggedFile {
+                            path: PathBuf::from(&entry.path),
+                            is_dir,
+                        },
+                        |file, _, _, cx| cx.new(|_| file.clone()),
+                    )
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(
                         cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -2531,6 +2552,28 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         (root, cwd, window)
+    }
+
+    #[gpui::test]
+    fn files_and_folders_drag_out_of_the_tree(cx: &mut gpui::TestAppContext) {
+        let (_root, _, window) = tree_of(&["a.rs"], cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        for row in ["explorer-row-a.rs", "explorer-row-dest"] {
+            let from = visual.debug_bounds(row).unwrap().center();
+            let to = from + gpui::point(px(30.), px(30.));
+            visual.simulate_mouse_down(from, MouseButton::Left, Default::default());
+            visual.simulate_mouse_move(to, MouseButton::Left, Default::default());
+            assert!(visual.update(|_, cx| cx.has_active_drag()), "{row}");
+            visual.simulate_mouse_up(to, MouseButton::Left, Default::default());
+            visual.run_until_parked();
+            assert!(!visual.update(|_, cx| cx.has_active_drag()), "{row}");
+        }
+        // Dragging the folder did not open it.
+        window
+            .update(visual, |explorer, _, _| {
+                assert!(!explorer.expanded.iter().any(|path| path.ends_with("/dest")));
+            })
+            .unwrap();
     }
 
     #[gpui::test]

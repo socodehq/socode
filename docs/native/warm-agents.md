@@ -48,6 +48,24 @@ go back to restarting on every change.
 Codex, OpenCode and the ACP agents keep their processes the same way but
 still restart on any change of model or access.
 
+## Starting a Claude Code process
+
+While a message is typed, SOCode starts the process it will run in, and the
+turn finds it by a key made of everything a launch decides. The key lists its
+maps in a fixed order: two equal environments must give the same key.
+
+SOCode's MCP servers and those of plugins go to the process over its control
+channel (`mcp_set_servers`), not with `--mcp-config`. With that option Claude
+Code holds the first prompt until every MCP server is connected, the user's
+own slow ones included; without it only SOCode's servers are waited for, and
+the user's connect in the background, as in a terminal. A Claude Code that
+turns the request down is started again with `--mcp-config`, and remembered
+until SOCode quits.
+
+Before a turn in a Git folder a snapshot of the files is taken for the review
+of its changes. It starts from a copy of the checkout's index, so only changed
+and untracked files are read.
+
 ## Code
 
 - `crates/socode-core/src/provider/parked.rs`: the idle pool, its limit and
@@ -55,5 +73,9 @@ still restart on any change of model or access.
   warm process's options before a turn uses it.
 - `crates/socode-core/src/provider/live_options.rs`: which options are live,
   the control requests for a change, and the key a process is found by.
+- `crates/socode-core/src/provider/claude_servers.rs`: handing a Claude Code
+  process its MCP servers, and the way back to `--mcp-config`.
+- `crates/socode-core/src/checkpoint.rs`: the snapshots (`capture_workspace`,
+  `seed_index`).
 - `crates/socode-gpui/src/settings/pages/performance.rs`: the Settings page
   and the choices both it and the onboarding offer.

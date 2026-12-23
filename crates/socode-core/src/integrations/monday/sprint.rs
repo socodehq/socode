@@ -6,13 +6,14 @@ use super::Monday;
 use crate::integrations::{
     roles::words,
     sprint::{
-        board_list, board_schema, board_snapshot, sort_sprints, Sprint, SprintSource, SprintState,
-        SprintTracker,
+        board_list, board_schema, board_snapshot, sort_sprints, sprint_cards_key, Sprint,
+        SprintSource, SprintState, SprintTracker,
     },
     BoardRoles, BoardSchema, BoardSnapshot, Cache, Container, Group, Role, TrackerBinding,
     TrackerError,
 };
 use chrono::{Datelike, NaiveDate};
+use serde_json::json;
 use std::sync::LazyLock;
 /// A sprint name's number and dates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -412,7 +413,7 @@ impl SprintTracker for Monday {
     }
 
     /// The sprint's board, or the Tasks board's items linked to the sprint
-    /// (filtered here: one cached fetch serves every sprint).
+    /// (filtered by monday, cached per sprint).
     fn sprint_items(
         &self,
         cache: &Cache,
@@ -430,7 +431,10 @@ impl SprintTracker for Monday {
                 sprint_column,
                 ..
             } => {
-                let mut snapshot = board_snapshot(self, cache, tasks_board, refresh)?;
+                let mut snapshot =
+                    sprint_snapshot(self, cache, tasks_board, sprint_column, sprint, refresh)?;
+                // The whole board, when that is all there is, still holds
+                // the other sprints' cards.
                 snapshot.items.retain(|item| {
                     item.cell(sprint_column)
                         .is_some_and(|c| c.ids.contains(&sprint.id))
@@ -494,7 +498,13 @@ impl SprintTracker for Monday {
                 ..
             } => {
                 let ids: Vec<String> = target.map(|s| vec![s.id.clone()]).unwrap_or_default();
-                self.set_relation(tasks_board, item, sprint_column, &ids)
+                self.set_relation(tasks_board, item, sprint_column, &ids)?;
+                // The board reloads the sprint it shows; the target's cards
+                // are asked again when it opens.
+                if let Some(target) = target {
+                    expire_sprint_cards(cache, tasks_board, &target.id);
+                }
+                Ok(())
             }
             SprintSource::BoardPerSprint { backlog_board, .. } => {
                 let (board, name) = match target {
@@ -562,6 +572,57 @@ impl SprintTracker for Monday {
         }
     }
 }
+
+/// The Tasks board's cards linked to `sprint`, asked of monday by the
+/// sprint column: the whole board may hold more cards than one fetch keeps.
+/// Cached per sprint while fresh; when monday cannot be reached, the last
+/// fetch, else the whole board's cache (the caller filters it).
+fn sprint_snapshot(
+    client: &Monday,
+    cache: &Cache,
+    tasks_board: &str,
+    sprint_column: &str,
+    sprint: &Sprint,
+    refresh: bool,
+) -> Result<BoardSnapshot, TrackerError> {
+    let key = sprint_cards_key(tasks_board, &sprint.id);
+    let cached: Option<BoardSnapshot> = cache.json(&key);
+    if let Some(snapshot) = cached
+        .as_ref()
+        .filter(|s| !refresh && s.is_fresh(crate::time::now_ms()))
+    {
+        return Ok(snapshot.clone());
+    }
+    // monday matches a relation's ids as numbers: a string finds nothing.
+    let id = (sprint.id.parse::<u64>()).map_or_else(|_| json!(sprint.id), |id| json!(id));
+    let rules =
+        json!([{ "column_id": sprint_column, "compare_value": [id], "operator": "any_of" }]);
+    match client.board_where(tasks_board, rules) {
+        Ok(mut snapshot) => {
+            // The views as `board_snapshot` keeps them: asked once, then on
+            // an explicit refresh; a refusal keeps the last.
+            let known = (cached.as_ref().and_then(|c| c.schema.views.clone()))
+                .or_else(|| cache.board(tasks_board).and_then(|b| b.schema.views));
+            snapshot.schema.views = match known {
+                Some(views) if !refresh => Some(views),
+                known => client.views(tasks_board).ok().or(known),
+            };
+            let _ = cache.save_json(&key, &snapshot);
+            Ok(snapshot)
+        }
+        Err(error) => cached.or_else(|| cache.board(tasks_board)).ok_or(error),
+    }
+}
+
+/// Marks a sprint's cached cards stale, so its next look asks monday.
+fn expire_sprint_cards(cache: &Cache, tasks_board: &str, sprint: &str) {
+    let key = sprint_cards_key(tasks_board, sprint);
+    if let Some(mut snapshot) = cache.json::<BoardSnapshot>(&key) {
+        snapshot.fetched_at = 0;
+        let _ = cache.save_json(&key, &snapshot);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -939,5 +1000,129 @@ mod tests {
         let sent = script.sent.lock().unwrap();
         assert_eq!(sent[0]["variables"]["board"], "tasks");
         assert_eq!(sent[1]["variables"]["column"], "task_sprint");
+    }
+
+    fn dev_source() -> SprintSource {
+        SprintSource::DevBoards {
+            sprints_board: "sprints".into(),
+            tasks_board: "tasks".into(),
+            sprint_column: "task_sprint".into(),
+        }
+    }
+
+    fn dev_sprint(id: &str) -> Sprint {
+        Sprint {
+            id: id.into(),
+            name: format!("Sprint {id}"),
+            board_id: "sprints".into(),
+            number: None,
+            start: None,
+            end: None,
+            state: SprintState::Active,
+            goal: None,
+        }
+    }
+
+    fn linked(id: &str, sprint: &str) -> WorkItem {
+        let mut relation = cell("task_sprint", "board_relation", "Sprint");
+        relation.ids = vec![sprint.into()];
+        item(id, None, vec![relation])
+    }
+
+    #[test]
+    fn a_sprints_cards_are_asked_of_monday_by_the_sprint_and_cached_per_sprint() {
+        let page = json!({ "boards": [ {
+            "id": "tasks", "name": "Tasks", "url": "", "columns": [], "groups": [],
+            "items_page": { "cursor": null, "items": [ {
+                "id": "1", "name": "Fix login", "url": "", "board": { "id": "tasks" },
+                "group": { "id": "g", "title": "G", "color": "#fff" },
+                "column_values": [ { "id": "task_sprint", "type": "board_relation",
+                    "text": "Sprint 42", "linked_item_ids": ["42"], "display_value": "Sprint 42" } ]
+            } ] }
+        } ] });
+        let script = Script {
+            answers: Arc::new(Mutex::new(vec![json!({ "data": page })])),
+            ..Default::default()
+        };
+        let client = Monday::with_transport("tok".into(), Box::new(script.clone()));
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path(), Provider::Monday);
+        // The whole board's cache keeps the views, and stops before card 1.
+        let mut whole = BoardSnapshot {
+            schema: schema("tasks", "Tasks", &[]),
+            items: vec![linked("2", "7")],
+            fetched_at: crate::time::now_ms(),
+            truncated: true,
+        };
+        whole.schema.views = Some(vec![]);
+        cache.save_board(&whole).unwrap();
+
+        let sprint = dev_sprint("42");
+        let snapshot = client
+            .sprint_items(&cache, &dev_source(), &sprint, false)
+            .unwrap();
+        let ids: Vec<_> = snapshot.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["1"]);
+        assert_eq!(snapshot.schema.views, Some(vec![]));
+        {
+            let sent = script.sent.lock().unwrap();
+            assert_eq!(sent.len(), 1, "the views came from the cache");
+            assert_eq!(
+                sent[0]["variables"]["params"],
+                json!({ "rules": [ { "column_id": "task_sprint",
+                    "compare_value": [42], "operator": "any_of" } ] })
+            );
+        }
+        // Fresh: the second look is the cache's.
+        let again = client
+            .sprint_items(&cache, &dev_source(), &sprint, false)
+            .unwrap();
+        assert_eq!(again.items.len(), 1);
+        assert_eq!(script.sent.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn offline_a_sprints_cards_come_from_the_whole_boards_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path(), Provider::Monday);
+        cache
+            .save_board(&BoardSnapshot {
+                schema: schema("tasks", "Tasks", &[]),
+                items: vec![linked("1", "42"), linked("2", "7")],
+                fetched_at: 0,
+                truncated: false,
+            })
+            .unwrap();
+        let snapshot = Monday::offline()
+            .sprint_items(&cache, &dev_source(), &dev_sprint("42"), false)
+            .unwrap();
+        let ids: Vec<_> = snapshot.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["1"]);
+    }
+
+    #[test]
+    fn moving_a_card_into_a_sprint_makes_that_sprints_cards_stale() {
+        let script = Script {
+            answers: Arc::new(Mutex::new(vec![
+                json!({ "data": { "change_column_value": { "id": "1" } } }),
+            ])),
+            ..Default::default()
+        };
+        let client = Monday::with_transport("tok".into(), Box::new(script.clone()));
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path(), Provider::Monday);
+        let key = sprint_cards_key("tasks", "42");
+        let fresh = BoardSnapshot {
+            schema: schema("tasks", "Tasks", &[]),
+            items: vec![],
+            fetched_at: crate::time::now_ms(),
+            truncated: false,
+        };
+        cache.save_json(&key, &fresh).unwrap();
+        client
+            .move_to_sprint(&cache, &dev_source(), "1", Some(&dev_sprint("42")))
+            .unwrap();
+        let stale: BoardSnapshot = cache.json(&key).unwrap();
+        assert!(!stale.is_fresh(crate::time::now_ms()));
     }
 }

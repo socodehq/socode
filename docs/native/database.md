@@ -26,6 +26,11 @@ the top right and the result grid at the bottom right.
 - `Cmd+Enter` runs the selection or the statement under the cursor,
   `Cmd+Shift+Enter` the whole script in order (it stops at the first error),
   `Esc` cancels the running query.
+- `Cmd`-click (or **Go to Definition**) on a table, a view or its alias in a
+  PostgreSQL console opens its definition in a read-only tab beside the
+  consoles: the `CREATE` script with columns, constraints, indexes and
+  triggers. Names are links once the source is connected. A name several
+  schemas have is taken from the source's `search_path`, then from `public`.
 - The grid shows up to the chosen row limit (100, 500, 1000 or 5000; 500 by
   default) and says when there is more. `NULL` is shown dimmed, numbers are
   right-aligned, double-click or `Space` previews a cell (JSON pretty-printed).
@@ -43,7 +48,84 @@ the top right and the result grid at the bottom right.
 | `Cmd+T` | new console |
 | `Cmd+W` | close the console |
 | `Cmd+C` / `Shift+Cmd+C` | copy cell / row |
+| `Cmd+V` | paste over the selected cells |
 | `Cmd+R` | refresh the selected tree node |
+
+## Editing rows
+
+A PostgreSQL result can be edited in the grid when the data source is "Read &
+write", every column comes from one table and the result shows the table's
+whole primary key. Nothing is written until **Submit**; until then the changes
+are staged on the result, and running, paging, sorting or closing the console
+is refused while any result tab holds some.
+
+- **Cells.** Double-click or `Enter` edits a cell in place; `Space` opens it in
+  a popover (JSON and values on several lines). A boolean and an enum are
+  picked from a list. `Backspace` sets the selected cells to NULL, and the
+  cell menu (right click) has **Set DEFAULT**. With several cells selected, a
+  typed or picked value goes to every editable cell of the block, which
+  shows it as it is typed (an editor
+  closed as it was opened changes nothing). Nothing typed is NULL, except in
+  a text column, where it is the empty string. Generated columns are not
+  edited.
+- **Copy and paste.** `Cmd+C` copies the selected cells and `Cmd+V` pastes
+  over the selection: one value goes to every selected cell, a block is laid
+  from the top left corner. A copied NULL stays NULL. Tables copied from a
+  spreadsheet paste the same way.
+- **Rows.** The strip above the grid adds a row, clones the selected rows
+  (keys the server fills are left to it), marks rows for deletion and opens
+  the row form. A new row is green and its untouched cells say `default`
+  (`generated` where the server computes the value); a
+  row to delete is red and struck through, and the same key takes the mark
+  off. **Clone** needs every column of the table in the result; **Add** needs
+  every column the server cannot fill.
+- **The row form** (`Cmd+E`) shows every column of one row with its type; a
+  field can be typed, set to NULL or left to its default. It also adds a row.
+- **What is staged.** A changed cell is tinted and its tooltip says what it
+  was; the strip counts the changes. `Cmd+Z` and `Shift+Cmd+Z` step through
+  what was staged, **Revert cell** and **Revert row** are in the cell menu and
+  **Revert** drops everything. Each result tab keeps its own changes (a dot
+  marks a tab that has some).
+- **Preview changes** lists the statements in the order they run (deletes,
+  updates, inserts), to copy or send to the console. Submit opens it first on
+  a production source, where `SUBMIT` has to be typed, and when a foreign key
+  in another table would carry the change on (`ON DELETE` / `ON UPDATE`
+  `CASCADE`, `SET NULL`, `SET DEFAULT`): the preview names those tables.
+  Triggers are not looked at.
+- **Submit** runs the statements in one transaction, or under a savepoint
+  inside a transaction the console has open (then `COMMIT` keeps them). Every
+  statement must change exactly one row. An update also checks that the
+  changed columns still hold what was loaded, and a delete that every shown
+  column of the row does: if not, nothing is saved, the row is marked and a
+  panel under the strip says why, with the server's own detail and hint.
+  Afterwards the grid shows the rows as the server stored them (defaults,
+  generated columns, keys of new rows). While a submit runs, the result
+  tabs and what is staged stay as they are.
+- **Undo last submit** runs the reverse statements, after showing them. Rows
+  the database removed or changed in other tables are not restored. The undo
+  is gone once the source is disconnected.
+- **Foreign keys.** `Cmd`-click (or **Go to referenced row** in the cell menu,
+  or `F4`) opens the row a foreign key cell refers to as another result tab of
+  the console; such a tab can be closed, and edited like any other.
+- **Copy as INSERT / UPDATE** in the cell menu puts the selected rows on the
+  clipboard as statements. Both work on read-only sources as well.
+
+| Shortcut (grid focused) | Action |
+|---|---|
+| `Enter` / `Space` | edit the cell in place / in a popover |
+| `Tab` / `Shift+Tab` | keep the value and edit the next / previous cell |
+| `Enter` (while editing) | keep the value and move down |
+| `Esc` | drop what was typed; close the form, the preview or a menu |
+| `Backspace` | set the selected cells to NULL |
+| `Cmd+N` / `Cmd+D` | add a row / clone the selected rows |
+| `Cmd+Backspace` | mark the selected rows for deletion, or take the mark off |
+| `Cmd+E` | edit the row in a form |
+| `Cmd+Z` / `Shift+Cmd+Z` | undo / redo a staged change |
+| `Shift+Cmd+P` | preview changes |
+| `Cmd+Enter` | submit |
+
+These keys are the grid's only where a result can be edited; elsewhere they
+keep their meaning in the app.
 
 ## Tunnels
 

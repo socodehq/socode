@@ -201,7 +201,7 @@ page and the consent screen, like an iOS purpose string:
   apps older than the store cannot install from the catalog at all, and the
   floor check (§12.1) makes every store plugin declare at least that
   version. It may ship in the same release as the store. The value assumes
-  the next tag after v0.1.16 is the one that ships it; if this lands in a
+  the next tag after v0.1.21 is the one that ships it; if this lands in a
   later release, raise `REASON_SINCE` (and `NEXT_RELEASE` in the `compat`
   tests) to that version before tagging.
 

@@ -585,8 +585,8 @@ mod tests {
         );
         let floor = lint(root, &complete).join("\n");
         assert!(floor.contains("capability reason"), "{floor}");
-        // Reasons ship in 0.1.17, so a store plugin needs that floor.
-        complete.engines.socode = ">=0.1.17".into();
+        // Reasons ship in 0.1.22, so a store plugin needs that floor.
+        complete.engines.socode = ">=0.1.22".into();
         assert_eq!(lint(root, &complete), Vec::<String>::new());
     }
 }

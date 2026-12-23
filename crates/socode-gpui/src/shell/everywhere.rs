@@ -130,7 +130,7 @@ impl Shell {
     fn double_shift(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.everywhere.is_some() {
             self.close_everywhere(window, cx);
-        } else {
+        } else if !self.settings_dialog_open() {
             self.open_everywhere(None, None, window, cx);
         }
     }
@@ -412,7 +412,7 @@ impl Shell {
                 group: "Browser".into(),
                 title: "Import from Another Browser…".into(),
                 keys: None,
-                note: Some("Chrome, Arc or Brave: cookies and passwords".into()),
+                note: Some("Chrome, Arc or Brave: cookies, passwords, bookmarks and tabs".into()),
                 glyph: "globe",
                 run: Rc::new(move |window, cx| {
                     let _ = weak.update(cx, |this, cx| {
@@ -570,8 +570,16 @@ impl Shell {
             .palette
             .as_ref()
             .and_then(|o| o.restore.clone())
+            .or_else(|| {
+                self.replace_in_files
+                    .as_ref()
+                    .and_then(|o| o.restore.clone())
+            })
             .or_else(|| window.focused(cx));
         self.palette = None;
+        if let Some(open) = self.replace_in_files.take() {
+            self.saved_replace_query = open.view.read(cx).draft_query(cx);
+        }
         self.close_menu(cx);
         self.close_preview(cx);
         if self.app_search.as_ref().is_some_and(|s| s.panel) {
@@ -647,7 +655,12 @@ impl Shell {
 
     /// Types `query` into the Explorer's search panel, where results stay
     /// beside the files with include and exclude filters.
-    fn find_in_panel(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn find_in_panel(
+        &mut self,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.dispatch_action(Box::new(SearchFiles), cx);
         let weak = cx.weak_entity();
         window.defer(cx, move |window, cx| {
@@ -723,9 +736,17 @@ impl Shell {
             .everywhere
             .as_ref()
             .and_then(|o| o.restore.clone())
+            .or_else(|| {
+                self.replace_in_files
+                    .as_ref()
+                    .and_then(|o| o.restore.clone())
+            })
             .or_else(|| window.focused(cx));
         if let Some(open) = self.everywhere.take() {
             self.saved_everywhere = Some(open.view.read(cx).draft(cx));
+        }
+        if let Some(open) = self.replace_in_files.take() {
+            self.saved_replace_query = open.view.read(cx).draft_query(cx);
         }
         self.close_menu(cx);
         self.close_preview(cx);

@@ -279,10 +279,22 @@ impl UsageFooter {
         window.focus(self.previous_focus.as_ref().unwrap_or(&self.trigger), cx);
         cx.notify();
     }
+    /// Whether a sign-in from this popover went through.
+    fn signed_in(&self, cx: &App) -> bool {
+        crate::accounts::get(cx).is_some_and(|center| {
+            center
+                .read(cx)
+                .footer_signed_in(self.kind, &self.key.profile.id)
+        })
+    }
+    /// The sign-in screen, while there is no usage to show. Once a sign-in
+    /// from here went through it gives way to the details, which say why
+    /// usage is still missing.
     fn login_view(&self, cx: &App) -> bool {
         let state = &self.cache[index(self.kind)];
         socode_core::accounts::login_arguments(self.kind, socode_core::accounts::AuthAction::SignIn)
             .is_some()
+            && !self.signed_in(cx)
             && state.snapshot.as_ref().is_none_or(|s| s.windows.is_empty())
             && (state.error.as_ref().is_some_and(|e| e.unavailable)
                 || crate::accounts::get(cx).is_some_and(|center| {
@@ -392,6 +404,7 @@ impl UsageFooter {
                 .child(panel)
                 .into_any_element();
         }
+        let signed_in = self.signed_in(cx);
         let state = &self.cache[index(self.kind)];
         let now = usage::now_ms();
         let updated = match &state.snapshot {
@@ -518,12 +531,7 @@ impl UsageFooter {
                                     "Loading usage…".to_owned()
                                 } else {
                                     // The chip's own words, as a heading.
-                                    let label = match &state.error {
-                                        Some(error) if error.unavailable => {
-                                            error.label.unwrap_or("not connected")
-                                        }
-                                        _ => "usage unavailable",
-                                    };
+                                    let label = problem_label(state.error.as_ref(), signed_in);
                                     let mut heading = label.to_owned();
                                     if let Some(first) = heading.get_mut(..1) {
                                         first.make_ascii_uppercase();
@@ -934,6 +942,18 @@ fn credits_card(credits: &usage::Credits) -> gpui::Div {
                 .child(credits.summary()),
         )
 }
+/// The chip's words when usage could not be read. "Not connected" asks for a
+/// sign-in, so it is not said to someone who has just signed in here.
+fn problem_label(error: Option<&usage::FetchError>, signed_in: bool) -> &'static str {
+    match error {
+        Some(error) if error.unavailable => error.label.unwrap_or(if signed_in {
+            "usage unavailable"
+        } else {
+            "not connected"
+        }),
+        _ => "usage unavailable",
+    }
+}
 impl Render for UsageFooter {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = &self.cache[index(self.kind)];
@@ -953,10 +973,8 @@ impl Render for UsageFooter {
                 .join(" · ")
         } else if state.fetching || state.error.is_none() {
             "···".into()
-        } else if let Some(error) = state.error.as_ref().filter(|e| e.unavailable) {
-            error.label.unwrap_or("not connected").into()
         } else {
-            "usage unavailable".into()
+            problem_label(state.error.as_ref(), self.signed_in(cx)).into()
         };
         let description = state
             .snapshot
@@ -1199,5 +1217,62 @@ mod tests {
         assert!(state.snapshot.is_none());
         state.complete(Ok(Snapshot::default()));
         assert!(state.error.is_none());
+    }
+    #[gpui::test]
+    fn a_finished_sign_in_gives_way_to_why_usage_is_missing(cx: &mut gpui::TestAppContext) {
+        let store = std::sync::Arc::new(std::sync::Mutex::new(
+            socode_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        cx.update(|cx| crate::accounts::install(store, cx));
+        let center = cx.update(|cx| crate::accounts::get(cx).unwrap());
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| UsageFooter::new(Kind::Claude, cx))
+            })
+            .unwrap()
+        });
+        let missing = || FetchError {
+            message: "Sign in with claude auth login, then refresh usage.".into(),
+            unavailable: true,
+            label: None,
+        };
+        let seen = |cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |footer, _, cx| {
+                    footer.cache[index(Kind::Claude)].complete(Err(missing()));
+                    let state = &footer.cache[index(Kind::Claude)];
+                    (
+                        footer.login_view(cx),
+                        problem_label(state.error.as_ref(), footer.signed_in(cx)),
+                    )
+                })
+                .unwrap()
+        };
+        // Signed out: the sign-in screen, and the chip asks for one.
+        assert_eq!(seen(cx), (true, "not connected"));
+        // Signed in from the popover and usage still cannot be read: the
+        // details show the reason, and the chip stops asking.
+        center.update(cx, |accounts, cx| {
+            accounts.complete_footer_signin(Kind::Claude, socode_core::accounts::DEFAULT);
+            cx.notify();
+        });
+        assert_eq!(seen(cx), (false, "usage unavailable"));
+        // Another provider's sign-in does not count.
+        center.update(cx, |accounts, cx| {
+            accounts.complete_footer_signin(Kind::Codex, socode_core::accounts::DEFAULT);
+            cx.notify();
+        });
+        assert_eq!(seen(cx), (true, "not connected"));
+        // A provider's own label stays.
+        let labelled = FetchError {
+            label: Some("full quota"),
+            ..missing()
+        };
+        assert_eq!(problem_label(Some(&labelled), true), "full quota");
+        let offline = FetchError {
+            unavailable: false,
+            ..missing()
+        };
+        assert_eq!(problem_label(Some(&offline), false), "usage unavailable");
     }
 }

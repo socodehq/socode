@@ -51,6 +51,7 @@ mod emulator_panes;
 mod emulator_selftest;
 mod everywhere;
 mod file_panes;
+mod fork_session;
 mod group_strip;
 mod harness_footer;
 mod idle_agents;
@@ -60,6 +61,7 @@ mod image_notes;
 mod keep_awake;
 mod layout;
 mod live_agents;
+mod memory_sources;
 pub(crate) mod modes;
 mod modes_ui;
 mod mono_panes;
@@ -90,6 +92,7 @@ mod project_sleep;
 mod quick_composer;
 mod rails;
 mod remote_control;
+mod resume_session;
 #[cfg(test)]
 mod scratches_tests;
 mod search;
@@ -101,6 +104,7 @@ mod session_loading;
 mod session_preview;
 mod session_shortcuts;
 mod settings;
+mod settings_dialog;
 mod shortcuts;
 mod sidebar_list;
 mod sidebar_peek;
@@ -109,6 +113,7 @@ mod space_reorder;
 mod sprint_mode;
 mod start_card;
 mod tab_router;
+mod tab_switcher;
 mod tool_bar;
 use tab_router::OpenIn;
 mod terminal_dock;
@@ -134,6 +139,7 @@ mod worktrees;
 use crate::{
     conversation::{Conversation, SessionChanged},
     input,
+    memory_panel::MemoryPanel,
     notes::Notes,
     pane_layout::{Edge, LayoutLeaf, Rect, SplitDir},
     pane_motion::PaneSlide,
@@ -142,7 +148,6 @@ use crate::{
         Align, Anchor, AnchorSlot, Flyout, Menu, MenuAction, MenuEvent, MenuItem, MenuStyle, Side,
         menu_popover, popover,
     },
-    resource_pressure::{ResourceMonitor, StopSession},
     response_actions::Transfer,
     right_panel::{PanelEvent, RightPanel},
     runtime::{Database, locked},
@@ -187,9 +192,12 @@ actions!(
         DismissMenu,
         NextTab,
         PreviousTab,
+        CycleNextTab,
+        CyclePreviousTab,
         ToggleSidebar,
         FocusSearch,
         SearchFiles,
+        ReplaceInFiles,
         FocusNext,
         FocusPrevious,
         CloseOtherTabs,
@@ -296,8 +304,10 @@ pub(crate) struct ActivateTab(pub isize);
 pub(crate) fn bind_keys(cx: &mut App) {
     session_groups::bind(cx);
     crate::sprint_board::bind(cx);
+    crate::settings::bind(cx);
     session_folders::bind(cx);
     crate::browser::bind(cx);
+    crate::database::bind(cx);
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
     } else {
@@ -373,7 +383,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(&format!("{modifier}-+"), ZoomIn, context),
         KeyBinding::new(&format!("{modifier}--"), ZoomOut, context),
         KeyBinding::new(&format!("{modifier}-0"), ResetZoom, context),
-        KeyBinding::new(&format!("{modifier}-shift-r"), Reload, context),
+        KeyBinding::new(&format!("{modifier}-shift-r"), ReplaceInFiles, context),
         KeyBinding::new(
             &format!("{modifier}-alt-i"),
             crate::browser::ToggleBrowserDevTools,
@@ -383,8 +393,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(&format!("{modifier}-alt-right"), FocusPaneRight, context),
         KeyBinding::new(&format!("{modifier}-alt-up"), FocusPaneUp, context),
         KeyBinding::new(&format!("{modifier}-alt-down"), FocusPaneDown, context),
-        KeyBinding::new("ctrl-tab", NextTab, context),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, context),
+        KeyBinding::new("ctrl-tab", CycleNextTab, context),
+        KeyBinding::new("ctrl-shift-tab", CyclePreviousTab, context),
         KeyBinding::new("tab", FocusNext, context),
         KeyBinding::new("shift-tab", FocusPrevious, context),
     ]);
@@ -715,14 +725,29 @@ struct SessionPreview {
     surface: AnchorSlot,
 }
 
+struct ReplaceOpen {
+    view: Entity<crate::replace_in_files::ReplaceInFilesDialog>,
+    restore: Option<FocusHandle>,
+    _events: Subscription,
+}
+
 pub(crate) struct Shell {
     monos: Option<Entity<crate::monos::Monos>>,
     /// Search Everywhere (⇧⇧, ⌘K).
     everywhere: Option<everywhere::EverywhereOpen>,
     /// Its query and tab when it last closed.
     saved_everywhere: Option<(String, crate::everywhere::Tab)>,
+    /// Replace in Files modal (⌘⇧R).
+    replace_in_files: Option<ReplaceOpen>,
+    /// Its last query when it closed.
+    saved_replace_query: String,
     /// The command palette (⌘P).
     palette: Option<everywhere::PaletteOpen>,
+    /// The recent tabs list held open by ctrl-tab.
+    tab_switcher: Option<tab_switcher::TabSwitcher>,
+    /// The shortcut running now came from a native view that has the
+    /// keyboard (a browser page): this window sees none of its modifiers.
+    native_shortcut: bool,
     /// The browser's history window (⌘Y).
     browser_history: Option<browser_history::HistoryOpen>,
     /// The archive window (a project's "Show archived…").
@@ -745,8 +770,8 @@ pub(crate) struct Shell {
     /// The sidebar rails under orchestrators and /operator threads.
     rails: rails::Rails,
     usage_footer: Entity<UsageFooter>,
-    /// The footer's high-usage chip and its running-work dialog.
-    resources: Entity<ResourceMonitor>,
+    /// The footer's Memory item and its panel (`memory_panel`).
+    memory: Entity<MemoryPanel>,
     sidebar_frame: Entity<Chrome>,
     projects_frame: Entity<Chrome>,
     project_rail_list: project_rail::ProjectRailList,
@@ -839,6 +864,12 @@ pub(crate) struct Shell {
     menu_rename_host: session_groups::RenameHost,
     link_dialog: Option<session_groups::LinkDialog>,
     folder_dialog: Option<chats::FolderDialog>,
+    /// Provider session ids whose resumed chat is still being created.
+    resuming: HashSet<String>,
+    /// Forks being created, by source and turn (`shell/fork_session.rs`).
+    forking: HashSet<(i64, usize)>,
+    /// The provider session being looked for.
+    resume_lookup: Option<resume_session::ResumeLookup>,
     action_dialog: Option<actions::ActionDialog>,
     /// The onboarding, while it covers the window (`shell/onboard.rs`).
     onboarding: Option<onboard::OnboardingOpen>,
@@ -894,6 +925,8 @@ pub(crate) struct Shell {
     settings: Option<Entity<crate::settings::SettingsView>>,
     settings_events: Option<Subscription>,
     settings_overlay_watch: Option<Subscription>,
+    /// Settings opened as a dialog over the workspace, rather than in its place.
+    settings_dialog: Option<settings_dialog::SettingsDialog>,
     /// The floating Search panel; Search tabs keep theirs in `search_panes`.
     app_search: Option<search::Open>,
     search_panes: HashMap<i64, search::Open>,
@@ -1056,10 +1089,6 @@ pub(crate) struct Shell {
     observations: Vec<Subscription>,
     /// Terminals whose shell ended, closed on the next frame.
     exited_terminals: Vec<gpui::EntityId>,
-    /// Tests that exercise the dock open new terminals there, not as title
-    /// bar tabs.
-    #[cfg(test)]
-    pub(crate) terminals_in_dock: bool,
     generation: Arc<AtomicU64>,
     latest_state: Arc<Mutex<String>>,
     pub(crate) render_passes: usize,
@@ -1190,15 +1219,20 @@ impl Shell {
                 }
             }
         });
-        let resources = cx.new(ResourceMonitor::new);
-        let resource_observation = cx.observe(&resources, |_, _, cx| cx.notify());
-        let resource_stops = cx.subscribe(&resources, |this, _, StopSession(id), cx| {
-            if let Some(session) = this.sessions.get(id) {
-                session.update(cx, |session, cx| session.stop_if_busy(cx));
-            } else if let Some(m) = this.monos.clone() {
-                m.update(cx, |m, cx| m.stop_session(*id, cx));
-            }
-        });
+        // The panel reads the shell for each sample and hands back what only
+        // the shell can do; both hold the shell weakly.
+        let memory = {
+            let shell = cx.weak_entity();
+            let collect: crate::memory_panel::Collect = std::rc::Rc::new({
+                let shell = shell.clone();
+                move |cx: &mut App| shell.upgrade().map(|s| s.read(cx).memory_inputs(cx))
+            });
+            let dispatch: crate::memory_panel::Dispatch =
+                std::rc::Rc::new(move |event, window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.on_memory_event(event, window, cx));
+                });
+            cx.new(|cx| MemoryPanel::new(collect, dispatch, cx))
+        };
         let worktree_focus = workspace.worktree_focus.clone();
         let session_worktrees = sidebar_metadata.worktrees;
         let notification_state = notifications::State::new(&workspace, cx);
@@ -1214,7 +1248,11 @@ impl Shell {
             monos: None,
             everywhere: None,
             saved_everywhere: None,
+            replace_in_files: None,
+            saved_replace_query: String::new(),
             palette: None,
+            tab_switcher: None,
+            native_shortcut: false,
             browser_history: None,
             archive: None,
             shift_taps: Default::default(),
@@ -1228,7 +1266,7 @@ impl Shell {
             started_by: sidebar_metadata.started_by,
             rails: Default::default(),
             usage_footer: cx.new(|cx| UsageFooter::new(active_kind, cx)),
-            resources,
+            memory,
             sidebar_frame,
             projects_frame,
             project_rail_list: project_rail::ProjectRailList::new(cx),
@@ -1291,6 +1329,9 @@ impl Shell {
             menu_rename_host: session_groups::RenameHost::Rail,
             link_dialog: None,
             folder_dialog: None,
+            resuming: HashSet::new(),
+            forking: HashSet::new(),
+            resume_lookup: None,
             action_dialog: None,
             onboarding: None,
             actions_anchor: AnchorSlot::default(),
@@ -1335,6 +1376,7 @@ impl Shell {
             settings: None,
             settings_events: None,
             settings_overlay_watch: None,
+            settings_dialog: None,
             app_search: None,
             search_panes: HashMap::new(),
             whats_new_page: None,
@@ -1442,16 +1484,8 @@ impl Shell {
             viewport_width: 1200.,
             viewport_height: 800.,
             exited_terminals: Vec::new(),
-            #[cfg(test)]
-            terminals_in_dock: false,
             code: Default::default(),
-            observations: vec![
-                git_observation,
-                git_changes,
-                resource_observation,
-                resource_stops,
-                classic_search_subscription,
-            ],
+            observations: vec![git_observation, git_changes, classic_search_subscription],
             generation: Arc::new(AtomicU64::new(0)),
             latest_state,
             render_passes: 0,
@@ -1592,13 +1626,14 @@ impl Shell {
     fn update_chat_visibility(&mut self, cx: &mut Context<Self>) {
         if let Some(inbox) = &self.inbox {
             let active = self.active_app_view() == Some(app_views::AppView::Inbox)
-                && self.settings.is_none();
+                && !self.settings_fill_window();
             inbox.update(cx, |inbox, cx| inbox.set_active(active, cx));
         }
         // Every pane of the active tab is on screen, not just the focused one.
         let mut shown: HashSet<i64> = match self.workspace.active_tab() {
             Some(tab)
-                if self.settings.is_none() && !self.project_asleep(&self.workspace.project) =>
+                if !self.settings_fill_window()
+                    && !self.project_asleep(&self.workspace.project) =>
             {
                 self.workspace.layout(tab).leaf_ids().into_iter().collect()
             }
@@ -1606,7 +1641,7 @@ impl Shell {
         };
         // A session opened in the Mono details panel is on screen too. Left
         // out, it was trimmed as inactive and the panel showed it empty.
-        if self.mono_active(cx) && self.workspace.right_panel_open && self.settings.is_none() {
+        if self.mono_active(cx) && self.workspace.right_panel_open && !self.settings_fill_window() {
             shown.extend(
                 self.monos
                     .as_ref()
@@ -1710,6 +1745,7 @@ impl Shell {
             .push(cx.subscribe(&view, |this, _, transfer: &Transfer, cx| {
                 this.transfer_response(transfer.clone(), cx)
             }));
+        self.observe_fork(&view, id, cx);
         self.observations.push(cx.subscribe(
             &view,
             |this, view, event: &crate::conversation::MergeWorktree, cx| {
@@ -1743,6 +1779,7 @@ impl Shell {
         self.observe_orchestration(&view, id, cx);
         self.observe_session_folders(&view, id, cx);
         self.observe_connect_session(&view, id, cx);
+        self.observe_resume_session(&view, id, cx);
         self.sessions.insert(id, view);
         if !self.order.contains(&id) {
             self.order.push(id);
@@ -1983,7 +2020,7 @@ impl Shell {
             && (!self.workspace.classic_layout
                 || self.project_rail_tree_on()
                 || self.mono_active(cx))
-            && self.settings.is_none()
+            && !self.settings_fill_window()
             && (self.mono_active(cx)
                 || (self.git.read(cx).available() && !self.workspace.in_chats()))
     }
@@ -1993,13 +2030,13 @@ impl Shell {
         let shown = !self.mono_active(cx)
             && (!self.workspace.classic_layout || self.project_rail_tree_on())
             && self.workspace.right_panel_open
-            && self.settings.is_none()
+            && !self.settings_fill_window()
             && !opening;
         if let Some(panel) = &self.right_panel {
             let sidebar_tab = (self.workspace.classic_layout
                 && self.session_sidebar_available(cx)
                 && self.workspace.sidebar_visible
-                && self.settings.is_none())
+                && !self.settings_fill_window())
             .then(|| self.classic_sidebar_tab.tool_tab())
             .flatten();
             panel.update(cx, |p, cx| {
@@ -2520,6 +2557,139 @@ impl Shell {
         self.reviews
             .values()
             .any(|pane| pane.read(cx).unsaved_files(cx))
+    }
+    fn unsaved_paths(&self, cx: &App) -> HashSet<String> {
+        self.reviews
+            .values()
+            .flat_map(|pane| pane.read(cx).unsaved_paths(cx))
+            .collect()
+    }
+    fn focused_editor_path(&self, window: &Window, cx: &App) -> Option<String> {
+        for pane in self.reviews.values() {
+            let pane = pane.read(cx);
+            if let Some(editor) = pane.active_editor() {
+                let editor = editor.read(cx);
+                if editor.focus_handle(cx).contains_focused(window, cx)
+                    || editor.input.focus_handle(cx).contains_focused(window, cx)
+                {
+                    return Some(editor.path.clone());
+                }
+            }
+        }
+        None
+    }
+    fn open_replace_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
+        if let Some(open) = &self.replace_in_files {
+            let view = open.view.clone();
+            view.update(cx, |view, cx| view.focus(window, cx));
+            return;
+        }
+        let file = self.focused_editor_path(window, cx);
+        let restore = window.focused(cx);
+        if self.everywhere.is_some() {
+            self.close_everywhere(window, cx);
+        }
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+        }
+        self.close_menu(cx);
+        self.close_preview(cx);
+        if self.app_search.as_ref().is_some_and(|s| s.panel) {
+            self.close_app_search(window, cx);
+        }
+        let cwd = self.git.read(cx).project().to_owned();
+        let initial_query = self.saved_replace_query.clone();
+        let unsaved = self.unsaved_paths(cx);
+        let view = cx.new(|cx| {
+            crate::replace_in_files::ReplaceInFilesDialog::new(
+                cwd,
+                file,
+                initial_query,
+                unsaved,
+                cx,
+            )
+        });
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &crate::replace_in_files::Event, window, cx| {
+                use crate::replace_in_files::Event as E;
+                match event {
+                    E::Close => this.close_replace_in_files(window, cx),
+                    E::OpenFile { matched, .. } => {
+                        let matched = matched.clone();
+                        this.close_replace_in_files(window, cx);
+                        let cwd = this.switch_to_file_project(&matched.path, window, cx);
+                        this.open_file_at(
+                            cwd,
+                            matched.path,
+                            Some((matched.line as usize, matched.column as usize)),
+                            window,
+                            cx,
+                        );
+                    }
+                    E::OpenInFindWindow(query) => {
+                        let query = query.clone();
+                        this.close_replace_in_files(window, cx);
+                        this.find_in_panel(query, window, cx);
+                    }
+                }
+            },
+        );
+        view.update(cx, |view, cx| view.focus(window, cx));
+        self.replace_in_files = Some(ReplaceOpen {
+            view,
+            restore,
+            _events: events,
+        });
+        cx.notify();
+    }
+    fn close_replace_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.replace_in_files.take() {
+            self.saved_replace_query = open.view.read(cx).draft_query(cx);
+            if let Some(restore) = open.restore {
+                window.focus(&restore, cx);
+            } else {
+                self.focus_active(window, cx);
+            }
+        }
+        cx.notify();
+    }
+    fn replace_in_files_modal(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.replace_in_files.as_ref()?;
+        let viewport = window.viewport_size();
+        let width = crate::replace_in_files::modal_width(viewport.width.as_f32());
+        let anchor = Anchor::Point(gpui::point(
+            px((viewport.width.as_f32() - width) / 2.),
+            px((viewport.height.as_f32() * 0.08).clamp(24., 72.)),
+        ));
+        let weak = cx.weak_entity();
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .child(crate::modal::scrim("replace-in-files-scrim"))
+                .child(
+                    popover("replace-in-files-popover", anchor)
+                        .modal_surface(self.workspace.boxy_layout())
+                        .width(width)
+                        .gap(0.)
+                        .priority(80)
+                        .on_dismiss(move |window, cx| {
+                            let _ =
+                                weak.update(cx, |this, cx| this.close_replace_in_files(window, cx));
+                        })
+                        .child(open.view.clone()),
+                )
+                .into_any_element(),
+        )
     }
     /// Steps the interface scale one notch up or down, or resets it with 0.
     fn step_ui_scale(&mut self, step: i32, cx: &mut Context<Self>) {
@@ -3046,13 +3216,15 @@ impl Shell {
             .child(self.pane_bounds.layout_probe())
             .on_drag_move::<crate::explorer::DraggedFile>(cx.listener(
                 |this, event: &gpui::DragMoveEvent<crate::explorer::DraggedFile>, _, cx| {
-                    let inside = event.bounds.contains(&event.event.position);
+                    // A folder has no tab to open; only chats take it.
+                    let inside =
+                        !event.drag(cx).is_dir && event.bounds.contains(&event.event.position);
                     this.drag_file_over(event.event.position, inside, cx);
                 },
             ))
             .on_drop(
                 cx.listener(|this, file: &crate::explorer::DraggedFile, window, cx| {
-                    let path = file.0.to_string_lossy().into_owned();
+                    let path = file.path.to_string_lossy().into_owned();
                     this.drop_file(path, window, cx);
                 }),
             )
@@ -3368,6 +3540,9 @@ impl Shell {
         // Worktrees may have been added or removed outside the app meanwhile.
         if active {
             self.invalidate_rail_worktrees(cx);
+        } else {
+            // The modifier may be let go where this window cannot see it.
+            self.cancel_tab_switcher(cx);
         }
         self.refresh_notification_permission();
         cx.notify();
@@ -3981,6 +4156,12 @@ impl Shell {
         let store = self.store.clone();
         let cwd = self.workspace.project.clone();
         let worktree = target.and_then(|id| {
+            let session_id = self.workspace.session_for_pane(id);
+            if !self.sessions.contains_key(&session_id)
+                && !self.session_summaries.contains_key(&session_id)
+            {
+                return None;
+            }
             let path = self.session_working_copy(id, cx);
             (socode_core::files::path_key(path) != socode_core::files::path_key(&cwd)).then(|| {
                 crate::worktree_switcher::WorktreeFocus {
@@ -4545,6 +4726,11 @@ impl Shell {
         }
     }
     pub(crate) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The workspace stays drawn behind the Settings dialog; what finishes
+        // there meanwhile must not take the keyboard from it.
+        if self.settings_dialog_keeps_focus(window, cx) {
+            return;
+        }
         if self.browser_mode() {
             self.focus_browse_page(window, cx);
             return;
@@ -4553,6 +4739,9 @@ impl Shell {
         self.follow_front_file(cx);
         if let Some(search) = &self.app_search {
             window.focus(&search.view.focus_handle(cx), cx);
+            return;
+        }
+        if self.focus_sprint_board(window, cx) {
             return;
         }
         if self.focus_app_view(window, cx) {
@@ -4718,6 +4907,20 @@ impl Shell {
         self.replace_blank_pane(id, cx);
         self.activate_session(id, window, cx);
     }
+    /// A chat nothing was asked of: no message, draft or running turn, and no
+    /// provider session waiting to be resumed (`shell/resume_session.rs`).
+    /// Such a chat may give way to another, or be the one a project opens on.
+    fn blank_chat(&self, id: i64, cx: &App) -> bool {
+        let s = self.session_metadata(id, cx);
+        !s.summary.has_messages
+            && s.summary.provider_id.is_none()
+            && !s.busy
+            && !s.has_saved_draft()
+            && self
+                .sessions
+                .get(&id)
+                .is_none_or(|v| v.read(cx).input.read(cx).content.is_empty())
+    }
     /// Opening a conversation that has no tab takes over a blank pane in the
     /// active tab instead of adding a tab, as in the desktop app.
     fn replace_blank_pane(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -4740,13 +4943,7 @@ impl Shell {
             let s = self.session_metadata(pane, cx);
             &s.summary.cwd == cwd
                 && socode_core::files::path_key(self.session_working_copy(pane, cx)) == working_copy
-                && !s.summary.has_messages
-                && !s.busy
-                && !s.has_saved_draft()
-                && self
-                    .sessions
-                    .get(&pane)
-                    .is_none_or(|v| v.read(cx).input.read(cx).content.is_empty())
+                && self.blank_chat(pane, cx)
         };
         let focused = self.workspace.tab_focus(tab);
         let Some(pane) = std::iter::once(focused)
@@ -4852,7 +5049,7 @@ impl Shell {
     fn visit(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         // Settings sit over the history: Back leaves them, and Forward
         // leaves them on its way to the next visit.
-        if self.settings.is_some() {
+        if self.settings_in_front() {
             self.close_settings(window, cx);
             if step < 0 {
                 return;
@@ -4888,6 +5085,9 @@ impl Shell {
             window.focus(&settings.focus_handle(cx), cx);
             return;
         }
+        if self.focus_sprint_board(window, cx) {
+            return;
+        }
         window.focus(&self.focus, cx);
         if self.focus_app_view(window, cx) {
             return;
@@ -4905,7 +5105,7 @@ impl Shell {
         if self.workspace.sidebar_visible && self.sidebar_focus.contains_focused(window, cx) {
             self.focus_workspace(window, cx);
         }
-        if self.settings.is_some() {
+        if self.settings_fill_window() {
             let visible = !self.settings_nav_visible;
             self.slide_sidebar(visible, cx);
             self.settings_nav_visible = visible;
@@ -5052,13 +5252,7 @@ impl Shell {
                 && socode_core::files::path_key(self.session_working_copy(*id, cx))
                     == socode_core::files::path_key(self.working_copy())
                 && !s.summary.archived
-                && !s.summary.has_messages
-                && !s.busy
-                && !s.has_saved_draft()
-                && self
-                    .sessions
-                    .get(id)
-                    .is_none_or(|v| v.read(cx).input.read(cx).content.is_empty())
+                && self.blank_chat(*id, cx)
                 && self.workspace.tab_of(*id).is_none()
                 && self
                     .workspace
@@ -5137,6 +5331,26 @@ impl Shell {
         in_selected_checkout: bool,
         cx: &mut Context<Self>,
     ) {
+        self.create_session_resuming(
+            choice,
+            only_if_empty,
+            folder,
+            in_selected_checkout,
+            None,
+            cx,
+        );
+    }
+    /// `create_session_target`, with the provider's own session the new
+    /// chat's first turn resumes.
+    fn create_session_resuming(
+        &mut self,
+        choice: new_chat_choice::NewChatChoice,
+        only_if_empty: bool,
+        folder: Option<String>,
+        in_selected_checkout: bool,
+        resume: Option<socode_core::store::ProviderSession>,
+        cx: &mut Context<Self>,
+    ) {
         let store = self.store.clone();
         let cwd = self.workspace.project.clone();
         // Only an explicit new chat gets here while asleep: placing a blank
@@ -5157,11 +5371,15 @@ impl Shell {
             return;
         }
         let navigation_revision = self.navigation_revision;
-        let defaults = session_loading::NewSessionDefaults::read(choice, &cwd, cx);
+        let resumed = resume.as_ref().map(|resume| resume.id.clone());
+        let defaults = session_loading::NewSessionDefaults::read(choice, &cwd, cx).resuming(resume);
         let work = cx.background_executor().spawn({
             let cwd = cwd.clone();
             let worktree_cwd = copy.as_ref().map(|f| f.path.clone());
-            async move { defaults.create(&*locked(&store)?, &cwd, worktree_cwd) }
+            async move {
+                let history = defaults.resumed_history();
+                defaults.create_with_history(&mut *locked(&store)?, &cwd, worktree_cwd, history)
+            }
         });
         let previous = self.new_tab_task.take();
         self.new_tab_task = Some(cx.spawn(async move |this, cx| {
@@ -5172,6 +5390,9 @@ impl Shell {
             let _ = this.update_in(cx, |this, window, cx| {
                 if only_if_empty {
                     this.pending_project_blanks.remove(&blank_key);
+                }
+                if let Some(id) = &resumed {
+                    this.resuming.remove(id);
                 }
                 match result {
                     Ok((summary, settings)) => {
@@ -5204,7 +5425,7 @@ impl Shell {
                             || this.worktree_focus.get(&cwd).map(|f| &f.path)
                                 != focus.as_ref().map(|f| &f.path)
                             || if only_if_empty {
-                                this.workspace.active.is_some() || this.settings.is_some()
+                                this.workspace.active.is_some() || this.settings_in_front()
                             } else {
                                 this.navigation_revision != navigation_revision
                             }
@@ -5215,6 +5436,10 @@ impl Shell {
                         }
                         this.order.retain(|s| *s != id);
                         this.order.insert(0, id);
+                        if resumed.is_some() {
+                            // Asked for from a blank chat, it takes its place.
+                            this.replace_blank_pane(id, cx);
+                        }
                         this.activate_session(id, window, cx);
                     }
                     Err(error) => {
@@ -5239,7 +5464,7 @@ impl Shell {
     fn navigation_width(&self) -> f32 {
         let closed = self.traffic_lights() + 3. * 24.;
         if self.workspace.classic_layout {
-            return if self.workspace.project_rail_open || self.settings.is_some() {
+            return if self.workspace.project_rail_open || self.settings_fill_window() {
                 self.project_rail_drawn_width().max(closed + 6.)
             } else {
                 closed
@@ -5271,7 +5496,7 @@ impl Shell {
             // `pr-1.5` only beside the open sidebar; closed, the tab
             // strip's own inset is gap enough after the arrows.
             .pr(px(if self.workspace.classic_layout {
-                if self.workspace.project_rail_open || self.settings.is_some() {
+                if self.workspace.project_rail_open || self.settings_fill_window() {
                     6.
                 } else {
                     0.
@@ -5293,7 +5518,7 @@ impl Shell {
                     "visit-back",
                     BACK_LABEL,
                     "chevron-left",
-                    self.settings.is_some() || !self.history.back.is_empty(),
+                    self.settings_fill_window() || !self.history.back.is_empty(),
                 )
                 .debug_selector(|| "visit-back".into())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -5320,7 +5545,7 @@ impl Shell {
     /// The classic layout's settings fill the project rail, so its toggle
     /// steps aside. Its slot stays, so nothing beside it moves.
     fn sidebar_toggle(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        if self.settings.is_some() && self.workspace.classic_layout {
+        if self.settings_fill_window() && self.workspace.classic_layout {
             return div()
                 .id("toggle-sidebar")
                 .debug_selector(|| "toggle-sidebar".into())
@@ -5539,7 +5764,11 @@ impl Shell {
         // bottom rule still runs beneath them. Session bars leave them to the
         // corner (`toggle_room`, `corner_room`).
         let controls = px(self.window_controls);
-        if let Some(settings) = self.settings.clone() {
+        if let Some(settings) = self
+            .settings
+            .clone()
+            .filter(|_| self.settings_fill_window())
+        {
             let classic = self.workspace.boxy_layout();
             let lead = if classic {
                 self.strip_lead(cx)
@@ -7547,21 +7776,12 @@ impl Shell {
         }
     }
     fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(settings) = self.settings.clone() {
-            let section = settings.read(cx).section;
-            let search = settings.update(cx, |v, cx| v.search_field(true, cx));
-            let select = cx.weak_entity();
-            let back = select.clone();
-            return crate::settings::nav(
-                section,
-                search,
-                move |section, _, cx| {
-                    let _ = select.update(cx, |this, cx| this.select_settings(section, cx));
-                },
-                move |window, cx| {
-                    let _ = back.update(cx, |this, cx| this.close_settings(window, cx));
-                },
-            );
+        if let Some(settings) = self
+            .settings
+            .clone()
+            .filter(|_| self.settings_fill_window())
+        {
+            return self.settings_nav(&settings, cx);
         }
         if self.workspace.classic_layout {
             return self.classic_sidebar(cx);
@@ -8261,7 +8481,8 @@ impl Render for Shell {
         {
             self.open(id, window, cx);
         }
-        if let Some(id) = self.pending_composer_focus.take()
+        if !self.settings_dialog_open()
+            && let Some(id) = self.pending_composer_focus.take()
             && self
                 .workspace
                 .active
@@ -8417,7 +8638,7 @@ impl Render for Shell {
                 fraction
             }
             None => {
-                let visible = if self.settings.is_some() {
+                let visible = if self.settings_fill_window() {
                     self.settings_nav_visible
                 } else {
                     self.workspace.sidebar_visible
@@ -8426,7 +8647,7 @@ impl Render for Shell {
             }
         };
         // The classic layout's settings nav is the project rail, which stays.
-        if self.settings.is_some() && self.workspace.classic_layout {
+        if self.settings_fill_window() && self.workspace.classic_layout {
             self.sidebar_fraction = 1.;
         }
         let sidebar_width = self.workspace.sidebar_width * self.sidebar_fraction;
@@ -8440,6 +8661,8 @@ impl Render for Shell {
                     // close paths without a Window in their original event.
                     let target = window
                         .focus_lost_restore_target(cx)
+                        .filter(|target| !this.settings_dialog_open() || *target != this.focus)
+                        .or_else(|| this.settings_dialog_focus(cx))
                         .unwrap_or_else(|| this.focus.clone());
                     window.focus(&target, cx);
                 }));
@@ -8561,6 +8784,7 @@ impl Render for Shell {
             });
         }
         self.sync_notices(window, cx);
+        self.sync_tab_switcher(cx);
         // The rail sliding between modes, or held by a swipe.
         if self.settle_mode_motion(window, cx) {
             window.request_animation_frame();
@@ -8568,6 +8792,7 @@ impl Render for Shell {
             self.projects_frame.update(cx, |_, cx| cx.notify());
         }
         let browser_mode = self.browser_mode();
+        crate::modal::hide_native_views(window, self.settings_dialog_open());
         div()
             .id("monocode-workspace")
             .relative()
@@ -8587,9 +8812,11 @@ impl Render for Shell {
             // means Shift was used for something else.
             .on_modifiers_changed(cx.listener(
                 |this, event: &gpui::ModifiersChangedEvent, window, cx| {
-                    this.shift_changed(&event.modifiers, window, cx)
+                    this.shift_changed(&event.modifiers, window, cx);
+                    this.tab_switcher_modifiers(&event.modifiers, window, cx)
                 },
             ))
+            .capture_key_down(cx.listener(Self::tab_switcher_key))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 this.shift_taps.reset();
                 // Escape drops a tree drag wherever the focus is.
@@ -8878,6 +9105,14 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(-1, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &CycleNextTab, window, cx| this.switch_tab(1, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &CyclePreviousTab, window, cx| {
+                    this.switch_tab(-1, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &VisitBack, window, cx| this.visit(-1, window, cx)))
             .on_action(cx.listener(|this, _: &VisitForward, window, cx| this.visit(1, window, cx)))
             .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| {
@@ -8955,6 +9190,10 @@ impl Render for Shell {
                 }
                 if this.everywhere.is_some() {
                     this.close_everywhere(window, cx);
+                    return;
+                }
+                if this.replace_in_files.is_some() {
+                    this.close_replace_in_files(window, cx);
                     return;
                 }
                 if this.app_search.is_some() {
@@ -9040,8 +9279,11 @@ impl Render for Shell {
                     this.toggle_right_panel(window, cx)
                 }
             }))
+            .on_action(cx.listener(|this, _: &ReplaceInFiles, window, cx| {
+                this.open_replace_in_files(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &SearchFiles, window, cx| {
-                if this.settings.is_some() {
+                if this.settings_in_front() {
                     return;
                 }
                 this.close_app_search(window, cx);
@@ -9179,11 +9421,12 @@ impl Render for Shell {
                     .flatten(),
             )
             .children(
-                (!self.browse_overlay_wanted())
+                (!self.browse_overlay_wanted() && !self.settings_dialog_open())
                     .then(|| self.browse_user_form_layer(window, cx))
                     .flatten(),
             )
             .children(self.drag_ghost(cx))
+            .children(self.settings_dialog_modal(window, cx))
             .children(self.background_modal(window, cx))
             .children((self.file_history.as_ref()).map(|(dialog, _)| {
                 crate::modal::window_overlay(window, dialog.clone()).into_any_element()
@@ -9193,28 +9436,44 @@ impl Render for Shell {
             .children(self.action_modal(window, cx))
             // The onboarding floats over the app it sets up.
             .children(self.onboarding_modal(window))
-            .children(self.resource_modal(window, cx))
             .children(self.everywhere_modal(window, cx))
+            .children(self.replace_in_files_modal(window, cx))
             .children(self.palette_modal(window, cx))
+            .children(self.tab_switcher_layer(cx))
             .children(self.browser_history_modal(window, cx))
             .children(self.archive_modal(window, cx))
             .children(self.git_overlays(window, cx))
             .children(self.pr_conflict_overlay(window))
             .children(self.search_modal(window, cx))
-            .children(self.close_session_modal(window, cx))
+            .children(
+                self.close_session_modal(window, cx)
+                    .map(|modal| self.over_settings(modal)),
+            )
             // An agent's call waits on it: over every other dialog.
-            .children(self.database_ask_modal(window, cx))
-            .children(self.worktree_modals(window, cx))
-            .children(self.clone_modal(window, cx))
-            .children(self.feature_tour_modal(window, cx))
-            .children(self.start_card_modal(window, cx))
+            .children((self.database_ask_modal(window, cx)).map(|ask| self.over_settings(ask)))
+            .children(
+                (self.worktree_modals(window, cx).into_iter())
+                    .map(|modal| self.over_settings(modal)),
+            )
+            .children(
+                self.clone_modal(window, cx)
+                    .map(|modal| self.over_settings(modal)),
+            )
+            .children(
+                self.feature_tour_modal(window, cx)
+                    .map(|modal| self.over_settings(modal)),
+            )
+            .children(
+                self.start_card_modal(window, cx)
+                    .map(|modal| self.over_settings(modal)),
+            )
             .children(self.send_kanban_overlay(cx))
             .children(self.folder_picker_popover(window, cx))
-            .children(crate::accounts::get(cx))
+            .children(crate::accounts::get(cx).map(|accounts| self.over_settings(accounts)))
             .children(
                 self.image_lightbox
                     .as_ref()
-                    .map(|(view, _)| crate::image_lightbox::overlay(view)),
+                    .map(|(view, _)| self.over_settings(crate::image_lightbox::overlay(view))),
             )
             // Hides the browser pages not painted in this frame or under an
             // overlay; Chromium's views sit above everything GPUI draws.
@@ -9406,34 +9665,31 @@ mod tests {
     }
 
     #[gpui::test]
-    fn high_usage_chip_opens_running_work_and_escape_closes_it(cx: &mut TestAppContext) {
+    fn the_memory_item_sits_in_the_footer_and_opens_its_panel(cx: &mut TestAppContext) {
         let (window, _, _) = window(cx);
-        cx.update(crate::popover::bind);
+        cx.update(|cx| {
+            crate::popover::bind(cx);
+            crate::memory_panel::bind(cx);
+        });
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
-        assert!(visual.debug_bounds("resource-pressure-chip").is_none());
-        window
-            .update(visual, |shell, _, cx| {
-                shell
-                    .resources
-                    .update(cx, |monitor, cx| monitor.saturate(cx));
-            })
-            .unwrap();
-        visual.run_until_parked();
-        let chip = visual.debug_bounds("resource-pressure-chip").unwrap();
+        let item = visual.debug_bounds("footer-memory").unwrap();
         let viewport = window.update(visual, |_, w, _| w.viewport_size()).unwrap();
         assert!(
-            viewport.height - chip.bottom() < px(10.),
-            "the chip sits in the footer"
+            viewport.height - item.bottom() < px(10.),
+            "the item sits in the footer"
         );
-        visual.simulate_click(chip.center(), Default::default());
+        visual.simulate_click(item.center(), Default::default());
         visual.run_until_parked();
-        let dialog = visual.debug_bounds("resource-dialog").unwrap();
-        assert_eq!(dialog.size.width, px(418.));
+        let panel = visual.debug_bounds("memory-panel").unwrap();
+        assert!(
+            panel.bottom() <= item.top(),
+            "the panel opens above the item"
+        );
         visual.simulate_keystrokes("escape");
         visual.run_until_parked();
-        assert!(visual.debug_bounds("resource-dialog").is_none());
-        assert!(visual.debug_bounds("resource-pressure-chip").is_some());
+        assert!(visual.debug_bounds("memory-panel").is_none());
+        assert!(visual.debug_bounds("footer-memory").is_some());
     }
     #[gpui::test]
     fn usage_footer_follows_active_tabs_and_provider_changes(cx: &mut TestAppContext) {
@@ -11580,7 +11836,7 @@ mod tests {
                         shell.workspace.active.unwrap()
                     }
                     ClosingKind::Terminal => {
-                        shell.terminals_in_dock = false;
+                        shell.workspace.preferences.terminal_placement = "tab".into();
                         shell.split_title_terminal(w, cx);
                         shell.workspace.active.unwrap()
                     }
@@ -11853,7 +12109,7 @@ mod tests {
         });
         window
             .update(cx, |shell, w, cx| {
-                shell.terminals_in_dock = true;
+                shell.workspace.preferences.terminal_placement = "dock".into();
                 shell.open(b, w, cx);
                 shell.focus_active(w, cx);
             })

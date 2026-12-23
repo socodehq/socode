@@ -2446,6 +2446,7 @@ impl Render for DiffView {
                 "diff-comment",
                 crate::popover::Anchor::Slot(c.anchor.clone()),
             )
+            .holds_text()
             .side(Side::Right)
             .gap(6.)
             .width(320.)

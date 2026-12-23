@@ -22,7 +22,9 @@ project's path; other processes are left alone).
 project whose environment has no debugpy), `agent` (steps 11 and 12 with
 SIGTERM) and `sigkill`. `scratches` (the Scratches tab, a new scratch and the
 folder it runs in) is not in the default run and needs only an environment
-with a `bin/python`. The reports are `result.json` and `report.json`.
+with a `bin/python`. `memory` (the footer's Memory item and panel: a
+real click, its pages, a row's question, Disk usage measured, pressure and
+themes pictured) is not in the default run either. The reports are `result.json` and `report.json`.
 
 Needs `~/Dev/socode-ide-fixture/.venv` (basedpyright, ruff, debugpy, pytest;
 read only; override with `SOCODE_SELFTEST_VENV`) and `uv`. The code is

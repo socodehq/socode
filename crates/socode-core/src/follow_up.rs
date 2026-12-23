@@ -97,6 +97,10 @@ impl State {
                 .join(session.to_string())
                 .join(format!("{:016x}", hash.finish()));
             for (index, source) in message.attachments.iter_mut().enumerate() {
+                // A folder is attached as a reference to read in place.
+                if source.is_dir() {
+                    continue;
+                }
                 let name = source.file_name().ok_or("An attachment has no file name")?;
                 let parent = root.join(index.to_string());
                 let target = parent.join(name);
@@ -276,5 +280,24 @@ mod tests {
             std::fs::read_to_string(&retained).unwrap(),
             "original content"
         );
+    }
+
+    #[test]
+    fn a_waiting_message_keeps_its_folder_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("src");
+        std::fs::create_dir(&folder).unwrap();
+        let mut state = State {
+            messages: vec![Message {
+                id: "message".into(),
+                attachments: vec![folder.clone()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let data = temp.path().join("data");
+        state.retain_attachments(1, Some(&data)).unwrap();
+        assert_eq!(state.messages[0].attachments, [folder]);
+        assert!(!data.exists());
     }
 }

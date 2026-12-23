@@ -973,6 +973,21 @@ impl Changes {
         true
     }
 
+    #[cfg(test)]
+    pub(crate) fn branch_picker_open(&self) -> bool {
+        self.branch_picker.is_some()
+    }
+
+    /// Closes the branch switcher, wherever it is open. True if it was.
+    pub(crate) fn close_branch_picker(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.branch_picker.take().is_some();
+        if open {
+            cx.emit(ChangesEvent::Overlays);
+            cx.notify();
+        }
+        open
+    }
+
     /// The branch switcher: search, check out, create, or merge into this one.
     pub(crate) fn toggle_branch_picker(
         &mut self,
@@ -980,9 +995,7 @@ impl Changes {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.branch_picker.take().is_some() {
-            cx.emit(ChangesEvent::Overlays);
-            cx.notify();
+        if self.close_branch_picker(cx) {
             return;
         }
         if self.busy.is_some() || self.cwd.is_empty() {
@@ -1326,7 +1339,7 @@ impl Changes {
             .update(cx, |form, cx| form.commit(push, create_pr, window, cx));
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let index = self.git.read(cx).index.clone();
         let busy = self.busy.is_some();
         let menu_open = self
@@ -1402,6 +1415,12 @@ impl Changes {
                 )
             })
             .child(div().ml_auto())
+            .children(CommitForm::fold_buttons(
+                &self.form,
+                Surface::Panel,
+                window,
+                cx,
+            ))
             .when(index.upstream.is_some(), |d| {
                 d.child(
                     icon_action("open-update-dialog", "Update Project", "refresh-cw", !busy).when(
@@ -1900,7 +1919,7 @@ impl Render for Changes {
             .flex_col()
             .overflow_hidden()
             // The open project's own panel has the branch bar; one is enough.
-            .when(!all_projects, |d| d.child(self.header(cx)))
+            .when(!all_projects, |d| d.child(self.header(window, cx)))
             .when(!all_projects, |d| d.children(self.merge_banner(cx)))
             .when(all_projects, |d| d.child(self.cross.clone()))
             .when(!all_projects, |d| {

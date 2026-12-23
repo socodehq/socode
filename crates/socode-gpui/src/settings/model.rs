@@ -125,7 +125,7 @@ impl Section {
                 "Theme, tint, translucency, workspace layout, and conversation backgrounds."
             }
             Section::Terminal => {
-                "The size of the text in terminals, and what selecting in them does."
+                "The size of the text in terminals, what selecting in them does, and where new ones open."
             }
             Section::Keybindings => {
                 "Every shortcut the workspace handles, from the app menu and the key handler."
@@ -159,7 +159,7 @@ impl Section {
         match self {
             Section::General => "version update sounds notifications notes rail",
             Section::Integrations => {
-                "monday tracker board item github gitlab linear jira atlassian azure devops connect token integration"
+                "monday tracker board item github gitlab linear jira atlassian azure devops connect token integration sprint kanban"
             }
             Section::Appearance => {
                 "theme dark light color accent glass blur zoom scale wallpaper rail sidebar"
@@ -235,6 +235,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Terminal,
         "Copy on select",
         "selection clipboard copy highlight iterm",
+    ),
+    (
+        "terminal-placement",
+        Section::Terminal,
+        "New terminals open in",
+        "placement tab bottom panel dock where",
     ),
     (
         "mcp-servers",
@@ -433,6 +439,18 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::General,
         "Closing a session tab",
         "close tab archive keep sidebar ask confirm session remove",
+    ),
+    (
+        "settings-placement",
+        Section::General,
+        "Settings open in",
+        "settings placement full window dialog modal popup overlay",
+    ),
+    (
+        "branch-click",
+        Section::General,
+        "Clicking a branch",
+        "git branches popup checkout switch actions menu click jetbrains intellij",
     ),
     (
         "tab-animations",
@@ -727,7 +745,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "monday-project",
         Section::Integrations,
         "Project board",
-        "monday bind board status column people column map write back pull request integrations.json team",
+        "monday bind board status column people column map write back pull request integrations.json team sprint kanban mode",
     ),
     (
         "github",

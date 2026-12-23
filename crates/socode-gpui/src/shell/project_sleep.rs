@@ -744,7 +744,7 @@ mod tests {
         window
             .update(cx, |shell, w, cx| {
                 // The dock (remote projects' terminals) holds the shell.
-                shell.terminals_in_dock = true;
+                shell.workspace.preferences.terminal_placement = "dock".into();
                 shell.open(a, w, cx);
                 shell.focus_active(w, cx);
             })

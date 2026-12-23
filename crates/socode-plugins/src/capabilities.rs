@@ -331,7 +331,7 @@ const MAX_SCOPES: usize = 32;
 pub const MAX_REASON_CHARS: usize = 160;
 /// The SOCode version that first reads a capability's `reason`; older ones
 /// refuse it as an unknown field.
-pub const REASON_SINCE: &str = "0.1.17";
+pub const REASON_SINCE: &str = "0.1.22";
 
 /// Path roots a `paths` scope may start with. A scope names a folder (or a
 /// file) and covers everything under it; there are no globs.

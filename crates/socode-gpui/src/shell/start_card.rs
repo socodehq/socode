@@ -167,13 +167,7 @@ impl Shell {
 
     fn close_start_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start_card = None;
-        match (&self.sprint_board, self.workspace.mode) {
-            (Some(mode), AppMode::Sprint) => {
-                let focus = mode.view.focus_handle(cx);
-                window.focus(&focus, cx);
-            }
-            _ => self.focus_workspace(window, cx),
-        }
+        self.focus_workspace(window, cx);
         cx.notify();
     }
 

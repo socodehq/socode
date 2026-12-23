@@ -192,6 +192,7 @@ impl DatabaseView {
         self.remember_open(source);
         self.refresh_saved(source);
         // The next time the view opens it shows this console.
+        self.leave_definition();
         self.selected = Some(source.to_owned());
         self.active.insert(source.to_owned(), id);
         self.send_target = Some(source.to_owned());
@@ -254,6 +255,7 @@ impl DatabaseView {
         if self.source(&source).is_none() {
             return;
         }
+        self.leave_definition();
         self.selected = Some(source.clone());
         self.ensure_consoles(&source, cx);
         self.active.insert(source, id);

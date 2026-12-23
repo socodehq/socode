@@ -4,7 +4,7 @@ use crate::transcript::find;
 use gpui::ExternalPaths;
 
 impl Conversation {
-    /// Like the session drop region, accepts files over the transcript as well
+    /// Like the session drop region, accepts files and folders over the transcript as well
     /// as the input. Both sources go through the same attachment validation.
     pub(super) fn attachment_drop_target(
         &mut self,
@@ -77,7 +77,7 @@ impl Conversation {
             }))
             .on_drop(cx.listener(|this, file: &DraggedFile, window, cx| {
                 this.set_file_drag(false, cx);
-                this.add_attachments(vec![file.0.clone()], cx);
+                this.add_attachments(vec![file.path.clone()], cx);
                 window.focus(&this.input.focus_handle(cx), cx);
             }))
     }
@@ -101,7 +101,7 @@ impl Conversation {
                 .justify_center()
                 .text_size(px(12.))
                 .text_color(content(0.7))
-                .child("Drop files to attach")
+                .child("Drop files or folders to attach")
                 .into_any_element()
         })
     }
@@ -113,6 +113,37 @@ mod tests {
     use gpui::TestAppContext;
     use socode_core::{store::Store, transcript::Row};
     use std::sync::Mutex;
+
+    #[gpui::test]
+    fn a_dropped_folder_joins_the_draft(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let summary = store.create("codex", "/missing/folder").unwrap();
+        let window = cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            input::bind(cx);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = Conversation::new(summary, Arc::new(Mutex::new(store)), cx);
+                    view.loaded = true;
+                    view
+                })
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |view, _, cx| {
+                view.add_attachments(vec![folder.path().into()], cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(view.attachments, [folder.path().to_path_buf()]);
+                assert!(view.attachment_error.is_none());
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     fn find_opens_from_the_composer_and_escape_returns_to_it(cx: &mut TestAppContext) {

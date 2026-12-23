@@ -8,10 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{mpsc, Mutex, OnceLock},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const CATALOG_BYTES: usize = 2 * 1024 * 1024;
@@ -39,9 +40,46 @@ pub struct ModelControl {
     pub current: String,
     pub choices: Vec<(String, String)>,
 }
+/// When a catalog was fetched, and from which CLI binary.
+struct Fetched {
+    at: Instant,
+    binary: Option<Binary>,
+}
+impl Fetched {
+    /// A CLI that cannot be found right now (mid-update) keeps its catalog.
+    fn is_fresh(&self, kind: Kind, binary: Option<&Binary>) -> bool {
+        self.at.elapsed() < fresh_for(kind) && (binary.is_none() || binary == self.binary.as_ref())
+    }
+}
+/// Identifies an installed CLI without starting it: updating it changes the
+/// file its launcher links to, or that file's size or time.
+#[derive(PartialEq)]
+struct Binary {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+impl Binary {
+    fn at(path: &Path) -> Option<Self> {
+        let path = path.canonicalize().ok()?;
+        let meta = path.metadata().ok()?;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            path,
+        })
+    }
+    /// Only Claude's catalog is kept long enough to outlive a CLI update.
+    fn installed(kind: Kind) -> Option<Self> {
+        (kind == Kind::Claude)
+            .then(|| provider::resolve(kind))
+            .flatten()
+            .and_then(|path| Self::at(&path))
+    }
+}
 #[derive(Default)]
 struct CatalogCache {
-    entries: Vec<(Kind, crate::accounts::Profile, Vec<Model>, Instant)>,
+    entries: Vec<(Kind, crate::accounts::Profile, Vec<Model>, Fetched)>,
     generation: std::collections::HashMap<(Kind, crate::accounts::Profile), u64>,
 }
 fn cache() -> &'static Mutex<CatalogCache> {
@@ -49,7 +87,8 @@ fn cache() -> &'static Mutex<CatalogCache> {
     CACHE.get_or_init(Default::default)
 }
 /// Each Claude probe is a cold CLI start that may refresh the account's OAuth
-/// token, so its catalog is kept until a CLI update or sign-in invalidates it.
+/// token, so its catalog is kept until a sign-in or a CLI update, including one
+/// the CLI made by itself (`Binary`), invalidates it.
 fn fresh_for(kind: Kind) -> Duration {
     if kind == Kind::Claude {
         Duration::from_secs(6 * 60 * 60)
@@ -104,10 +143,12 @@ pub fn models(kind: Kind) -> Result<Vec<Model>, String> {
     models_for(kind, &crate::accounts::Profile::default())
 }
 pub fn models_for(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<Model>, String> {
+    // Read before the fetch, so an update during it is noticed next time.
+    let binary = Binary::installed(kind);
     let cache = cache();
     let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, _, rows, _)) = guard.entries.iter().find(|(k, profile, _, at)| {
-        *k == kind && profile == account && at.elapsed() < fresh_for(kind)
+    if let Some((_, _, rows, _)) = guard.entries.iter().find(|(k, profile, _, fetched)| {
+        *k == kind && profile == account && fetched.is_fresh(kind, binary.as_ref())
     }) {
         return Ok(rows.clone());
     }
@@ -231,9 +272,15 @@ pub fn models_for(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<
         cache
             .entries
             .retain(|(k, profile, _, _)| *k != kind || profile != account);
-        cache
-            .entries
-            .push((kind, account.clone(), models.clone(), Instant::now()));
+        cache.entries.push((
+            kind,
+            account.clone(),
+            models.clone(),
+            Fetched {
+                at: Instant::now(),
+                binary,
+            },
+        ));
     }
     Ok(models)
 }
@@ -755,7 +802,10 @@ mod tests {
             Kind::Claude,
             account.clone(),
             vec![model("opus", "Opus test")],
-            Instant::now() - Duration::from_secs(301),
+            Fetched {
+                at: Instant::now() - Duration::from_secs(301),
+                binary: None,
+            },
         ));
         assert_eq!(
             cached_models_for(Kind::Claude, &account).unwrap()[0].id,
@@ -765,6 +815,29 @@ mod tests {
         assert!(cached_models_for(Kind::Codex, &account).is_none());
         invalidate(Kind::Claude, &account);
         assert!(cached_models_for(Kind::Claude, &account).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_that_updated_itself_makes_its_catalog_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("claude");
+        let install = |version: &str| {
+            let file = dir.path().join(version);
+            std::fs::write(&file, "cli").unwrap();
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+        };
+        install("2.1.353");
+        let fetched = Fetched {
+            at: Instant::now(),
+            binary: Binary::at(&link),
+        };
+        assert!(fetched.is_fresh(Kind::Claude, Binary::at(&link).as_ref()));
+        install("2.1.356");
+        assert!(!fetched.is_fresh(Kind::Claude, Binary::at(&link).as_ref()));
+        std::fs::remove_file(&link).unwrap();
+        assert!(fetched.is_fresh(Kind::Claude, Binary::at(&link).as_ref()));
     }
 
     #[test]

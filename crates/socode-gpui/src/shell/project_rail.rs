@@ -401,7 +401,7 @@ impl Shell {
     pub(super) fn project_rail_drawn_width(&self) -> f32 {
         if !self.workspace.classic_layout {
             0.
-        } else if self.workspace.project_rail_open || self.settings.is_some() {
+        } else if self.workspace.project_rail_open || self.settings_fill_window() {
             self.workspace.project_rail_width
         } else {
             ICON_RAIL_WIDTH
@@ -418,10 +418,10 @@ impl Shell {
     pub(super) fn toggle_primary_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The classic layout's settings stand in for the project rail and
         // can't be hidden.
-        if self.settings.is_some() && self.workspace.classic_layout {
+        if self.settings_fill_window() && self.workspace.classic_layout {
             return;
         }
-        if self.workspace.classic_layout && self.settings.is_none() {
+        if self.workspace.classic_layout && !self.settings_fill_window() {
             self.workspace.project_rail_open = !self.workspace.project_rail_open;
             self.project_resize = None;
             self.fit_sidebar(cx);
@@ -450,7 +450,7 @@ impl Shell {
                     .cached(StyleRefinement::default().w(px(width - 1.)).h_full()),
             )
             .when(
-                self.workspace.project_rail_open && self.settings.is_none(),
+                self.workspace.project_rail_open && !self.settings_fill_window(),
                 |d| {
                     d.child(
                         div()
@@ -491,7 +491,7 @@ impl Shell {
             .into_any_element();
         if cfg!(target_os = "macos")
             && !self.workspace.project_rail_open
-            && self.settings.is_none()
+            && !self.settings_fill_window()
             && (self.classic_surface_open(cx) || self.strips_titlebar)
         {
             // Destination headers, or the group strips as the title bar,
@@ -518,9 +518,9 @@ impl Shell {
         }
     }
     pub(super) fn project_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let compact = !self.workspace.project_rail_open && self.settings.is_none();
+        let compact = !self.workspace.project_rail_open && !self.settings_fill_window();
         let header = titlebar_drag_area().h(px(TITLE_BAR_HEIGHT)).flex_shrink_0();
-        if self.settings.is_some() {
+        if self.settings_fill_window() {
             let nav = self.sidebar(cx);
             return div()
                 .size_full()
@@ -632,6 +632,11 @@ impl Shell {
         }
         // Chats leads the rail, above every section of the user's projects.
         if let Some(chats) = &self.workspace.chats {
+            // A heading of its own, like Monos above it, so the Chats card
+            // does not read as one of the Monos.
+            if !compact {
+                rows.push(ProjectRailRow::Heading(crate::chats::NAME));
+            }
             rows.push(ProjectRailRow::Project {
                 path: chats.clone(),
                 grouped: false,
@@ -825,6 +830,16 @@ impl Shell {
                         .text_color(content(0.5))
                         .child(label),
                 )
+            })
+            .when(label == crate::chats::NAME, |d| {
+                d.children(self.workspace.chats.clone().map(|path| {
+                    icon_button("rail-new-chat", "New chat", "plus")
+                        .debug_selector(|| "rail-new-chat".into())
+                        .size(px(20.))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.new_chat_from_rail(&path, window, cx);
+                        }))
+                }))
             })
             .when(label == "Groups", |d| {
                 d.child(

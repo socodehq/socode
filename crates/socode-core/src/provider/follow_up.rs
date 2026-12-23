@@ -2,6 +2,12 @@
 use super::*;
 use crate::follow_up::Message;
 
+/// How long after a finished turn Claude Code may take to start on a message
+/// it has queued. It takes about a second; prompt hooks can add to that.
+pub(super) const READ_GRACE: Duration = Duration::from_secs(20);
+const WITHDRAW: &str = "native-withdraw-";
+const MOVE: &str = "native-move-";
+
 static STEER_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub(super) fn turn_unavailable(message: &str) -> bool {
@@ -31,6 +37,11 @@ impl Kind {
                 | Self::Hermes
                 | Self::OpenCode
         )
+    }
+    /// Whether the provider says when it reads a message sent mid-turn, so
+    /// that the message can wait in sight, and be taken back, until then.
+    pub fn confirms_reading(self) -> bool {
+        self == Self::Claude
     }
 }
 
@@ -83,12 +94,24 @@ impl Protocol {
                 } else {
                     request.prompt.clone()
                 };
+                // Claude Code queues the message until its current step ends
+                // and echoes it under this uuid when it reads it.
+                let uuid = uuid::Uuid::new_v4().to_string();
                 write_json(
                     stdin,
-                    json!({"type":"user","session_id":"","parent_tool_use_id":null,"message":{"role":"user","content":request.claude_content(&prompt)?}}),
+                    json!({"type":"user","uuid":uuid,"session_id":"","parent_tool_use_id":null,"message":{"role":"user","content":request.claude_content(&prompt)?}}),
                 )?;
-                self.text_key = None;
-                return Ok(vec![Event::FollowUp(message)]);
+                self.claude_unread.insert(uuid.clone());
+                self.make_way(stdin)?;
+                // A Mono's outbox sends one message at a time and settles
+                // each once it is handed over.
+                if self.request.settings.mono.is_some() {
+                    self.text_key = None;
+                    return Ok(vec![Event::FollowUp(message)]);
+                }
+                let id = message.id.clone();
+                self.steering.insert(uuid, (message, Instant::now()));
+                return Ok(vec![Event::FollowUpWaiting(id)]);
             }
             Kind::Pi | Kind::Omp => {
                 let mut command = json!({"id":wire,"type":"steer","message":request.prompt.trim()});
@@ -131,6 +154,93 @@ impl Protocol {
         }
         self.steering.insert(wire, (message, Instant::now()));
         Ok(Vec::new())
+    }
+    /// Claude Code reading a queued message, or answering a withdrawal.
+    pub(super) fn claude_read(&mut self, v: &Value) -> Option<Vec<Event>> {
+        if let Some(uuid) = v["response"]["request_id"]
+            .as_str()
+            .filter(|_| v["type"] == "control_response")
+            .and_then(|id| id.strip_prefix(WITHDRAW))
+        {
+            // Refused, it was read already, and its echo says so.
+            if v["response"]["response"]["cancelled"] != true {
+                return Some(Vec::new());
+            }
+            self.claude_unread.remove(uuid);
+            let withdrawn = self.steering.remove(uuid);
+            return Some(
+                withdrawn
+                    .map(|(message, _)| Event::FollowUpWithdrawn(message.id))
+                    .into_iter()
+                    .collect(),
+            );
+        }
+        let uuid = match v["type"].as_str()? {
+            "user" => v["uuid"].as_str()?,
+            "command_lifecycle" if v["state"] == "started" => v["command_uuid"].as_str()?,
+            _ => return None,
+        };
+        if !self.claude_unread.remove(uuid) {
+            return None;
+        }
+        // Read after the turn's result, it opens another round.
+        self.claude_result_seen = false;
+        self.claude_resume_at = None;
+        self.text_key = None;
+        let read = self.steering.remove(uuid);
+        Some(
+            read.map(|(message, _)| Event::FollowUp(message))
+                .into_iter()
+                .collect(),
+        )
+    }
+    /// Lets Claude read a waiting message now, as its terminal does: the
+    /// commands and subagents its turn waits on go on in the background.
+    /// (`interrupt` with `send_now` would kill them instead.)
+    pub(super) fn make_way(&mut self, stdin: &mut impl Write) -> Result<(), String> {
+        if self.request.kind != Kind::Claude || self.claude_unread.is_empty() {
+            return Ok(());
+        }
+        let waited_on: Vec<String> = self
+            .activities
+            .claude_tasks
+            .iter()
+            .filter(|task| task.parent.is_none())
+            .filter_map(|task| task.tool_use_id.clone())
+            // A background call has its result already.
+            .filter(|id| {
+                self.tools
+                    .get(id)
+                    .is_some_and(|tool| tool.state == ToolState::Running)
+            })
+            .collect();
+        for id in waited_on {
+            if self.claude_moved.insert(id.clone()) {
+                write_json(
+                    stdin,
+                    json!({"type":"control_request","request_id":format!("{MOVE}{id}"),
+                        "request":{"subtype":"background_tasks","tool_use_id":id}}),
+                )?;
+            }
+        }
+        Ok(())
+    }
+    /// Asks Claude Code to give back a message it has not read.
+    pub(super) fn withdraw(&mut self, id: &str, stdin: &mut impl Write) -> Result<(), String> {
+        let uuid = self
+            .steering
+            .iter()
+            .find(|(uuid, (message, _))| message.id == id && self.claude_unread.contains(*uuid))
+            .map(|(uuid, _)| uuid.clone());
+        uuid.map_or(Ok(()), |uuid| write_withdrawal(&uuid, stdin))
+    }
+    /// Withdraws every unread message without waiting for the answers: the
+    /// turn is over, and the conversation still has those messages.
+    pub(super) fn drop_unread(&mut self, stdin: &mut impl Write) -> Result<(), String> {
+        for uuid in std::mem::take(&mut self.claude_unread) {
+            write_withdrawal(&uuid, stdin)?;
+        }
+        Ok(())
     }
     pub(super) fn steer_response(&mut self, value: &Value) -> Option<Vec<Event>> {
         let wire = value["id"].as_str()?;
@@ -195,6 +305,14 @@ impl Protocol {
             })
             .collect()
     }
+}
+
+fn write_withdrawal(uuid: &str, stdin: &mut impl Write) -> Result<(), String> {
+    write_json(
+        stdin,
+        json!({"type":"control_request","request_id":format!("{WITHDRAW}{uuid}"),
+            "request":{"subtype":"cancel_async_message","message_uuid":uuid}}),
+    )
 }
 
 #[cfg(test)]
@@ -278,8 +396,8 @@ mod tests {
     }
 
     #[test]
-    fn claude_and_pi_use_their_existing_stream_protocols() {
-        for kind in [Kind::Claude, Kind::Pi, Kind::Omp] {
+    fn pi_uses_its_existing_stream_protocol() {
+        for kind in [Kind::Pi, Kind::Omp] {
             let mut p = protocol(kind);
             let mut out = Vec::new();
             let message = Message {
@@ -289,22 +407,184 @@ mod tests {
             };
             let events = p.steer(message.clone(), &mut out).unwrap();
             let wire: Value = serde_json::from_slice(&out).unwrap();
-            if kind == Kind::Claude {
-                assert_eq!(wire["type"], "user");
-                assert_eq!(events, vec![Event::FollowUp(message)]);
-            } else {
-                assert_eq!(wire["type"], "steer");
-                assert!(events.is_empty());
-                assert_eq!(
-                    p.frame(
-                        json!({"type":"response","id":wire["id"],"success":true}),
-                        &mut out
-                    )
-                    .unwrap(),
-                    vec![Event::FollowUp(message)]
-                );
-            }
+            assert_eq!(wire["type"], "steer");
+            assert!(events.is_empty());
+            assert_eq!(
+                p.frame(
+                    json!({"type":"response","id":wire["id"],"success":true}),
+                    &mut out
+                )
+                .unwrap(),
+                vec![Event::FollowUp(message)]
+            );
         }
+    }
+
+    fn sent(id: &str) -> Message {
+        Message {
+            id: id.into(),
+            text: format!("text of {id}"),
+            ..Default::default()
+        }
+    }
+    /// Steers `id` into Claude and returns the uuid it went out under.
+    fn steer_claude(p: &mut Protocol, id: &str) -> String {
+        let mut out = Vec::new();
+        assert_eq!(
+            p.steer(sent(id), &mut out).unwrap(),
+            vec![Event::FollowUpWaiting(id.into())]
+        );
+        let wire: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(wire["type"], "user");
+        assert!(wire.get("priority").is_none(), "it must not cut the turn");
+        wire["uuid"].as_str().unwrap().to_owned()
+    }
+    fn echo(uuid: &str) -> Value {
+        json!({"type":"user","isReplay":true,"uuid":uuid,"parent_tool_use_id":null,
+            "message":{"role":"user","content":[{"type":"text","text":"text"}]}})
+    }
+    fn result() -> Value {
+        json!({"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"Done"})
+    }
+    fn withdrawals(out: &[u8]) -> Vec<Value> {
+        String::from_utf8_lossy(out)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn claude_messages_wait_until_claude_reads_them() {
+        let mut p = protocol(Kind::Claude);
+        let (one, two) = (steer_claude(&mut p, "one"), steer_claude(&mut p, "two"));
+        let mut out = Vec::new();
+        // Somebody else's message, over Remote Control, delivers nothing.
+        let other = p.frame(echo("other"), &mut out).unwrap();
+        assert!(!other.iter().any(|e| matches!(e, Event::FollowUp(_))));
+        assert_eq!(
+            p.frame(echo(&one), &mut out).unwrap(),
+            vec![Event::FollowUp(sent("one"))]
+        );
+        // Whichever says it first; the other must not deliver it again.
+        let started = json!({"type":"command_lifecycle","command_uuid":two,"state":"started"});
+        assert_eq!(
+            p.frame(started, &mut out).unwrap(),
+            vec![Event::FollowUp(sent("two"))]
+        );
+        let again = p.frame(echo(&two), &mut out).unwrap();
+        assert!(!again.iter().any(|e| matches!(e, Event::FollowUp(_))));
+    }
+
+    #[test]
+    fn a_claude_turn_stays_open_for_a_message_read_after_its_result() {
+        let mut p = protocol(Kind::Claude);
+        p.claude_prompt_sent = true;
+        let uuid = steer_claude(&mut p, "late");
+        let mut out = Vec::new();
+        let events = p.frame(result(), &mut out).unwrap();
+        assert!(!p.done && !events.contains(&Event::Done));
+        p.lifecycle_tick(Instant::now(), &mut out).unwrap();
+        assert!(!p.done, "Claude is about to answer the message");
+        p.frame(echo(&uuid), &mut out).unwrap();
+        p.lifecycle_tick(Instant::now(), &mut out).unwrap();
+        assert!(!p.done, "the answer is still to come");
+        let events = p.frame(result(), &mut out).unwrap();
+        assert!(p.done && events.contains(&Event::Done));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_claude_turn_stops_waiting_for_a_message_that_is_never_read() {
+        let mut p = protocol(Kind::Claude);
+        p.claude_prompt_sent = true;
+        let uuid = steer_claude(&mut p, "lost");
+        let mut out = Vec::new();
+        p.frame(result(), &mut out).unwrap();
+        p.claude_read_by = Some(Instant::now());
+        p.lifecycle_tick(Instant::now(), &mut out).unwrap();
+        assert!(p.done);
+        assert_eq!(
+            p.steering.len(),
+            1,
+            "the turn's end reports it as uncertain"
+        );
+        assert_eq!(withdrawals(&out)[0]["request"]["message_uuid"], uuid);
+    }
+
+    #[test]
+    fn an_unread_message_moves_what_claude_waits_on_to_the_background() {
+        let mut p = protocol(Kind::Claude);
+        p.claude_prompt_sent = true;
+        let call = |id: &str| {
+            json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":format!("m-{id}"),
+                "content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":"sleep 100"}}]}})
+        };
+        let task = |id: &str| {
+            json!({"type":"system","subtype":"task_started","task_id":format!("t-{id}"),
+                "tool_use_id":id,"task_type":"local_bash","description":"Sleep"})
+        };
+        let moved = |out: &[u8]| {
+            withdrawals(out)
+                .iter()
+                .filter(|wire| wire["request"]["subtype"] == "background_tasks")
+                .map(|wire| wire["request"]["tool_use_id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut out = Vec::new();
+        p.frame(call("one"), &mut out).unwrap();
+        p.frame(task("one"), &mut out).unwrap();
+        assert!(moved(&out).is_empty(), "nobody is waiting");
+        p.steer(sent("a"), &mut out).unwrap();
+        assert_eq!(moved(&out), ["one"]);
+        p.steer(sent("b"), &mut out).unwrap();
+        assert_eq!(moved(&out), ["one"], "asked once");
+        // Sent before the command became a task: it moves when it does.
+        p.frame(call("two"), &mut out).unwrap();
+        p.frame(task("two"), &mut out).unwrap();
+        assert_eq!(moved(&out), ["one", "two"]);
+        for uuid in p.claude_unread.clone() {
+            p.frame(echo(&uuid), &mut out).unwrap();
+        }
+        p.frame(call("three"), &mut out).unwrap();
+        p.frame(task("three"), &mut out).unwrap();
+        assert_eq!(moved(&out), ["one", "two"], "the messages were read");
+    }
+
+    #[test]
+    fn unread_claude_messages_can_be_taken_back() {
+        let mut p = protocol(Kind::Claude);
+        let (one, two) = (steer_claude(&mut p, "one"), steer_claude(&mut p, "two"));
+        let answer = |uuid: &str, cancelled: bool| {
+            json!({"type":"control_response","response":{"subtype":"success",
+                "request_id":format!("{WITHDRAW}{uuid}"),"response":{"cancelled":cancelled}}})
+        };
+        let mut out = Vec::new();
+        p.withdraw("one", &mut out).unwrap();
+        let wire = withdrawals(&out);
+        assert_eq!(wire[0]["request"]["subtype"], "cancel_async_message");
+        assert_eq!(wire[0]["request"]["message_uuid"], one);
+        assert_eq!(
+            p.frame(answer(&one, true), &mut out).unwrap(),
+            vec![Event::FollowUpWithdrawn("one".into())]
+        );
+        // Too late: Claude read it, and the echo still delivers it.
+        assert!(p.frame(answer(&two, false), &mut out).unwrap().is_empty());
+        assert_eq!(
+            p.frame(echo(&two), &mut out).unwrap(),
+            vec![Event::FollowUp(sent("two"))]
+        );
+    }
+
+    #[test]
+    fn stopping_claude_takes_back_unread_messages_before_the_interrupt() {
+        let mut p = protocol(Kind::Claude);
+        p.claude_prompt_sent = true;
+        let uuid = steer_claude(&mut p, "one");
+        let mut out = Vec::new();
+        p.interrupt(&mut out).unwrap();
+        let wire = withdrawals(&out);
+        assert_eq!(wire[0]["request"]["message_uuid"], uuid);
+        assert_eq!(wire[1]["request"]["subtype"], "interrupt");
     }
 
     #[cfg(unix)]

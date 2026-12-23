@@ -23,8 +23,10 @@ pub(crate) mod tasks;
 mod tools;
 mod user_links;
 mod visuals;
+mod waiting;
 #[cfg(test)]
 pub(crate) use visuals::placements;
+pub(crate) use waiting::WaitingMessage;
 
 use crate::markdown_model::MarkdownParser;
 use crate::popover::{Anchor, AnchorSlot, Side, popover};
@@ -722,6 +724,8 @@ pub(crate) struct TranscriptView {
     /// and Thinking header are already painted in the source transcript.
     submitted_mono_message: Option<String>,
     saved_draft: Option<socode_core::follow_up::Message>,
+    /// Messages the agent has and reads after its current step.
+    waiting: Vec<WaitingMessage>,
     /// Pending messages just taken, including any entrance still in flight.
     taken: Vec<TakenMessage>,
     pending_entrances: HashMap<String, Instant>,
@@ -2199,6 +2203,14 @@ impl TranscriptView {
         }
         cx.notify();
     }
+    /// A provider that cannot fork its session is handed the messages as text.
+    fn fork_label(&self) -> &'static str {
+        if socode_core::store::supports_fork(socode_core::provider::Kind::from_id(&self.provider)) {
+            "Fork from here"
+        } else {
+            "Fork from here (messages only)"
+        }
+    }
     fn response_actions(
         &mut self,
         turn: usize,
@@ -2239,7 +2251,7 @@ impl TranscriptView {
         // Reserve the full icon strip before the sibling clock is laid out.
         // Intrinsic flex measurement otherwise reports only its widest button.
         let strip_width = if output.is_empty() { 14. } else { 44. }
-            + if self.side_question { 0. } else { 52. }
+            + if self.side_question { 0. } else { 78. }
             + if metrics.is_some() { 29. } else { 0. }
             // Each plugin button is 22 wide with the strip's 4 gap.
             + 26. * plugin_buttons.len() as f32;
@@ -2374,6 +2386,27 @@ impl TranscriptView {
                     })),
             );
         }
+        if !self.side_question {
+            let anchor = self
+                .action_anchors
+                .entry((turn, "fork"))
+                .or_default()
+                .clone();
+            actions = actions.child(
+                response_actions::button(
+                    turn,
+                    "response-fork",
+                    self.fork_label(),
+                    "response-fork",
+                    false,
+                )
+                .child(anchor.probe())
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    this.action_hover(turn, "fork", *hovered, cx)
+                }))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ResponseRequest::Fork { turn }))),
+            );
+        }
         for button in plugin_buttons {
             let text = plugin_text.clone();
             actions = actions.child(
@@ -2465,6 +2498,7 @@ impl TranscriptView {
                 ),
                 "handoff" => ("Handoff".into(), None),
                 "opinion" => ("Second opinion".into(), None),
+                "fork" => (self.fork_label().into(), None),
                 _ => {
                     let metrics = metrics.unwrap_or_default();
                     let mut summary = Vec::new();
@@ -2561,6 +2595,7 @@ impl TranscriptView {
             pending: Vec::new(),
             submitted_mono_message: None,
             saved_draft: None,
+            waiting: Vec::new(),
             taken: Vec::new(),
             pending_entrances: HashMap::new(),
             launches: HashMap::new(),
@@ -3071,6 +3106,7 @@ impl TranscriptView {
         // snapshots must not move the anchor or resume following the tail.
         if self.streaming
             && !self.mono
+            && !self.read_out_of_sight()
             && let Some(prompt) = (known..self.source.len())
                 .rfind(|&ix| self.source[ix].first && self.source[ix].is_prompt())
         {
@@ -4901,6 +4937,7 @@ impl TranscriptView {
             .and_then(|m| self.source.get(m.start))
             .map(|row| row.text.clone())
             .or_else(|| self.pending.first().map(|p| p.text.to_string()))
+            .or_else(|| self.waiting.first().map(|m| m.text.to_string()))
     }
     fn row_body(
         &mut self,
@@ -5928,12 +5965,14 @@ impl TranscriptView {
                 remaining -= f32::from(self.measure_row_height(ix, window, cx));
             }
         }
-        px(BOTTOM_INSET + remaining.max(0.))
+        // Waiting messages take the blank space first, so nothing moves.
+        px(BOTTOM_INSET + remaining.max(self.waiting_height(window, cx)))
     }
     fn footer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         div()
             .h(self.footer_height(window, cx))
             .w_full()
+            .children(self.waiting_stack(cx))
             .into_any_element()
     }
     fn update_jump(&mut self, cx: &mut Context<Self>) {

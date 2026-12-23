@@ -9,10 +9,11 @@ impl Shell {
         if self.archive_shortcut_held {
             return;
         }
-        if self.settings.is_some()
+        if self.settings_in_front()
             || self.app_search.is_some()
             || self.palette.is_some()
             || self.everywhere.is_some()
+            || self.replace_in_files.is_some()
             || self.image_lightbox.is_some()
             || self.menu.is_some()
             || self.renaming.is_some()
@@ -20,7 +21,7 @@ impl Shell {
             || self.folder_dialog.is_some()
             || self.action_dialog.is_some()
             || self.background_dialog.is_some()
-            || self.resources.read(cx).is_open()
+            || self.memory.read(cx).is_open()
             || self.review_focused
             || self.dock_focused(window, cx).is_some()
         {

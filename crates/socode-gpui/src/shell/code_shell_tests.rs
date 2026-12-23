@@ -71,7 +71,9 @@ fn shell(cx: &mut TestAppContext) -> (WindowHandle<Shell>, VisualTestContext, i6
     let (window, _, session) = window(cx);
     cx.update(|cx| cx.set_reduce_motion(true));
     window
-        .update(cx, |shell, _, _| shell.terminals_in_dock = true)
+        .update(cx, |shell, _, _| {
+            shell.workspace.preferences.terminal_placement = "dock".into()
+        })
         .unwrap();
     let visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
@@ -493,20 +495,18 @@ fn a_registered_process_is_listed_with_its_memory_and_can_be_stopped() {
     let pid = child.id();
     let registration = processes::register(pid, "basedpyright", ProcessKind::LanguageServer);
     assert!(processes::owns(pid));
-    let rows = processes::rows();
-    let row = rows.iter().find(|row| row.pid == pid).expect("listed");
-    assert_eq!(row.command, "basedpyright");
-    assert!(row.memory_bytes > 0 && !row.agent);
-    assert_eq!(
-        processes::group_title(row.session),
-        Some("Language servers")
-    );
+    let listed = processes::listed();
+    let row = listed.iter().find(|row| row.pid == pid).expect("listed");
+    assert_eq!(row.label, "basedpyright");
+    assert_eq!(row.kind, ProcessKind::LanguageServer);
+    // The Memory panel measures it: its own footprint is readable.
+    assert!(socode_core::memory::usage(pid).is_some_and(|u| u.memory > 0));
     assert!(processes::stop(pid, "not its birth time").is_err());
     processes::stop(pid, &row.identity).unwrap();
     let status = child.wait().unwrap();
     assert!(!status.success(), "it was terminated: {status:?}");
     // Gone, it is no longer listed; and a dropped registration forgets it.
-    assert!(processes::rows().iter().all(|row| row.pid != pid));
+    assert!(processes::listed().iter().all(|row| row.pid != pid));
     drop(registration);
     assert!(!processes::owns(pid));
 }

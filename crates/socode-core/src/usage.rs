@@ -372,6 +372,22 @@ pub fn consume_reset(
     }
 }
 impl Snapshot {
+    /// Puts windows a session reported over this snapshot: each replaces the
+    /// window of the same length and the others stay as they were.
+    pub fn record_windows(&mut self, windows: &[Window]) {
+        for window in windows {
+            match self
+                .windows
+                .iter_mut()
+                .find(|w| w.minutes == window.minutes)
+            {
+                Some(existing) => *existing = window.clone(),
+                None => self.windows.push(window.clone()),
+            }
+        }
+        self.windows.sort_by_key(|w| w.minutes);
+        self.updated_at = now_ms();
+    }
     pub fn headroom(&self, now: i64) -> Option<f64> {
         self.windows
             .iter()
@@ -523,6 +539,25 @@ fn parse_claude(value: &Value) -> Result<Snapshot, FetchError> {
         ..Default::default()
     })
 }
+/// The plan windows in a Claude session's `rate_limit_event`. Newer Claude
+/// Code versions keep their login where the usage endpoint's token cannot be
+/// read, so a session's own events are the source that keeps working. The
+/// event gives utilization as a fraction (0.47), the endpoint as a percent.
+pub fn claude_event_windows(info: &Value) -> Vec<Window> {
+    let windows = &info["unifiedWindows"];
+    [("five_hour", 300), ("seven_day", 10_080)]
+        .into_iter()
+        .filter_map(|(key, minutes)| {
+            let raw = &windows[key];
+            let fraction = number(raw, &["utilization"])?;
+            Some(Window {
+                used_percent: (fraction * 100.).clamp(0., 100.),
+                minutes,
+                resets_at: timestamp(&raw["resetsAt"]),
+            })
+        })
+        .collect()
+}
 fn claude_scoped(value: &Value) -> Vec<ScopedLimit> {
     value["limits"]
         .as_array()
@@ -642,6 +677,42 @@ fn parse_reset_credits(value: &Value) -> Option<ResetCredits> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn claude_session_event_windows_are_fractions_and_merge_by_length() {
+        let windows = claude_event_windows(&json!({
+            "status":"allowed","rateLimitType":"seven_day",
+            "unifiedWindows":{"seven_day":{"utilization":0.47,"resetsAt":1798005600,"status":"allowed"}}
+        }));
+        assert_eq!(
+            windows,
+            vec![Window {
+                used_percent: 47.,
+                minutes: 10_080,
+                resets_at: Some(1_798_005_600_000)
+            }]
+        );
+        assert!(claude_event_windows(&json!({"status":"rejected","resetsAt":1})).is_empty());
+        let mut snapshot = Snapshot {
+            windows: vec![
+                Window {
+                    used_percent: 10.,
+                    minutes: 300,
+                    resets_at: None,
+                },
+                Window {
+                    used_percent: 20.,
+                    minutes: 10_080,
+                    resets_at: None,
+                },
+            ],
+            ..Default::default()
+        };
+        snapshot.record_windows(&windows);
+        assert_eq!(snapshot.windows[0].used_percent, 10.);
+        assert_eq!(snapshot.windows[1].used_percent, 47.);
+        assert_eq!(snapshot.windows.len(), 2);
+    }
 
     #[test]
     fn explicit_codex_windows_win_before_positional_fallbacks() {

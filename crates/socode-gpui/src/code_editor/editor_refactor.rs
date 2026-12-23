@@ -511,6 +511,7 @@ impl Input {
                 .unwrap_or(&open.placeholder)
                 .to_string();
             popover("editor-rename", Anchor::Point(open.at))
+                .holds_text()
                 .without_animation()
                 .width(RENAME_WIDTH)
                 .padding(8.)

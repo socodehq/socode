@@ -577,6 +577,7 @@ impl Shell {
             .gap(6.)
             .width(FORM_WIDTH)
             .priority(50)
+            .holds_text()
             .on_dismiss(move |_, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.in_main_window(cx, |this, window, cx| {

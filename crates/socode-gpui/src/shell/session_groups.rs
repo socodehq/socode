@@ -1935,6 +1935,7 @@ impl Shell {
                 .child(crate::modal::scrim("link-work-item-scrim"))
                 .child(
                     popover("link-work-item-modal", anchor)
+                        .holds_text()
                         .modal_surface(self.workspace.boxy_layout())
                         .width(width)
                         .gap(0.)

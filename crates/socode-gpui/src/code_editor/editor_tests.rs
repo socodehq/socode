@@ -2314,12 +2314,13 @@ fn caret_keys_reach_the_editor_and_leave_the_workspace_keys_alone(cx: &mut TestA
         assert_eq!(bound(cx, key), [name], "{key}");
     }
     // The workspace's split keys are not bound in the editor. (Browser
-    // mode binds ⌘D to its favourites, only while it is on screen.)
+    // mode binds ⌘D to its favourites, only while it is on screen, and the
+    // Database view's result grid to cloning a row, only in the grid.)
     let m = modifier();
     let outside_browse = |names: Vec<&'static str>| -> Vec<&'static str> {
         names
             .into_iter()
-            .filter(|n| !n.starts_with("workspace::Browse"))
+            .filter(|n| !n.starts_with("workspace::Browse") && !n.starts_with("database::"))
             .collect()
     };
     assert_eq!(

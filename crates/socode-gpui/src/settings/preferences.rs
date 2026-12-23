@@ -21,6 +21,12 @@ pub(crate) struct Preferences {
     /// Closing a session tab: "ask", "archive" (it leaves the sidebar too)
     /// or "keep" (only the tab closes; the session stays in the sidebar).
     pub close_session_tab: String,
+    /// Where Settings opens: "dialog" (over the workspace) or "window" (in
+    /// its place). Read through [`Preferences::settings_in_dialog`].
+    pub settings_placement: String,
+    /// A click on a branch in the Git branches popup: "checkout" (switch to
+    /// it at once) or "actions" (open its actions, Checkout first).
+    pub branch_click: String,
     pub notes: bool,
     pub quick_composer: bool,
     /// Global search floats as a command panel instead of opening a page.
@@ -40,6 +46,10 @@ pub(crate) struct Preferences {
     pub terminal_scrollback: u32,
     /// Selecting text in a terminal copies it.
     pub terminal_copy_on_select: bool,
+    /// Where the terminal key opens a new terminal: "tab" (a title bar tab)
+    /// or "dock" (the terminal dock). Terminals already open stay where
+    /// they are.
+    pub terminal_placement: String,
     // Appearance
     pub theme: String,
     pub wayland_window_decorations: bool,
@@ -239,6 +249,8 @@ impl Default for Preferences {
             file_view_mode: "preview".into(),
             tab_animations: false,
             close_session_tab: "ask".into(),
+            settings_placement: "dialog".into(),
+            branch_click: "checkout".into(),
             notes: true,
             quick_composer: true,
             search_panel: false,
@@ -249,6 +261,7 @@ impl Default for Preferences {
             terminal_font_size: 13,
             terminal_scrollback: 2000,
             terminal_copy_on_select: false,
+            terminal_placement: "tab".into(),
             theme: "dark".into(),
             wayland_window_decorations: true,
             app_icon: "dark".into(),
@@ -482,6 +495,11 @@ impl Preferences {
     /// A new emulator opens in a window of its own instead of a pane (B15).
     pub(crate) fn emulator_in_window(&self) -> bool {
         self.mobile_emulator_placement == "window"
+    }
+
+    /// Settings open in a dialog over the workspace instead of in its place.
+    pub(crate) fn settings_in_dialog(&self) -> bool {
+        self.settings_placement != "window"
     }
 
     /// Offers apps added since these preferences were saved. Runs once per
@@ -885,6 +903,43 @@ mod decoration_tests {
             serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
         again.migrate();
         assert!(!again.browser_external_cdp);
+    }
+
+    #[test]
+    fn a_branch_click_checks_out_until_actions_are_chosen() {
+        assert_eq!(Preferences::default().branch_click, "checkout");
+        assert_eq!(Preferences::fresh_install().branch_click, "checkout");
+        // A file saved before the setting existed.
+        let mut saved: Preferences = serde_json::from_str(r#"{"sounds":true}"#).unwrap();
+        assert_eq!(saved.branch_click, "checkout");
+        saved.branch_click = "actions".into();
+        let again: Preferences =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(again.branch_click, "actions");
+    }
+
+    #[test]
+    fn new_terminals_open_as_tabs_until_the_dock_is_chosen() {
+        assert_eq!(Preferences::default().terminal_placement, "tab");
+        assert_eq!(Preferences::fresh_install().terminal_placement, "tab");
+        // A file saved before the setting existed.
+        let mut saved: Preferences = serde_json::from_str(r#"{"sounds":true}"#).unwrap();
+        assert_eq!(saved.terminal_placement, "tab");
+        saved.terminal_placement = "dock".into();
+        let again: Preferences =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(again.terminal_placement, "dock");
+    }
+
+    #[test]
+    fn settings_open_in_a_dialog_until_the_full_window_is_chosen() {
+        assert!(Preferences::default().settings_in_dialog());
+        assert!(Preferences::fresh_install().settings_in_dialog());
+        let load = |json: &str| serde_json::from_str::<Preferences>(json).unwrap();
+        // A file saved before the setting existed, and a value of a later build.
+        assert_eq!(load(r#"{"sounds":true}"#).settings_placement, "dialog");
+        assert!(load(r#"{"settings_placement":"sheet"}"#).settings_in_dialog());
+        assert!(!load(r#"{"settings_placement":"window"}"#).settings_in_dialog());
     }
 
     #[test]

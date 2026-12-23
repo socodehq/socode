@@ -217,6 +217,19 @@ impl Shell {
         view
     }
 
+    /// In Sprint mode, with Settings closed, the board takes the keys (its
+    /// search, arrows, Enter, Esc, ⌘R). False when it is not on screen.
+    pub(super) fn focus_sprint_board(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.workspace.mode != AppMode::Sprint || self.settings_in_front() {
+            return false;
+        }
+        let Some(mode) = &self.sprint_board else {
+            return false;
+        };
+        window.focus(&mode.view.focus_handle(cx), cx);
+        true
+    }
+
     pub(super) fn enter_sprint_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.sync_sprint_board(window, cx);
         window.focus(&view.focus_handle(cx), cx);
@@ -329,7 +342,7 @@ impl Shell {
     /// Whether the My sprint tab is the right panel's open tab on screen.
     fn my_sprint_in_front(&self, cx: &App) -> bool {
         self.workspace.mode == AppMode::Dev
-            && self.settings.is_none()
+            && !self.settings_fill_window()
             && self.workspace.right_panel_open
             && (self.right_panel.as_ref())
                 .is_some_and(|p| p.read(cx).tab() == RightTab::Extra(ExtraTab(my_sprint::TAB)))
@@ -533,7 +546,17 @@ impl Shell {
             )
             .child(div().flex_1().min_h_0().child(list))
             .child(div().py_2().pl(px(6.)).pr_2().flex_shrink_0().child(bar))
-            .child(catcher);
+            .child(catcher)
+            // The rail sits outside the board, whose keys would go with a
+            // click here: it hands them back.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if this.focus_sprint_board(window, cx) {
+                        window.prevent_default();
+                    }
+                }),
+            );
         let card = div()
             .flex_1()
             .min_w_0()
@@ -633,6 +656,60 @@ mod tests {
                 assert!(!view.read(cx).visible);
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn find_reaches_the_sprint_boards_search_after_focus_moves_away(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            super::super::bind_keys(cx);
+        });
+        let (window, _, _) = super::super::tests::window(cx);
+        let seeded = crate::sprint_board::tests::seed();
+        let (data, project) = (seeded.data_dir(), seeded.project_dir());
+        window
+            .update(cx, |shell, window, cx| {
+                assert!(shell.workspace.mode_bar.show(AppMode::Sprint));
+                shell.workspace.project = project.to_string_lossy().into_owned();
+                shell.set_mode(AppMode::Sprint, window, cx);
+                let view = shell.sprint_board.as_ref().unwrap().view.clone();
+                view.update(cx, |board, cx| {
+                    board.set_context(Some(data), Some(project), cx)
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        let m = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let search_focused = |visual: &mut VisualTestContext| {
+            window
+                .update(visual, |shell, window, cx| {
+                    let view = shell.sprint_board.as_ref().unwrap().view.clone();
+                    view.read(cx).search_focused(window, cx)
+                })
+                .unwrap()
+        };
+        // As at launch or after Settings closes: the shell picks the focus.
+        window
+            .update(visual, |shell, window, cx| shell.focus_active(window, cx))
+            .unwrap();
+        visual.run_until_parked();
+        visual.simulate_keystrokes(&format!("{m}-f"));
+        assert!(search_focused(visual), "after focus_active");
+        // A click on the rail, outside the board, keeps the board's keys.
+        window
+            .update(visual, |shell, window, cx| window.focus(&shell.focus, cx))
+            .unwrap();
+        let rail = visual.debug_bounds("sprint-rail-0").unwrap();
+        visual.simulate_click(rail.center(), gpui::Modifiers::none());
+        visual.run_until_parked();
+        visual.simulate_keystrokes(&format!("{m}-f"));
+        assert!(search_focused(visual), "after a rail click");
     }
 
     /// Runs the palette's command `id` as the palette would.

@@ -1421,6 +1421,7 @@ impl DatabaseView {
                                     console.redis_key = None;
                                     console.result = None;
                                     console.all.clear();
+                                    console.forget_tabs();
                                     console.paging = None;
                                 }
                             }

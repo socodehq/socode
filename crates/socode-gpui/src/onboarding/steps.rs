@@ -1606,7 +1606,7 @@ impl OnboardingView {
                         format!("Bring over {}", shown.browser.label()),
                         Some(
                             format!(
-                                "Cookies and saved passwords from the {} profile",
+                                "Cookies, saved passwords, bookmarks and open tabs from the {} profile",
                                 shown.label
                             )
                             .into(),

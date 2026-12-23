@@ -3,6 +3,15 @@ mod app_access;
 pub mod backup;
 mod claude_import;
 pub use claude_import::{read_claude_export, ClaudeImport};
+mod claude_session;
+pub use claude_session::{
+    list_claude_sessions, place_claude_session, read_claude_session, ClaudeSessionEntry,
+    ClaudeSessionPlace, SessionHistory,
+};
+mod provider_session;
+pub use provider_session::{
+    find_provider_session, read_provider_session, ProviderSession, SessionPlace,
+};
 mod contributions;
 mod managed_sessions;
 mod monocode_import;
@@ -14,6 +23,8 @@ pub use session_metadata::{MobileSessionMetadata, SessionSidebarMetadata};
 mod session_preview;
 pub use session_preview::SessionPreviewData;
 mod edit;
+mod fork;
+pub use fork::{supports_fork, Fork, ForkPoint, PendingFork};
 mod shared;
 mod side_threads;
 mod thread_files;
@@ -1014,7 +1025,7 @@ impl Store {
         tx.execute("DELETE FROM native_reminders WHERE session_id=?1", [id])
             .map_err(|e| e.to_string())?;
         tx.execute(
-            "DELETE FROM native_settings WHERE key IN (?1,?2,?3,?5,?6,?7,?8) OR key LIKE ?4",
+            "DELETE FROM native_settings WHERE key IN (?1,?2,?3,?5,?6,?7,?8,?9) OR key LIKE ?4",
             params![
                 format!("agent:{id}"),
                 format!("context:{id}"),
@@ -1023,7 +1034,8 @@ impl Store {
                 format!("started-by:{id}"),
                 format!("orchestration:{id}"),
                 format!("inbox-ask:{id}"),
-                format!("automation:{id}")
+                format!("automation:{id}"),
+                format!("fork:{id}")
             ],
         )
         .map_err(|e| e.to_string())?;

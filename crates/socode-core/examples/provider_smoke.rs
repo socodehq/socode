@@ -23,6 +23,9 @@ fn main() -> Result<(), String> {
     if std::env::args().nth(2).as_deref() == Some("--readonly") {
         return read_only(kind, binary);
     }
+    if std::env::args().nth(2).as_deref() == Some("--question") {
+        return question(kind, binary);
+    }
     let mut id = None;
     for (ix, prompt) in [
         "Remember the word plum. Reply with exactly: NATIVE_STREAM_OK",
@@ -185,6 +188,66 @@ fn approval(kind: Kind, binary: std::path::PathBuf) -> Result<(), String> {
     );
     if asked == 0 || !completed || result.trim() != "NATIVE_APPROVAL_OK" {
         return Err("Approval was not requested or the approved write did not complete".into());
+    }
+    Ok(())
+}
+/// The provider asks a question, gets the second option as its answer and
+/// has to carry on with it.
+fn question(kind: Kind, binary: std::path::PathBuf) -> Result<(), String> {
+    use socode_core::agent::{Control, Decision};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut asked = 0;
+    let mut completed = false;
+    let mut text = String::new();
+    provider::run_with_controls(
+        Request {
+            kind,
+            binary,
+            cwd: std::env::temp_dir(),
+            model: std::env::var(format!("SOCODE_{}_MODEL", kind.id().to_uppercase())).ok(),
+            prompt: "Before anything else, use your question tool to ask me which fruit I prefer, with exactly the options Apple and Plum. Then reply with exactly NATIVE_QUESTION_OK followed by the fruit I chose.".into(),
+            provider_id: None,
+            settings: Default::default(),
+        },
+        Arc::new(AtomicBool::new(false)),
+        Some(rx),
+        |events| {
+            for event in events {
+                match event {
+                    Event::Question(question) => {
+                        asked += 1;
+                        let answers = (question.items.iter())
+                            .map(|item| {
+                                println!("QUESTION {} {:?}", item.prompt, item.options);
+                                (item.options.get(1).map(|option| option.label.clone()))
+                                    .into_iter()
+                                    .collect()
+                            })
+                            .collect();
+                        tx.send(Control {
+                            id: question.id,
+                            decision: Decision::Answer(answers),
+                        })
+                        .map_err(|e| e.to_string())?;
+                    }
+                    Event::Tool(tool) => println!("TOOL {} {:?} {}", tool.name, tool.state, tool.output),
+                    Event::Text(delta) => {
+                        print!("{delta}");
+                        text.push_str(&delta);
+                    }
+                    Event::Done => completed = true,
+                    _ => {}
+                }
+            }
+            Ok(())
+        },
+    )?;
+    println!(
+        "\nquestion: provider={} asked={asked} completed={completed}",
+        kind.id()
+    );
+    if asked == 0 || !completed || !text.contains("NATIVE_QUESTION_OK") || !text.contains("Plum") {
+        return Err("The question was not asked or its answer did not reach the provider".into());
     }
     Ok(())
 }

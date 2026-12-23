@@ -380,7 +380,7 @@ mod tests {
         });
         window
             .update(cx, |shell, w, cx| {
-                shell.terminals_in_dock = true;
+                shell.workspace.preferences.terminal_placement = "dock".into();
                 shell.open(b, w, cx);
                 shell.focus_active(w, cx);
             })
@@ -426,7 +426,7 @@ mod tests {
         });
         let pane = window
             .update(cx, |shell, w, cx| {
-                shell.terminals_in_dock = false;
+                shell.workspace.preferences.terminal_placement = "tab".into();
                 shell.open(owner, w, cx);
                 if split {
                     shell.split_title_terminal(w, cx);
@@ -745,7 +745,7 @@ mod tests {
         });
         window
             .update(cx, |shell, w, cx| {
-                shell.terminals_in_dock = false;
+                shell.workspace.preferences.terminal_placement = "tab".into();
                 shell.open(b, w, cx);
                 shell.focus_active(w, cx);
             })
@@ -779,7 +779,7 @@ mod tests {
         });
         window
             .update(cx, |shell, w, cx| {
-                shell.terminals_in_dock = false;
+                shell.workspace.preferences.terminal_placement = "tab".into();
                 shell.open(b, w, cx);
                 shell.focus_active(w, cx);
             })
@@ -836,7 +836,7 @@ mod tests {
                         .all(|p| shell.workspace.terminal_panes.contains_key(p))
                 );
                 // Back at the bottom, cmd-j toggles the dock again.
-                shell.terminals_in_dock = true;
+                shell.workspace.preferences.terminal_placement = "dock".into();
                 assert!(!shell.terminal_in_title());
             })
             .unwrap();
@@ -854,7 +854,7 @@ mod tests {
         });
         window
             .update(cx, |shell, w, cx| {
-                shell.terminals_in_dock = false;
+                shell.workspace.preferences.terminal_placement = "tab".into();
                 shell.open(b, w, cx);
                 shell.focus_active(w, cx);
                 // Only the Inbox is open: the session has history and its tab is
@@ -898,7 +898,7 @@ mod tests {
         // The dock's New terminal (cmd-`) works from the Inbox too.
         window
             .update(&mut visual, |shell, window, cx| {
-                shell.terminals_in_dock = true;
+                shell.workspace.preferences.terminal_placement = "dock".into();
                 shell.open_inbox(window, cx);
                 assert!(shell.app_view_open());
                 shell.new_terminal(window, cx);
@@ -906,6 +906,114 @@ mod tests {
                 assert_eq!(shell.terminals.get(&project).map_or(0, Vec::len), 1);
                 // The Inbox is a tab: the dock opens beside it.
                 assert!(shell.app_view_open(), "the Inbox stays in front");
+            })
+            .unwrap();
+    }
+
+    /// Settings → Terminal → New terminals open in: the choice decides where
+    /// the next terminal opens and leaves the open ones where they are.
+    #[gpui::test]
+    fn the_placement_setting_sends_new_terminals_to_a_tab_or_the_dock(cx: &mut TestAppContext) {
+        let (window, _, b) = window(cx);
+        cx.update(|cx| {
+            bind_keys(cx);
+            crate::terminal::bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        // What the shell does when the Settings page changes a preference.
+        let choose = |visual: &mut VisualTestContext, placement: &str| {
+            window
+                .update(visual, |shell, _, cx| {
+                    shell.workspace.preferences.terminal_placement = placement.into();
+                    shell.apply_preferences(cx);
+                    shell.invalidate_chrome(cx);
+                    cx.notify();
+                })
+                .unwrap();
+            visual.run_until_parked();
+        };
+        window
+            .update(cx, |shell, w, cx| {
+                assert_eq!(shell.workspace.preferences.terminal_placement, "tab");
+                shell.open(b, w, cx);
+                shell.focus_active(w, cx);
+            })
+            .unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        // Tab, the default: cmd-j opens a title bar tab and the footer has no
+        // terminal button.
+        visual.simulate_keystrokes("cmd-j");
+        visual.run_until_parked();
+        let (project, tab) = window
+            .update(&mut visual, |shell, _, _| {
+                let project = shell.workspace.project.clone();
+                let panes: Vec<i64> = shell.workspace.terminal_panes.keys().copied().collect();
+                assert_eq!(panes.len(), 1, "a title bar tab");
+                assert!(shell.workspace.tab_of(panes[0]).is_some());
+                assert!(!shell.workspace.docks.contains_key(&project));
+                (project, panes[0])
+            })
+            .unwrap();
+        assert!(visual.debug_bounds("terminal-dock").is_none());
+        assert!(visual.debug_bounds("footer-terminal").is_none());
+        // Terminal dock: the tab stays, the footer button shows, and cmd-j
+        // opens the dock and then hides it.
+        choose(&mut visual, "dock");
+        assert!(visual.debug_bounds("footer-terminal").is_some());
+        // The group's + still adds a tab, so its row shows no key: cmd-j
+        // and cmd-` now go to the dock.
+        let key = |shell: &Shell, cx: &App| {
+            let (_, items, ..) = shell.group_add_menu(cx);
+            items.into_iter().find_map(|item| match item {
+                MenuItem::Action(row) if row.id == "terminal" => Some(row.shortcut),
+                _ => None,
+            })
+        };
+        window
+            .update(&mut visual, |shell, _, cx| {
+                assert_eq!(key(shell, cx), Some(None));
+                shell.workspace.preferences.terminal_placement = "tab".into();
+                assert!(matches!(key(shell, cx), Some(Some(_))), "cmd-j opens a tab");
+                shell.workspace.preferences.terminal_placement = "dock".into();
+            })
+            .unwrap();
+        assert!(visual.debug_bounds("terminal-dock").is_none());
+        window
+            .update(&mut visual, |shell, _, _| {
+                assert!(shell.workspace.tab_of(tab).is_some(), "the tab stays");
+                assert!(shell.terminal_pane_views.contains_key(&tab));
+            })
+            .unwrap();
+        visual.simulate_keystrokes("cmd-j");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("terminal-dock").is_some());
+        window
+            .update(&mut visual, |shell, _, _| {
+                assert!(shell.workspace.docks[&project].open);
+                assert_eq!(shell.terminals[&project].len(), 1);
+                assert_eq!(shell.workspace.terminal_panes.len(), 1, "no second tab");
+            })
+            .unwrap();
+        visual.simulate_keystrokes("cmd-j");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("terminal-dock").is_none());
+        window
+            .update(&mut visual, |shell, _, _| {
+                assert!(!shell.workspace.docks[&project].open);
+                assert_eq!(shell.terminals[&project].len(), 1, "hidden, not closed");
+            })
+            .unwrap();
+        // Back to Tab: the dock's terminal is kept and cmd-j opens a tab.
+        choose(&mut visual, "tab");
+        visual.simulate_keystrokes("cmd-j");
+        visual.run_until_parked();
+        window
+            .update(&mut visual, |shell, _, _| {
+                assert_eq!(shell.workspace.terminal_panes.len(), 2);
+                assert!(shell.workspace.tab_of(tab).is_some());
+                assert_eq!(shell.terminals[&project].len(), 1);
+                assert_eq!(shell.workspace.docks[&project].terminals.len(), 1);
             })
             .unwrap();
     }

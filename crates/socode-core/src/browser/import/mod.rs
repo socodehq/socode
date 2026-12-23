@@ -1,10 +1,11 @@
-//! Importing cookies and passwords from Chrome, Arc and Brave on macOS.
+//! Importing cookies, passwords, bookmarks and open tabs from Chrome, Arc
+//! and Brave on macOS.
 //!
 //! Manual and one-shot: the user picks a browser and one of its profiles,
 //! and what to bring. Nothing here writes into SOCode: [`read_profile`]
 //! returns what it read, and the app writes the cookies into a Chromium
-//! profile and hands the logins to the password vault. Importing again
-//! merges ([`merge`]).
+//! profile, hands the logins to the password vault and opens the tabs.
+//! Importing again merges ([`merge`]).
 //!
 //! - [`discovery`]: the browsers installed and their profiles (`Local State`).
 //! - [`crypto`]: the "Safe Storage" key and Chromium's `v10` values.
@@ -12,17 +13,23 @@
 //!   per browser per import.
 //! - [`cookies`]: the `Cookies` database, and the cookies never imported.
 //! - [`logins`]: the `Login Data` databases.
+//! - [`bookmarks`]: the `Bookmarks` file.
+//! - [`arc`]: Arc's sidebar, which is where its pinned tabs are.
+//! - [`tabs`]: the tabs of the last session (`Sessions`).
 //! - [`merge`]: what a second import keeps.
 //!
 //! The browser may be running and hold its databases: each file is copied,
 //! with its `-wal` and `-journal`, into a temporary folder and read there.
 
+pub mod arc;
+pub mod bookmarks;
 pub mod cookies;
 pub mod crypto;
 pub mod discovery;
 pub mod keychain;
 pub mod logins;
 pub mod merge;
+pub mod tabs;
 
 #[cfg(test)]
 mod fixtures;
@@ -31,12 +38,14 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 
+pub use bookmarks::{BookmarkRead, ImportedBookmark};
 pub use cookies::{CookieRead, ImportedCookie, SameSite, NON_TRANSPLANTABLE_COOKIE_DOMAINS};
 pub use crypto::SafeStorageKey;
 pub use discovery::{discover, InstalledBrowser, SourceProfile};
 pub use keychain::{Keychain, KeychainError, SafeStorage};
 pub use logins::{ImportedLogin, LoginRead};
 pub use merge::{merge_cookies, merge_logins, LoginMerge};
+pub use tabs::{ImportedTab, TabRead};
 
 /// A browser SOCode imports from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -98,6 +107,10 @@ pub struct ImportRequest {
     pub profile: SourceProfile,
     pub cookies: bool,
     pub passwords: bool,
+    /// The profile's bookmarks, folders and all.
+    pub bookmarks: bool,
+    /// The tabs open in the profile's last session.
+    pub tabs: bool,
 }
 
 /// What a profile gave: `None` for what was not asked for.
@@ -105,6 +118,8 @@ pub struct ImportRequest {
 pub struct ImportData {
     pub cookies: Option<CookieRead>,
     pub logins: Option<LoginRead>,
+    pub bookmarks: Option<BookmarkRead>,
+    pub tabs: Option<TabRead>,
 }
 
 /// Why an import could not run at all. Single values that fail are counted
@@ -133,7 +148,7 @@ impl std::fmt::Display for ImportError {
             ImportError::ProfileMissing(name) => {
                 write!(
                     f,
-                    "The profile \"{name}\" has no cookies or passwords to import."
+                    "The profile \"{name}\" has nothing of what was asked for to import."
                 )
             }
             ImportError::KeychainDenied(b) => write!(
@@ -184,8 +199,33 @@ pub fn read_profile_at(
     } else {
         Vec::new()
     };
-    if cookie_db.is_none() && login_dbs.is_empty() {
+    let has_tabs = request.tabs && tabs::has_session(&profile.dir);
+    let bookmark_file = (request.bookmarks)
+        .then(|| bookmarks::source(profile.browser, &profile.dir))
+        .flatten();
+    if cookie_db.is_none() && login_dbs.is_empty() && !has_tabs && bookmark_file.is_none() {
         return Err(ImportError::ProfileMissing(profile.name.clone()));
+    }
+    let mut data = ImportData::default();
+    if request.bookmarks {
+        data.bookmarks = Some(match &bookmark_file {
+            Some(source) => bookmarks::read(source)?,
+            None => BookmarkRead::default(),
+        });
+    }
+    if request.tabs {
+        data.tabs = Some(tabs::read_tabs(&profile.dir)?);
+    }
+    if cookie_db.is_none() && login_dbs.is_empty() {
+        // Bookmarks and tabs are not encrypted: nothing to ask the
+        // Keychain for.
+        if request.cookies {
+            data.cookies = Some(CookieRead::default());
+        }
+        if request.passwords {
+            data.logins = Some(LoginRead::default());
+        }
+        return Ok(data);
     }
     let key = storage.password(profile.browser).map_err(|e| match e {
         KeychainError::Denied => ImportError::KeychainDenied(profile.browser),
@@ -198,7 +238,6 @@ pub fn read_profile_at(
         .prefix("monocode-import-")
         .tempdir()
         .map_err(|e| ImportError::Unreadable(e.to_string()))?;
-    let mut data = ImportData::default();
     if request.cookies {
         data.cookies = Some(match cookie_db {
             Some(db) => {
@@ -283,6 +322,20 @@ pub struct ImportSummary {
     pub logins_failed: usize,
     pub cookies_asked: bool,
     pub passwords_asked: bool,
+    /// Tabs read from the last session, and the ones that were not web
+    /// pages; `tabs_opened` is set once they are open.
+    pub tabs_read: usize,
+    pub tabs_opened: usize,
+    pub tabs_unsupported: usize,
+    /// The session is encrypted and was not read.
+    pub tabs_encrypted: bool,
+    pub tabs_asked: bool,
+    /// Bookmarked pages read, and the ones that were not web pages;
+    /// `bookmarks_added` is set once they are kept.
+    pub bookmarks_read: usize,
+    pub bookmarks_added: usize,
+    pub bookmarks_unsupported: usize,
+    pub bookmarks_asked: bool,
 }
 
 impl ImportSummary {
@@ -304,6 +357,17 @@ impl ImportSummary {
             s.never_save = l.never_save.len();
             s.logins_app_bound = l.skipped_app_bound;
             s.logins_failed = l.failed;
+        }
+        if let Some(b) = &data.bookmarks {
+            s.bookmarks_asked = true;
+            s.bookmarks_read = b.pages;
+            s.bookmarks_unsupported = b.skipped_unsupported;
+        }
+        if let Some(t) = &data.tabs {
+            s.tabs_asked = true;
+            s.tabs_read = t.tabs.len();
+            s.tabs_unsupported = t.skipped_unsupported;
+            s.tabs_encrypted = t.encrypted;
         }
         s
     }
@@ -356,6 +420,37 @@ impl ImportSummary {
             }
             if self.logins_failed > 0 {
                 line.push_str(&format!(", {} failed", self.logins_failed));
+            }
+            lines.push(line);
+        }
+        if self.bookmarks_asked {
+            let mut line = format!("Bookmarks: {} added", self.bookmarks_added);
+            let there = self.bookmarks_read.saturating_sub(self.bookmarks_added);
+            if there > 0 {
+                line.push_str(&format!(", {there} already there"));
+            }
+            if self.bookmarks_unsupported > 0 {
+                line.push_str(&format!(
+                    ", {} skipped (not web pages)",
+                    self.bookmarks_unsupported
+                ));
+            }
+            lines.push(line);
+        }
+        if self.tabs_asked {
+            let mut line = format!("Tabs: {} opened", self.tabs_opened);
+            let open_already = self.tabs_read.saturating_sub(self.tabs_opened);
+            if open_already > 0 {
+                line.push_str(&format!(", {open_already} already open"));
+            }
+            if self.tabs_unsupported > 0 {
+                line.push_str(&format!(
+                    ", {} skipped (not web pages)",
+                    self.tabs_unsupported
+                ));
+            }
+            if self.tabs_encrypted {
+                line.push_str(", the last session is encrypted and could not be read");
             }
             lines.push(line);
         }

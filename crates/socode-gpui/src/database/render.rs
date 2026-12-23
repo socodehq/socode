@@ -552,7 +552,9 @@ impl DatabaseView {
     }
 
     fn tabs(&mut self, source: &str, cx: &mut Context<Self>) -> AnyElement {
-        let active = self.active.get(source).copied();
+        let active =
+            (self.active.get(source).copied()).filter(|_| self.shown_definition().is_none());
+        let definitions = self.definition_tabs(source, cx);
         let tabs: Vec<(u32, String)> = self
             .consoles
             .iter()
@@ -618,6 +620,7 @@ impl DatabaseView {
                         }),
                     )
             }))
+            .children(definitions)
             .child(
                 icon_button("database-new-console", "New console", "plus")
                     .size(px(24.))
@@ -773,7 +776,7 @@ impl DatabaseView {
             .into_any_element()
     }
 
-    fn status_line(&self, ix: usize) -> String {
+    pub(super) fn status_line(&self, ix: usize) -> String {
         let console = &self.consoles[ix];
         if console.running {
             return "Running…".into();
@@ -798,8 +801,19 @@ impl DatabaseView {
                 }
             )
         };
+        let picked = match self.selected_span(ix) {
+            Some((rows, cols)) if rows.start() != rows.end() || cols.start() != cols.end() => {
+                let (rows, cols) = (rows.count(), cols.count());
+                if cols == result.columns.len() {
+                    format!(" · {rows} row{} selected", if rows == 1 { "" } else { "s" })
+                } else {
+                    format!(" · {rows} × {cols} cells selected")
+                }
+            }
+            _ => String::new(),
+        };
         format!(
-            "{shown} · {:.0} ms to first row, {:.0} ms total",
+            "{shown}{picked} · {:.0} ms to first row, {:.0} ms total",
             result.execution_ms, result.elapsed_ms
         )
     }
@@ -858,6 +872,10 @@ impl DatabaseView {
             return div().into_any_element();
         };
         let (selected, sx, sy) = (console.selected, console.scroll_x, console.scroll_y);
+        let span = console
+            .anchor
+            .zip(selected)
+            .map(|(anchor, cursor)| grid::span(anchor, cursor));
         let total: f32 = console.widths.iter().sum();
         let widths = console.widths.clone();
         let numeric = console.numeric.clone();
@@ -865,6 +883,19 @@ impl DatabaseView {
             .then(|| self.find_pattern.clone())
             .flatten();
         let data = &result.rows[row];
+        let typed = self.typed_cells(ix, row, widths.len(), cx);
+        let edits = &console.edits;
+        let tint = self.row_tint(ix, row);
+        let gone = console.staged.deleted.contains(&row);
+        let new_row = row >= console.loaded();
+        let defaults = &console.staged.defaults;
+        let editing = self
+            .cell_edit
+            .as_ref()
+            .filter(|(source, id, r, _)| {
+                *source == console.source && *id == console.id && *r == row
+            })
+            .map(|edit| edit.3);
         div()
             .absolute()
             .left(px(-sx))
@@ -876,9 +907,31 @@ impl DatabaseView {
             .when(selected.is_some_and(|(r, _)| r == row), |d| {
                 d.bg(content(0.06))
             })
+            .when_some(tint, |d, tint| d.bg(tint))
             .children(widths.into_iter().enumerate().map(|(col, width)| {
-                let value = data.get(col).and_then(|v| v.as_deref());
+                let typing = typed[col].as_ref();
+                let edit = typing.or_else(|| edits.get(&(row, col)).filter(|_| !gone));
+                let value = match edit {
+                    Some(edit) => edit.as_deref(),
+                    None => data.get(col).and_then(|v| v.as_deref()),
+                };
+                // The cell takes its column's default: a new row's cell
+                // nothing was typed in, or one set to DEFAULT.
+                let takes_default = if new_row {
+                    edit.is_none()
+                } else {
+                    typing.is_none() && edit.is_some() && defaults.contains(&(row, col))
+                };
+                let was = (edit.filter(|_| !new_row)).map(|_| {
+                    match data.get(col).and_then(|v| v.as_deref()) {
+                        Some(old) => format!("Was: {}", grid::display_cell(old)),
+                        None => "Was: NULL".to_owned(),
+                    }
+                });
                 let is_selected = selected == Some((row, col));
+                let in_span = span
+                    .as_ref()
+                    .is_some_and(|(rows, cols)| rows.contains(&row) && cols.contains(&col));
                 div()
                     .id(("database-cell", row * 4096 + col))
                     .w(px(width))
@@ -900,12 +953,28 @@ impl DatabaseView {
                             .is_some_and(|p| find::cell_matches(p, value)),
                         |d| d.bg(rgb(0xe2c08d).opacity(0.3)),
                     )
+                    .when(in_span, |d| d.bg(accent_color().opacity(0.15)))
+                    .when(edit.is_some() && !new_row, |d| {
+                        d.bg(rgb(0xfb923c).opacity(0.22))
+                    })
+                    .when_some(was, |d, was| d.tooltip(tip(was)))
+                    .when(gone, |d| d.line_through())
                     .when(is_selected, |d| {
                         d.bg(accent_color().opacity(0.25))
                             .border_1()
                             .border_color(accent_color().opacity(0.7))
                     })
                     .child(match value {
+                        _ if editing == Some(col) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.cell_input.clone())
+                            .into_any_element(),
+                        _ if takes_default => div()
+                            .italic()
+                            .text_color(content(0.3))
+                            .child(self.unset_label(ix, col))
+                            .into_any_element(),
                         Some(text) => div()
                             .truncate()
                             .text_color(content(0.9))
@@ -920,14 +989,40 @@ impl DatabaseView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                            if let Some(c) = this.consoles.get_mut(ix) {
-                                c.selected = Some((row, col));
+                            if this
+                                .cell_edit
+                                .as_ref()
+                                .is_some_and(|edit| (edit.2, edit.3) == (row, col))
+                            {
+                                return;
                             }
+                            this.commit_cell_edit(cx);
+                            this.select_cell(ix, (row, col), event.modifiers.shift);
                             window.focus(&this.grid_focus, cx);
+                            this.close_preview(true, cx);
+                            // Cmd-click follows a foreign key to its row.
+                            if event.modifiers.platform && this.leads_somewhere(ix, row, col) {
+                                this.go_to_referenced(ix, row, col, cx);
+                                return;
+                            }
+                            this.grid_drag = Some(GridDrag::Cells);
                             if event.click_count >= 2 {
-                                this.open_preview(ix, row, col);
+                                this.open_cell(ix, row, col, window, cx);
                             }
                             cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            window.focus(&this.grid_focus, cx);
+                            this.open_grid_menu(ix, row, col, event.position, window, cx);
+                        }),
+                    )
+                    // Dragging from a cell selects the cells it passes.
+                    .on_mouse_move(
+                        cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                            this.drag_to(ix, row, Some(col), event, cx);
                         }),
                     )
             }))
@@ -983,7 +1078,7 @@ impl DatabaseView {
                     .h(px(len))
             } else {
                 thumb
-                    .left(px(offset))
+                    .left(px(self.grid_gutter(ix) + offset))
                     .bottom(px(1.))
                     .h(px(grid::BAR - 2.))
                     .w(px(len))
@@ -1010,10 +1105,79 @@ impl DatabaseView {
         };
         let visible = grid::visible_rows(sy, body, rows);
         let viewport = self.grid_viewport.clone();
+        let slot = self.grid_slot.clone();
         // A Redis key's entries come in the server's order.
-        let sortable = console.paging.as_ref().is_some_and(|p| p.redis.is_none());
-        let sort = console.paging.as_ref().and_then(|p| p.sort.clone());
+        let sortable = console.page().is_some_and(|p| p.redis.is_none());
+        let sort = console.page().and_then(|p| p.sort.clone());
         let _ = vw;
+        let gutter = self.grid_gutter(ix);
+        let first_number = self.first_row_number(ix);
+        let span_rows = console
+            .anchor
+            .zip(console.selected)
+            .map(|(anchor, cursor)| grid::span(anchor, cursor).0);
+        let cursor_row = console.selected.map(|(row, _)| row);
+        let loaded_rows = console.loaded();
+        let numbers: Vec<AnyElement> = visible
+            .clone()
+            .map(|row| {
+                let marked = span_rows.as_ref().is_some_and(|rows| rows.contains(&row));
+                div()
+                    .id(("database-row-number", row))
+                    .debug_selector(move || format!("database-row-number-{row}"))
+                    .absolute()
+                    .left_0()
+                    .top(px(row as f32 * grid::ROW_HEIGHT - sy))
+                    .w(px(gutter))
+                    .h(px(grid::ROW_HEIGHT))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .text_size(px(11.5))
+                    .cursor_pointer()
+                    .text_color(content(if marked || cursor_row == Some(row) {
+                        0.85
+                    } else {
+                        0.4
+                    }))
+                    .when(row % 2 == 1, |d| d.bg(content(0.025)))
+                    .when_some(self.row_tint(ix, row), |d, tint| d.bg(tint))
+                    .when(marked, |d| d.bg(accent_color().opacity(0.15)))
+                    .hover(|s| s.bg(content(0.06)))
+                    .child(if row >= loaded_rows {
+                        "+".to_owned()
+                    } else {
+                        (first_number + row + 1).to_string()
+                    })
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            window.focus(&this.grid_focus, cx);
+                            let inside = this.selected_rows(ix).contains(&row);
+                            if !inside {
+                                this.select_row(ix, row, false);
+                            }
+                            this.open_grid_menu(ix, row, 0, event.position, window, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            this.select_row(ix, row, event.modifiers.shift);
+                            this.grid_drag = Some(GridDrag::Rows);
+                            window.focus(&this.grid_focus, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(
+                        cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                            this.drag_to(ix, row, None, event, cx);
+                        }),
+                    )
+                    .into_any_element()
+            })
+            .collect();
         let rows_el: Vec<AnyElement> = visible.map(|row| self.grid_row(ix, row, cx)).collect();
         let vbar = self.scrollbar(true, ix, cx);
         let hbar = self.scrollbar(false, ix, cx);
@@ -1022,22 +1186,93 @@ impl DatabaseView {
             .debug_selector(|| "database-grid".into())
             .track_focus(&self.grid_focus)
             .key_context("DatabaseGrid")
+            .on_action(
+                cx.listener(|this, _: &edit::AddRow, window, cx| {
+                    this.edit_action("add", window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &edit::CloneRow, window, cx| {
+                this.edit_action("clone", window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &edit::DeleteRow, window, cx| {
+                this.edit_action("delete", window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &edit::EditRow, window, cx| {
+                this.edit_action("form", window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &edit::UndoStaged, window, cx| {
+                this.edit_action("undo", window, cx)
+            }))
+            // The app menu's Paste; a cell's open editor takes its own.
+            .on_action(
+                cx.listener(|this, _: &input::Paste, _, cx| match this.active_index() {
+                    Some(ix) if this.cell_edit.is_none() => this.paste_cells(ix, cx),
+                    _ => cx.propagate(),
+                }),
+            )
+            .on_action(cx.listener(|this, _: &edit::RedoStaged, window, cx| {
+                this.edit_action("redo", window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &edit::PreviewChanges, window, cx| {
+                this.edit_action("preview", window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &edit::SubmitChanges, window, cx| {
+                this.edit_action("submit", window, cx)
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                // A dialog over the grid takes the keys: Escape closes it,
+                // Enter goes ahead with the statements it shows. Only a
+                // plain Enter pressed anew does: not the Cmd+Enter that
+                // opened the preview, pressed again or still held.
+                if this.row_form.is_some() || this.change_preview.is_some() {
+                    let plain = !event.is_held && !event.keystroke.modifiers.modified();
+                    match event.keystroke.key.as_str() {
+                        "escape" => {
+                            this.close_edit_dialogs();
+                        }
+                        "enter" if plain && this.change_preview.is_some() => {
+                            this.confirm_change_preview(cx)
+                        }
+                        _ => {}
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                // The cell editor takes every key; Escape closes it unchanged.
+                if this.cell_edit.is_some() {
+                    if event.keystroke.key == "escape" {
+                        this.cell_edit = None;
+                        window.focus(&this.grid_focus, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if event.keystroke.key == "tab" {
+                        // Tab keeps the value and edits the next cell.
+                        this.edit_next_cell(event.keystroke.modifiers.shift, window, cx);
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.find.is_some() {
                     this.close_find(window, cx);
                     cx.stop_propagation();
                     return;
                 }
-                this.grid_key(event, cx)
+                this.grid_key(event, window, cx)
             }))
             .relative()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.grid_drag = None),
+            )
             .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
                 let Some(ix) = this.active_index() else {
                     return;
                 };
+                this.close_preview(true, cx);
                 let delta = event.delta.pixel_delta(px(grid::ROW_HEIGHT));
                 let (mut dx, mut dy) = (f32::from(delta.x), f32::from(delta.y));
                 if event.modifiers.shift && dx == 0. {
@@ -1052,7 +1287,12 @@ impl DatabaseView {
             .child(
                 gpui::canvas(
                     move |bounds, _, _| {
-                        viewport.set((f32::from(bounds.size.width), f32::from(bounds.size.height)));
+                        // The cells' viewport: the row numbers stay put.
+                        viewport.set((
+                            (f32::from(bounds.size.width) - gutter).max(0.),
+                            f32::from(bounds.size.height),
+                        ));
+                        slot.set(Some(bounds));
                     },
                     |_, _, _, _| {},
                 )
@@ -1061,11 +1301,55 @@ impl DatabaseView {
                 .left_0()
                 .size_full(),
             )
+            // The corner above the row numbers selects every loaded row.
+            .child(
+                div()
+                    .id("database-select-all")
+                    .debug_selector(|| "database-select-all".into())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(gutter))
+                    .h(px(grid::HEADER_HEIGHT))
+                    .border_b_1()
+                    .border_r_1()
+                    .border_color(content(0.1))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(content(0.06)))
+                    .tooltip(tip("Select all rows"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            if let Some(c) = this.consoles.get_mut(ix) {
+                                let rows = c.result.as_ref().map_or(0, |r| r.rows.len());
+                                let cols = c.result.as_ref().map_or(0, |r| r.columns.len());
+                                if rows > 0 && cols > 0 {
+                                    c.anchor = Some((0, 0));
+                                    c.selected = Some((rows - 1, cols - 1));
+                                }
+                            }
+                            window.focus(&this.grid_focus, cx);
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(grid::HEADER_HEIGHT))
+                    .left_0()
+                    .w(px(gutter))
+                    .bottom(px(grid::BAR))
+                    .overflow_hidden()
+                    .border_r_1()
+                    .border_color(content(0.1))
+                    .children(numbers),
+            )
             .child(
                 div()
                     .absolute()
                     .top_0()
-                    .left_0()
+                    .left(px(gutter))
                     .right(px(grid::BAR))
                     .h(px(grid::HEADER_HEIGHT))
                     .overflow_hidden()
@@ -1171,7 +1455,7 @@ impl DatabaseView {
                 div()
                     .absolute()
                     .top(px(grid::HEADER_HEIGHT))
-                    .left_0()
+                    .left(px(gutter))
                     .right(px(grid::BAR))
                     .bottom(px(grid::BAR))
                     .overflow_hidden()
@@ -1379,7 +1663,7 @@ impl DatabaseView {
                 .result
                 .as_ref()
                 .is_some_and(|r| !r.columns.is_empty());
-        let page = console.paging.as_ref().map(|p| {
+        let page = console.page().map(|p| {
             (
                 p.page,
                 // A Redis hash or set is not read by offset: its header
@@ -1395,15 +1679,27 @@ impl DatabaseView {
         });
         let tabs = (console.all.len() > 1).then(|| {
             let current = console.current;
-            let labels: Vec<(usize, String)> = console
+            let labels: Vec<(usize, String, bool, bool)> = console
                 .all
                 .iter()
                 .enumerate()
                 .map(|(n, r)| {
                     let text: String = r.statement.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let opened = console.tabs.opened.get(n).copied().unwrap_or(false);
+                    // A foreign key's row is named by its table and key.
+                    let (text, shown) = match text.strip_prefix("SELECT * FROM ") {
+                        Some(row) if opened => (row.replace('"', ""), 40),
+                        _ => (text, 22),
+                    };
                     (
                         n,
-                        format!("{} · {}", n + 1, text.chars().take(22).collect::<String>()),
+                        format!(
+                            "{} · {}",
+                            n + 1,
+                            text.chars().take(shown).collect::<String>()
+                        ),
+                        opened,
+                        console.pending_in(n) > 0,
                     )
                 })
                 .collect();
@@ -1416,9 +1712,10 @@ impl DatabaseView {
                 .gap(px(2.))
                 .border_b_1()
                 .border_color(content(0.07))
-                .children(labels.into_iter().map(|(n, label)| {
+                .children(labels.into_iter().map(|(n, label, opened, staged)| {
                     div()
                         .id(("database-result-tab", n))
+                        .debug_selector(move || format!("database-result-tab-{n}"))
                         .role(Role::Tab)
                         .aria_label(label.clone())
                         .aria_selected(n == current)
@@ -1427,21 +1724,52 @@ impl DatabaseView {
                         .rounded(px(5.))
                         .flex()
                         .items_center()
+                        .gap(px(5.))
                         .cursor_pointer()
                         .text_size(px(11.))
                         .font_family("monospace")
                         .text_color(content(if n == current { 1. } else { 0.5 }))
                         .when(n == current, |d| d.bg(content(0.1)))
                         .hover(|s| s.bg(content(0.07)))
+                        // A tab with staged changes carries a dot.
+                        .when(staged, |d| {
+                            d.child(div().size(px(6.)).rounded_full().bg(rgb(0xfb923c)))
+                        })
                         .child(label)
+                        .when(opened, |d| {
+                            d.child(
+                                div()
+                                    .id(("database-result-tab-close", n))
+                                    .debug_selector(move || {
+                                        format!("database-result-tab-close-{n}")
+                                    })
+                                    .role(Role::Button)
+                                    .aria_label("Close tab")
+                                    .tooltip(tip("Close tab"))
+                                    .size(px(14.))
+                                    .rounded(px(3.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .hover(|s| s.bg(content(0.14)))
+                                    .child(icon("close", 9.).text_color(content(0.55)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(ix) = this.active_index() {
+                                            this.close_tab(ix, n, cx);
+                                        }
+                                    })),
+                            )
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(ix) = this.active_index() {
-                                this.consoles[ix].select_result(n);
+                                this.show_tab(ix, n, cx);
                             }
-                            cx.notify();
                         }))
                 }))
         });
+        let edit_bar = has_grid.then(|| self.edit_strip(ix, cx)).flatten();
+        let failure = has_grid.then(|| self.failure_panel(ix, cx)).flatten();
         let find_bar = (self.find == Some(find::FindTarget::Results)).then(|| self.find_bar(cx));
         let key_strip = self.redis_key_strip(ix, cx);
         let string_view = self.redis_value_view(ix, cx);
@@ -1478,6 +1806,8 @@ impl DatabaseView {
             .flex()
             .flex_col()
             .children(tabs)
+            .children(edit_bar)
+            .children(failure)
             .children(key_strip)
             .children(find_bar)
             .child(body)
@@ -1541,6 +1871,120 @@ impl DatabaseView {
                     }),
             )
             .into_any_element()
+    }
+
+    fn cell_preview_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let preview = self.cell_preview.as_ref()?;
+        const CAP: usize = 100_000;
+        let cut = preview.text.chars().count() > CAP;
+        let shown: String = preview.text.chars().take(CAP).collect();
+        let copy = preview.text.clone();
+        let editing = preview.edit.is_some();
+        let weak = cx.weak_entity();
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .pl(px(10.))
+            .pr(px(4.))
+            .py(px(2.))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(content(0.5))
+                    .child(preview.title.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .child(
+                        icon_button("database-cell-copy", "Copy value", "copy")
+                            .size(px(20.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let text = if editing {
+                                    this.preview_input.read(cx).content.to_string()
+                                } else {
+                                    copy.clone()
+                                };
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            })),
+                    )
+                    .child(
+                        icon_button("database-cell-close", "Close", "close")
+                            .size(px(20.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.focus_grid = true;
+                                this.close_preview(true, cx);
+                            })),
+                    ),
+            );
+        Some(
+            crate::popover::popover(
+                "database-cell-preview",
+                Anchor::Slot(preview.anchor.clone()),
+            )
+            .gap(2.)
+            .min_width(280.)
+            .max_width(480.)
+            .max_height(320.)
+            .on_dismiss(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.close_preview(true, cx));
+            })
+            .when(editing, |p| p.allow_outside_press().holds_text())
+            .child(header)
+            .when_some(preview.reason, |p, reason| {
+                p.child(
+                    div()
+                        .px(px(10.))
+                        .text_size(px(11.))
+                        .text_color(content(0.45))
+                        .child(reason),
+                )
+            })
+            .child(if editing {
+                div()
+                    .px(px(10.))
+                    .pb(px(8.))
+                    .font_family(crate::fonts::mono())
+                    .text_color(content(0.9))
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.focus_grid = true;
+                            this.close_preview(false, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(self.preview_input.clone())
+                    .into_any_element()
+            } else {
+                div()
+                    .id("database-cell-preview-text")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(10.))
+                    .pb(px(8.))
+                    .font_family("monospace")
+                    .text_size(px(12.))
+                    .text_color(content(0.9))
+                    .child(SharedString::from(shown))
+                    .into_any_element()
+            })
+            .when(cut, |p| {
+                p.child(
+                    div()
+                        .px(px(10.))
+                        .pb(px(8.))
+                        .text_size(px(11.))
+                        .text_color(content(0.45))
+                        .child("Showing the first 100,000 characters. Copy takes the whole value."),
+                )
+            })
+            .into_any_element(),
+        )
     }
 
     fn preview_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2117,6 +2561,18 @@ impl DatabaseView {
                 )
                 .into_any_element();
         };
+        if let Some(at) = self.shown_definition() {
+            return div()
+                .debug_selector(|| "database-main".into())
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .child(self.tabs(&source.id, cx))
+                .child(self.definition_panel(at, cx))
+                .into_any_element();
+        }
         let Some(ix) = self.active_index() else {
             return div().flex_1().into_any_element();
         };
@@ -2185,6 +2641,10 @@ impl Render for DatabaseView {
             window.focus(&input.focus_handle(cx), cx);
         }
         self.redis_deferred(window, cx);
+        if std::mem::take(&mut self.focus_grid) {
+            window.focus(&self.grid_focus, cx);
+        }
+        self.focus_definitions(window, cx);
         self.sync_find(cx);
         let tree = self.tree_panel(cx);
         let main = self.main_panel(cx);
@@ -2197,6 +2657,11 @@ impl Render for DatabaseView {
             .flex()
             .track_focus(&self.focus)
             .key_context("Database")
+            .on_action(cx.listener(|this, _: &edit::Dismiss, window, cx| {
+                if !this.dismiss_edit(window, cx) {
+                    cx.propagate();
+                }
+            }))
             .text_color(content(1.))
             // ⇧↩ in the find field, before the field takes it for a line break.
             .capture_action(cx.listener(|this, _: &input::Newline, window, cx| {
@@ -2224,6 +2689,10 @@ impl Render for DatabaseView {
                     }
                     "l" if command && event.keystroke.modifiers.alt => this.format_console(cx),
                     "escape" if this.rename.is_some() => this.rename = None,
+                    "escape" if this.row_form.is_some() || this.change_preview.is_some() => {
+                        this.close_edit_dialogs();
+                        cx.notify();
+                    }
                     "escape" if this.redis_prompt.is_some() || this.redis_confirm.is_some() => {
                         this.cancel_redis_dialogs()
                     }
@@ -2243,6 +2712,11 @@ impl Render for DatabaseView {
                         this.cancel(&source, id);
                     }
                     "t" if command => this.new_console(window, cx),
+                    "w" if command && this.shown_definition().is_some() => {
+                        if let Some(at) = this.shown_definition() {
+                            this.close_definition(at, cx);
+                        }
+                    }
                     "w" if command => {
                         let Some(ix) = this.active_index() else {
                             return;
@@ -2329,15 +2803,37 @@ impl Render for DatabaseView {
                         .absolute()
                         .bottom(px(34.))
                         .right(px(12.))
-                        .px(px(10.))
-                        .py(px(6.))
+                        .max_w(px(560.))
+                        .pl(px(10.))
+                        .pr(px(4.))
+                        .py(px(4.))
+                        .flex()
+                        .items_start()
+                        .gap(px(6.))
                         .rounded(px(6.))
-                        .bg(content(0.1))
+                        .border_1()
+                        .border_color(content(0.12))
+                        // Opaque: the grid's text must not show through.
+                        .bg(crate::theme::floating_fill())
+                        .shadow_md()
                         .text_size(px(12.))
-                        .child(text),
+                        .child(div().min_w_0().py(px(2.)).child(text))
+                        .child(
+                            icon_button("database-notice-close", "Close", "x")
+                                .size(px(20.))
+                                .flex_shrink_0()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.notice = None;
+                                    cx.notify();
+                                })),
+                        ),
                 )
             })
             .children(self.preview_overlay(cx))
+            .children(self.cell_preview_popover(cx))
+            .children(self.row_form_overlay(cx))
+            .children(self.change_preview_overlay(cx))
+            .children(self.grid_menu_popover(cx))
             .children(self.remove_overlay(cx))
             .children(self.tunnel_overlay(cx))
             .children(self.history_overlay(cx))

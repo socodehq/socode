@@ -160,6 +160,7 @@ pub fn rank_files<'a>(files: &'a [ProjectFile], query: &str, limit: usize) -> Ve
     matches.truncate(limit);
     matches.into_iter().map(|(_, file)| file).collect()
 }
+/// Folders travel as paths the agent reads itself, so their size is not counted.
 pub fn validate_attachments(paths: &[PathBuf]) -> Result<(), String> {
     if paths.len() > MAX_ATTACHMENTS {
         return Err(format!("Attach up to {MAX_ATTACHMENTS} files at a time."));
@@ -169,8 +170,18 @@ pub fn validate_attachments(paths: &[PathBuf]) -> Result<(), String> {
         let meta = path
             .metadata()
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        if meta.is_dir() {
+            // Everything downstream tells images by their extension.
+            if image_mime(path).is_some() {
+                return Err(format!(
+                    "{} is a folder with an image's name and cannot be attached.",
+                    path.display()
+                ));
+            }
+            continue;
+        }
         if !meta.is_file() {
-            return Err(format!("{} is not a file.", path.display()));
+            return Err(format!("{} is not a file or folder.", path.display()));
         }
         total += meta.len();
         if total > MAX_EMBED_BYTES {
@@ -288,6 +299,7 @@ pub fn prepare_prompt(text: &str, cwd: &str, attachments: &[PathBuf]) -> Result<
                 image_markers::marker(number),
                 path.display()
             ),
+            None if path.is_dir() => format!("Attached folder: {}", path.display()),
             None => format!("Attached file: {}", path.display()),
         };
         if image_mime(path).is_none() {
@@ -482,6 +494,22 @@ mod tests {
         assert!(prompt.contains("Inspect before edits."));
         assert!(prompt.contains("useful context"));
         assert!(prompt.ends_with("/native-test-skill do it"));
+    }
+    #[test]
+    fn folders_reach_the_prompt_as_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("src.d");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("inner.txt"), "not embedded").unwrap();
+        let cwd = temp.path().to_str().unwrap();
+        let prompt = prepare_prompt("Look here", cwd, std::slice::from_ref(&folder)).unwrap();
+        assert!(prompt.contains(&format!("Attached folder: {}", folder.display())));
+        assert!(!prompt.contains("not embedded"));
+        let files = crate::transcript::attachments::from_paths(std::slice::from_ref(&folder));
+        assert_eq!(files[0]["kind"], "folder");
+        let image = temp.path().join("folder.png");
+        std::fs::create_dir(&image).unwrap();
+        assert!(validate_attachments(&[image]).is_err());
     }
     #[test]
     fn images_are_listed_with_the_markers_the_prompt_uses() {

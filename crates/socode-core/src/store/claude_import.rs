@@ -112,7 +112,7 @@ impl Store {
     }
 }
 
-fn millis(value: &Value) -> Option<u64> {
+pub(super) fn millis(value: &Value) -> Option<u64> {
     let at = chrono::DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
     u64::try_from(at.timestamp_millis()).ok()
 }
@@ -166,7 +166,7 @@ fn branch(messages: &[Value]) -> Vec<&Value> {
     path
 }
 
-fn begin(transcript: &mut Transcript, role: &str, text: &str, sent_at: Option<u64>) {
+pub(super) fn begin(transcript: &mut Transcript, role: &str, text: &str, sent_at: Option<u64>) {
     let start = transcript.begin(role);
     transcript.rows[start].sent_at = sent_at;
     transcript.append(text);
@@ -373,7 +373,7 @@ fn tool_call(block: &Value, n: usize, artifacts: &mut HashMap<String, String>) -
     call
 }
 
-fn result_text(block: &Value) -> String {
+pub(super) fn result_text(block: &Value) -> String {
     let empty = Vec::new();
     let mut parts = Vec::new();
     for item in block["content"].as_array().unwrap_or(&empty) {

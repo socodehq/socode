@@ -41,6 +41,10 @@ impl Shell {
         self.settings = None;
         self.settings_events = None;
         self.settings_overlay_watch = None;
+        if self.settings_dialog.take().is_some() {
+            // Cached views paint again: native ones come back into view.
+            cx.refresh_windows();
+        }
         self.close_menu(cx);
         self.close_preview(cx);
         let saved = self.onboarding_saved();
@@ -281,8 +285,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// Brings a browser profile's cookies and passwords over, as Settings'
-    /// import does, in the background.
+    /// Brings a browser profile's cookies, passwords, bookmarks and open tabs over, as
+    /// Settings' import does, in the background.
     fn import_browser_profile(
         &mut self,
         pick: crate::onboarding::model::BrowserPick,
@@ -310,7 +314,10 @@ impl Shell {
                 profile,
                 cookies: true,
                 passwords: true,
+                bookmarks: true,
+                tabs: true,
             };
+            let source = pick.browser.label();
             let outcome = crate::settings::import_browser_profile(
                 importer,
                 root,
@@ -318,6 +325,33 @@ impl Shell {
                 request,
                 cx,
                 |_, _| {},
+                (
+                    {
+                        let this = this.clone();
+                        async move |bookmarks: socode_core::browser::import::BookmarkRead,
+                                    cx: &mut gpui::AsyncApp| {
+                            this.update(cx, |this, cx| {
+                                // Where the cookies go: the first user's
+                                // default profile.
+                                let user = this.workspace.browse.model.default_user_profile_id();
+                                this.browse_import_bookmarks(Some(user), source, &bookmarks, cx)
+                            })
+                            .unwrap_or_else(|_| Err("the window closed".into()))
+                        }
+                    },
+                    {
+                        let this = this.clone();
+                        async move |tabs: Vec<_>, cx: &mut gpui::AsyncApp| {
+                            this.update(cx, |this, cx| {
+                                // Where the cookies went: the first user's
+                                // default profile.
+                                let user = this.workspace.browse.model.default_user_profile_id();
+                                this.browse_import_tabs(Some(user), &tabs, cx)
+                            })
+                            .unwrap_or_default()
+                        }
+                    },
+                ),
             )
             .await;
             if let crate::settings::ImportStatus::Failed(error) = outcome {

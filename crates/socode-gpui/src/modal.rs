@@ -84,6 +84,34 @@ pub(crate) fn window_overlay(window: &Window, overlay: impl IntoElement) -> impl
     .with_priority(30)
 }
 
+thread_local! {
+    /// Windows whose web documents and videos ([`native_views_hidden`]) give
+    /// way to a dialog over the workspace.
+    static NATIVE_HIDDEN: std::cell::RefCell<std::collections::HashSet<gpui::WindowId>> =
+        std::cell::RefCell::default();
+}
+
+/// Says whether AppKit views the workspace draws outside the browser's sweep
+/// (a Mono's web document, a file's video) hide from here on: they stand
+/// above everything GPUI draws. Browser pages hide under the scrim instead.
+pub(crate) fn hide_native_views(window: &Window, hidden: bool) {
+    let id = window.window_handle().window_id();
+    NATIVE_HIDDEN.with_borrow_mut(|ids| {
+        if hidden {
+            ids.insert(id);
+        } else {
+            ids.remove(&id);
+        }
+    });
+}
+
+/// Whether such a view stays hidden while it is painted in `window`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn native_views_hidden(window: &Window) -> bool {
+    let id = window.window_handle().window_id();
+    NATIVE_HIDDEN.with_borrow(|ids| ids.contains(&id))
+}
+
 /// Fades a card in while it rises a few points into place.
 pub(crate) fn enter<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,

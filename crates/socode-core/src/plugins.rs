@@ -870,7 +870,7 @@ pub fn configure_codex(command: &mut std::process::Command) {
     }
 }
 
-/// `mcpServers` entries for Claude's `--mcp-config`.
+/// MCP servers for a Claude Code process, by name.
 pub fn claude_mcp_servers() -> Vec<(String, serde_json::Value)> {
     agent_contributions()
         .mcp_servers

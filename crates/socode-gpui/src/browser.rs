@@ -908,6 +908,16 @@ impl BrowserPage {
         None
     }
 
+    /// Chromium's id of the renderer drawing the page, while it has a view
+    /// (`socode_cef::BrowserView::renderer_client_id`), for the Memory panel.
+    pub(crate) fn renderer_client_id(&self) -> Option<u32> {
+        #[cfg(target_os = "macos")]
+        return (self.host.view.borrow().as_ref())
+            .and_then(|hosted| hosted.view.renderer_client_id());
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
     /// `chrome.tabs.update({url})`: loads `url`, like a link.
     pub(crate) fn navigate_for_extension(&mut self, url: String, cx: &mut Context<Self>) {
         self.next_transition(history::Transition::Link);

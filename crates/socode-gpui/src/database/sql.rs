@@ -419,6 +419,73 @@ impl Catalog {
     }
 }
 
+/// The table, view or alias named at byte `at` of `text`, as the catalog
+/// knows it: (schema, table, kind). A name several schemas have is taken from
+/// the first of `search_path` that has it, then from `public`.
+pub(super) fn table_at(
+    catalog: &Catalog,
+    search_path: Option<&str>,
+    text: &str,
+    at: usize,
+) -> Option<(String, String, TableKind)> {
+    let tokens = analyse(text).tokens;
+    let covering = |at: usize| tokens.iter().find(|t| t.from <= at && at < t.to);
+    // The identifier around `at`: a quoted one whole, never a comment's or
+    // a string's word.
+    let name_at = |at: usize| -> Option<std::ops::Range<usize>> {
+        match covering(at) {
+            Some(token) if token.kind == PROPERTY => return Some(token.from..token.to),
+            Some(token) if token.kind == COMMENT || token.kind == STRING => return None,
+            _ => {}
+        }
+        if !text.is_char_boundary(at) {
+            return None;
+        }
+        let start = (text[..at].char_indices().rev())
+            .take_while(|(_, c)| is_word(*c))
+            .last()
+            .map_or(at, |(i, _)| i);
+        let end = (text[at..].char_indices())
+            .find(|(_, c)| !is_word(*c))
+            .map_or(text.len(), |(i, _)| at + i);
+        (start < end).then_some(start..end)
+    };
+    let range = name_at(at)?;
+    let name = unquote(&text[range.clone()]);
+    let find = |schema: Option<&str>, table: &str| -> Option<(String, String, TableKind)> {
+        let found: Vec<(&String, &String, TableKind)> = (catalog.schemas.iter())
+            .filter(|(s, _)| schema.is_none_or(|want| want.eq_ignore_ascii_case(s)))
+            .filter_map(|(s, tables)| {
+                let (t, (kind, _)) = (tables.get_key_value(table))
+                    .or_else(|| tables.iter().find(|(t, _)| t.eq_ignore_ascii_case(table)))?;
+                Some((s, t, *kind))
+            })
+            .collect();
+        let path = search_path.unwrap_or_default().split(',').map(str::trim);
+        let first = (path.map(unquote).chain(["public".to_owned()]))
+            .find_map(|s| found.iter().find(|(schema, ..)| **schema == s));
+        let (s, t, kind) = first.or(found.first())?;
+        Some(((*s).clone(), (*t).clone(), *kind))
+    };
+    // `schema.table`; after any other name and a dot comes a column.
+    if text[..range.start].ends_with('.') {
+        let before = range.start.checked_sub(2)?;
+        let before = (0..=before).rev().find(|i| text.is_char_boundary(*i))?;
+        return find(Some(&unquote(&text[name_at(before)?])), &name);
+    }
+    if let Some(table) = find(None, &name) {
+        return Some(table);
+    }
+    // An alias leads to its table, within its own statement.
+    let start = text[..range.start].rfind(';').map_or(0, |i| i + 1);
+    let end = text[range.end..]
+        .find(';')
+        .map_or(text.len(), |i| range.end + i);
+    (references(&text[start..end]).into_iter())
+        .find(|(_, _, alias)| (alias.as_deref()).is_some_and(|a| a.eq_ignore_ascii_case(&name)))
+        .and_then(|(schema, table, _)| find(schema.as_deref(), &table))
+}
+
 fn unquote(word: &str) -> String {
     word.trim_matches('"').to_owned()
 }

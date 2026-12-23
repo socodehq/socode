@@ -157,7 +157,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.is_some() {
+        if self.settings_in_front() {
             self.close_settings(window, cx);
         }
         if self.workspace.mono_panes.contains_key(&pane) {
@@ -247,7 +247,7 @@ impl Shell {
         let have = monos.read(cx).active.clone();
         let want = (self.workspace.active)
             .and_then(|pane| self.mono_pane_id(pane))
-            .filter(|_| self.settings.is_none())
+            .filter(|_| !self.settings_fill_window())
             .map(str::to_owned);
         if want == have {
             return;

@@ -400,7 +400,7 @@ impl Shell {
 
     /// True when the user can actually see this session's chat right now.
     pub(super) fn notice_session_visible(&self, id: i64, cx: &App) -> bool {
-        if self.settings.is_some() {
+        if self.settings_in_front() {
             return false;
         }
         if self.mono_active(cx) {

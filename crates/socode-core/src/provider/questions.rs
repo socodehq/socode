@@ -161,6 +161,24 @@ impl Protocol {
         Ok(())
     }
 
+    /// The questions of an `ask_question` tool call of `agy acp`, which
+    /// sends no request for them; `acp_answer` delivers the answers.
+    pub(super) fn tool_question(&mut self, call: &str, input: &Value, events: &mut Vec<Event>) {
+        let rows: Vec<Value> = (input["questions"].as_array().into_iter().flatten())
+            .enumerate()
+            .map(|(ix, row)| {
+                json!({"id":format!("q{}", ix + 1),"question":row["question"],"options":row["options"],"multiSelect":row["is_multi_select"]})
+            })
+            .collect();
+        let request = json!({"questions":rows});
+        // Nothing is written for these questions before they are answered.
+        if let Err(error) =
+            self.collect_question(json!(call), "agy", request, events, &mut std::io::sink())
+        {
+            events.push(Event::Status(error));
+        }
+    }
+
     pub(super) fn show_next_question(&mut self) -> Vec<Event> {
         if self
             .visible_question
@@ -260,6 +278,72 @@ impl Protocol {
     }
 }
 
+/// The questions of an `elicitation/create` form (ACP's restricted JSON
+/// Schema): one per property, in the shape `collect_question` reads. A
+/// property with `enum`, `oneOf` or `anyOf` is a choice, `array` a multiple
+/// one, `boolean` a yes or no, and anything else is typed. A text property
+/// named `<choice>_other`, as `agy acp` adds to each of its choices, is not
+/// a question of its own: it takes what the user types instead of choosing.
+pub(super) fn form_rows(schema: &Value, message: Option<&str>) -> Vec<Value> {
+    let Some(properties) = schema["properties"].as_object() else {
+        return Vec::new();
+    };
+    let choices = |property: &Value| -> Vec<Value> {
+        let items = if property["type"] == "array" {
+            &property["items"]
+        } else {
+            property
+        };
+        let titled = items["oneOf"].as_array().or(items["anyOf"].as_array());
+        if let Some(titled) = titled {
+            return (titled.iter())
+                .filter_map(|choice| {
+                    let id = choice["const"].as_str()?;
+                    Some(json!({"id":id,"label":choice["title"].as_str().unwrap_or(id),"description":choice["description"]}))
+                })
+                .collect();
+        }
+        (items["enum"].as_array().into_iter().flatten())
+            .filter_map(|value| value.as_str())
+            .map(|value| json!({"id":value,"label":value}))
+            .collect()
+    };
+    let other = |key: &str| {
+        let name = format!("{key}_other");
+        (properties.get(&name))
+            .is_some_and(|property| property["type"] == "string" && choices(property).is_empty())
+            .then_some(name)
+    };
+    let companions: Vec<_> = (properties.iter())
+        .filter(|(_, property)| !choices(property).is_empty())
+        .filter_map(|(key, _)| other(key))
+        .collect();
+    let asked = properties.len() - companions.len();
+    (properties.iter())
+        .filter(|(key, _)| !companions.contains(key))
+        .map(|(key, property)| {
+            let kind = property["type"].as_str().unwrap_or("string");
+            let mut options = choices(property);
+            if kind == "boolean" {
+                options = vec![
+                    json!({"id":"true","label":"Yes"}),
+                    json!({"id":"false","label":"No"}),
+                ];
+            }
+            let other = (!options.is_empty()).then(|| other(key)).flatten();
+            let prompt = (property["title"].as_str())
+                .or(property["description"].as_str())
+                .or(message.filter(|_| asked == 1))
+                .filter(|prompt| !prompt.trim().is_empty())
+                .unwrap_or(key.as_str());
+            json!({
+                "id":key,"question":prompt,"options":options,"kind":kind,
+                "multiSelect":kind == "array","allowCustom":other.is_some(),"other":other,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn respond(
     stdin: &mut impl Write,
     wire: Value,
@@ -284,6 +368,58 @@ pub(super) fn respond(
             json!({"answers":pairs.filter(|(_,a)|!a.is_empty()).map(|(q,a)|(q.id.clone(),json!({"answers":a}))).collect::<serde_json::Map<_,_>>()})
         }
         "codex-async" => return Ok(()), // Answers are sent through turn/steer by Protocol::respond.
+        "agy" => return Ok(()),         // Answers lead the next prompt (`acp_answer`).
+        "elicitation" => {
+            if !answered {
+                json!({"action":"decline"})
+            } else {
+                let rows = request["questions"].as_array();
+                let mut content = serde_json::Map::new();
+                for (q, picked) in pairs.filter(|(_, picked)| !picked.is_empty()) {
+                    let row = (rows.into_iter().flatten())
+                        .find(|row| row["id"] == q.id.as_str())
+                        .unwrap_or(&Value::Null);
+                    // An answer is an option's label or what the user typed.
+                    let (chosen, typed): (Vec<_>, Vec<_>) = (picked.iter())
+                        .map(|answer| (answer, q.options.iter().find(|o| &o.label == answer)))
+                        .partition(|(_, option)| option.is_some());
+                    let chosen: Vec<_> = (chosen.into_iter())
+                        .filter_map(|(_, option)| option.map(|option| option.id.clone()))
+                        .collect();
+                    let typed: Vec<_> = typed
+                        .into_iter()
+                        .map(|(answer, _)| answer.as_str())
+                        .collect();
+                    let kind = row["kind"].as_str().unwrap_or("string");
+                    let value = match (kind, chosen.first()) {
+                        ("array", Some(_)) => Some(json!(chosen)),
+                        ("boolean", Some(first)) => Some(json!(first == "true")),
+                        (_, Some(first)) => Some(json!(first)),
+                        _ => None,
+                    };
+                    if let Some(value) = value {
+                        content.insert(q.id.clone(), value);
+                    }
+                    if typed.is_empty() {
+                        continue;
+                    }
+                    let text = typed.join(", ");
+                    if let Some(other) = row["other"].as_str() {
+                        content.insert(other.into(), json!(text));
+                    } else if q.options.is_empty() {
+                        let value = match kind {
+                            "integer" => text.trim().parse::<i64>().ok().map(Value::from),
+                            "number" => text.trim().parse::<f64>().ok().map(Value::from),
+                            _ => Some(json!(text)),
+                        };
+                        if let Some(value) = value {
+                            content.insert(q.id.clone(), value);
+                        }
+                    }
+                }
+                json!({"action":"accept","content":content})
+            }
+        }
         "claude" => {
             let mut input = request["input"].clone();
             input["answers"] = pairs

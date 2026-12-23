@@ -12,7 +12,10 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, FontWeight, Hsla, Pixels, Point, Role, SharedString,
     Window, div, hsla, prelude::*, px,
 };
-use socode_core::integrations::sprint::SprintState;
+use socode_core::integrations::{
+    sprint::SprintState,
+    views::{FilterLine, Join},
+};
 use std::rc::Rc;
 
 /// What a menu does with a picked entry's id.
@@ -62,6 +65,10 @@ pub(super) struct Item {
     pub avatar: Option<String>,
     pub badge: Option<(String, Hsla)>,
     pub checked: bool,
+    /// The detail sits under the label.
+    pub stacked: bool,
+    /// Read only: the row does not look clickable.
+    pub inert: bool,
 }
 
 impl Item {
@@ -131,7 +138,9 @@ impl SprintBoardView {
         let at = shown
             .iter()
             .position(|ix| data.board.lanes[*ix].title() == title);
-        let folded = self.collapsed.contains(title);
+        let folded = (data.board.lanes.iter())
+            .find(|l| l.title() == title)
+            .is_some_and(|lane| self.folded(lane));
         let mut entries = vec![Entry::Header(title.to_owned())];
         if at.is_some_and(|at| at > 0) {
             entries.push(Entry::Item(Item {
@@ -152,6 +161,11 @@ impl SprintBoardView {
                 "fold-vertical"
             }),
             ..Item::new("fold", if folded { "Unfold" } else { "Fold" })
+        }));
+        entries.push(Entry::Item(Item {
+            glyph: Some("fold-vertical"),
+            checked: !self.prefs.show_empty_lanes,
+            ..Item::new("fold-empty", "Fold empty lanes")
         }));
         entries.push(Entry::Item(Item {
             glyph: Some("minus"),
@@ -196,20 +210,54 @@ impl SprintBoardView {
             return Vec::new();
         };
         let pinned = self.pinned_view().as_deref() == Some(id);
-        let mut entries = vec![
-            Entry::Header(view.name.clone()),
-            Entry::Item(Item {
-                glyph: Some(if pinned { "pin-off" } else { "pin" }),
-                ..Item::new(
-                    "pin",
-                    if pinned {
-                        "Unpin: open on All"
-                    } else {
-                        "Pin as the default view"
-                    },
-                )
-            }),
-        ];
+        let mut entries = vec![Entry::Header(view.name.clone())];
+        // The view's monday.com filter, rule by rule.
+        // A rule's check says it applies here; a click turns it off or on.
+        let rules = self.views.rules.get(id).map_or(&[][..], Vec::as_slice);
+        let skipped = self.skipped_rules(id);
+        for (ix, line) in rules.iter().enumerate() {
+            entries.push(match line {
+                FilterLine::Heading(Join::And) => Entry::Header("All of".into()),
+                FilterLine::Heading(Join::Or) => Entry::Header("Any of".into()),
+                FilterLine::Rule {
+                    column,
+                    text,
+                    applied,
+                    key,
+                } => {
+                    let off = key
+                        .as_ref()
+                        .is_some_and(|k| skipped.is_some_and(|s| s.contains(k)));
+                    Entry::Item(Item {
+                        detail: Some(if off {
+                            format!("{text} · off here")
+                        } else {
+                            text.clone()
+                        }),
+                        badge: (!applied && !off)
+                            .then(|| ("Not applied here".into(), super::header::amber())),
+                        checked: key.is_some() && !off,
+                        stacked: true,
+                        inert: key.is_none(),
+                        ..Item::new(format!("rule-{ix}"), column.clone())
+                    })
+                }
+            });
+        }
+        if !rules.is_empty() {
+            entries.push(Entry::Separator);
+        }
+        entries.push(Entry::Item(Item {
+            glyph: Some(if pinned { "pin-off" } else { "pin" }),
+            ..Item::new(
+                "pin",
+                if pinned {
+                    "Unpin: open on All"
+                } else {
+                    "Pin as the default view"
+                },
+            )
+        }));
         if self.board_url().is_some() {
             entries.push(Entry::Item(Item {
                 glyph: Some("external-link"),
@@ -348,6 +396,19 @@ impl SprintBoardView {
     }
 
     fn pick(&mut self, kind: Kind, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        // A view's rule turns off or on; the menu stays.
+        if let (Kind::View(view), Some(ix)) = (&kind, id.strip_prefix("rule-")) {
+            let key = (self.views.rules.get(view))
+                .and_then(|lines| lines.get(ix.parse::<usize>().ok()?))
+                .and_then(|line| match line {
+                    FilterLine::Rule { key, .. } => key.clone(),
+                    FilterLine::Heading(_) => None,
+                });
+            if let Some(key) = key {
+                self.toggle_rule(&view.clone(), &key, cx);
+            }
+            return;
+        }
         let keep_open = matches!(kind, Kind::Filter | Kind::People | Kind::HiddenLanes);
         if !keep_open {
             self.menu = None;
@@ -377,6 +438,7 @@ impl SprintBoardView {
                 "left" => self.nudge_lane(&title, -1, cx),
                 "right" => self.nudge_lane(&title, 1, cx),
                 "fold" => self.toggle_lane(title, cx),
+                "fold-empty" => self.toggle_fold_empty(cx),
                 "hide" => self.hide_lane(&title, true, cx),
                 "reset" => self.reset_lanes(cx),
                 other => {
@@ -464,7 +526,8 @@ pub(super) fn menu(
     let entries = view.entries(&kind);
     let width = match kind {
         Kind::Sprint => 340.,
-        Kind::Card(_) | Kind::Lane(_) | Kind::View(_) => 236.,
+        Kind::Card(_) | Kind::Lane(_) => 236.,
+        Kind::View(_) => 300.,
         _ => 260.,
     };
     let pick = cx.weak_entity();
@@ -538,7 +601,8 @@ fn row(ix: usize, item: Item, on_pick: OnPick) -> AnyElement {
     let selector = format!("sprint-menu-{}", item.id);
     let id = item.id.clone();
     // A detail sits under the label beside a badge, else at the row's end.
-    let trailing = item.detail.clone().filter(|_| item.badge.is_none());
+    let below = item.badge.is_some() || item.stacked;
+    let trailing = item.detail.clone().filter(|_| !below);
     div()
         .id(("sprint-menu-row", ix))
         .debug_selector(move || selector.clone())
@@ -552,8 +616,9 @@ fn row(ix: usize, item: Item, on_pick: OnPick) -> AnyElement {
         .items_center()
         .gap_2()
         .text_size(px(13.))
-        .cursor_pointer()
-        .hover(|s| s.bg(content(0.07)))
+        .when(!item.inert, |d| {
+            d.cursor_pointer().hover(|s| s.bg(content(0.07)))
+        })
         .when(item.checked, |d| d.bg(content(0.05)))
         .when_some(item.dot, |d, color| {
             d.child(div().size(px(8.)).rounded_full().flex_shrink_0().bg(color))
@@ -567,7 +632,7 @@ fn row(ix: usize, item: Item, on_pick: OnPick) -> AnyElement {
                 .flex()
                 .flex_col()
                 .child(div().truncate().child(item.label))
-                .when_some(item.detail.filter(|_| item.badge.is_some()), |d, detail| {
+                .when_some(item.detail.filter(|_| below), |d, detail| {
                     d.child(
                         div()
                             .text_size(px(11.))

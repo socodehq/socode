@@ -766,6 +766,19 @@ impl Terminal {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
+        self.paste_text(text, cx);
+    }
+    /// Files dropped from Finder or another app: their paths, quoted for the
+    /// shell and followed by a space, typed as a paste, as Terminal does. A
+    /// program in the terminal sees them as pasted text, so an agent's CLI
+    /// can take a dropped image as an attachment.
+    fn drop_paths(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
+        if paths.is_empty() || self.exited {
+            return;
+        }
+        self.paste_text(dropped_paths_text(paths), cx);
+    }
+    fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
         self.send_programmatic(text, "paste", cx, |this, text, cx| {
             let bracketed = this.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
             let bytes = if bracketed {
@@ -1138,6 +1151,12 @@ impl Render for Terminal {
             .on_action(cx.listener(|this, _: &SendEscape, _, cx| this.input(b"\x1b".to_vec(), cx)))
             .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
             .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+            .on_drop(
+                cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.drop_paths(paths.paths(), cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1980,6 +1999,23 @@ fn wheel_report(up: bool, line: usize, column: usize, mode: TermMode) -> Vec<u8>
     }
 }
 
+/// Dropped paths as Terminal types them: each one with the characters a
+/// shell treats specially escaped by a backslash, separated and followed by
+/// a space.
+fn dropped_paths_text(paths: &[std::path::PathBuf]) -> String {
+    let mut text = String::new();
+    for path in paths {
+        for c in path.to_string_lossy().chars() {
+            if c.is_ascii_whitespace() || "\\'\"`$&|;<>()[]{}*?!#~".contains(c) {
+                text.push('\\');
+            }
+            text.push(c);
+        }
+        text.push(' ');
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1994,6 +2030,20 @@ mod tests {
         assert_eq!(
             wheel_report(true, 4, 9, TermMode::MOUSE_REPORT_CLICK),
             [0x1b, b'[', b'M', 96, 42, 37]
+        );
+    }
+
+    #[test]
+    fn dropped_paths_are_escaped_for_the_shell() {
+        let paths = [
+            std::path::PathBuf::from("/Users/me/Desktop/Screenshot 2026-12-22 at 22.52.10.png"),
+            std::path::PathBuf::from("/tmp/it's (1)&$x.pdf"),
+            std::path::PathBuf::from("/tmp/ş.txt"),
+        ];
+        assert_eq!(
+            dropped_paths_text(&paths),
+            "/Users/me/Desktop/Screenshot\\ 2026-12-22\\ at\\ 22.52.10.png \
+             /tmp/it\\'s\\ \\(1\\)\\&\\$x.pdf /tmp/ş.txt "
         );
     }
 

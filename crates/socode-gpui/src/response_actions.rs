@@ -13,6 +13,10 @@ pub(crate) enum Request {
     EditLastTurn {
         turn: usize,
     },
+    /// Ask the agent for a message it has not read yet.
+    TakeBack {
+        id: String,
+    },
     Draft {
         send: bool,
     },
@@ -26,10 +30,21 @@ pub(crate) enum Request {
         kind: TransferKind,
         anchor: AnchorSlot,
     },
+    /// Start a new chat from the conversation up to this turn.
+    Fork {
+        turn: usize,
+    },
     /// Open a subagent's own view in place of the session's transcript.
     OpenSubagent {
         id: String,
     },
+}
+/// Fork the conversation after the turn at row `turn`; `running` when its last
+/// turn has not finished.
+#[derive(Clone)]
+pub(crate) struct ForkTurn {
+    pub turn: usize,
+    pub running: bool,
 }
 #[derive(Clone)]
 pub(crate) struct Transfer {

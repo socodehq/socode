@@ -87,7 +87,12 @@ impl Protocol {
                 && self.activities.claude_background.is_empty()
                 && self.activities.claude_pending.is_empty()
                 && self.claude_resume_at.is_none_or(|at| Instant::now() >= at)
+                && (self.claude_unread.is_empty()
+                    || self.claude_read_by.is_none_or(|at| Instant::now() >= at))
             {
+                // The process outlives the turn and must not answer later,
+                // when nobody follows it.
+                self.drop_unread(stdin)?;
                 self.done = true;
                 events.push(Event::Done);
             }
@@ -144,6 +149,9 @@ impl Protocol {
                         json!({"type":"control_request","request_id":format!("native-stop-task-{ix}"),"request":{"subtype":"stop_task","task_id":task}}),
                     )?;
                 }
+                // Claude Code would start on the messages it still has queued
+                // as soon as it is interrupted.
+                self.drop_unread(stdin)?;
                 write_json(
                     stdin,
                     json!({"type":"control_request","request_id":interrupt_id,"request":{"subtype":"interrupt"}}),

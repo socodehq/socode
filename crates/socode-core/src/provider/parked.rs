@@ -386,6 +386,19 @@ fn owned_pids(
         .map(|(pid, _, _)| pid)
         .collect()
 }
+/// Every idle process waiting for its next turn, across the provider pools:
+/// its pid, the conversation it is kept for (none for a prewarmed one) and
+/// when it went idle.
+pub(super) fn idle_entries() -> Vec<(u32, Instant, Option<i64>)> {
+    let mut entries: Vec<_> = idle_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|entry| (entry.wire.child.id(), entry.at, entry.owner))
+        .collect();
+    entries.extend(opencode::idle_entries());
+    entries
+}
 /// Stop the idle children these conversations left warm, across every
 /// provider pool, and return how many stopped. Reaping happens on a worker;
 /// the next turn resumes the saved provider session in a fresh process.
@@ -431,7 +444,7 @@ pub(super) fn key(request: &Request) -> String {
     // it is taken; only what a launch decides tells processes apart.
     let mut model = request.model.clone();
     let launch = live_options::launch_shape(request, &mut settings, &mut model);
-    json!([
+    let mut key = json!([
         process::owner(),
         request.kind.id(),
         request.binary,
@@ -449,8 +462,10 @@ pub(super) fn key(request: &Request) -> String {
         request.settings.disable_claude_hooks,
         request.settings.claude_chrome,
         crate::accounts::claude_entrypoint()
-    ])
-    .to_string()
+    ]);
+    // Equal maps can list their entries in different orders.
+    key.sort_all_objects();
+    key.to_string()
 }
 /// The idle process `request`'s turn can run in, switched to the options
 /// the turn wants. `None` sends the turn to a fresh process.
@@ -477,6 +492,14 @@ pub(super) fn take(request: &Request) -> Option<Parked> {
         return None;
     }
     drain(&mut parked);
+    // Started while typing, it has turned its MCP servers down since.
+    if parked.backlog.lines.iter().any(|line| {
+        serde_json::from_slice::<Value>(line).is_ok_and(|v| {
+            claude_servers::answers(&v) && !claude_servers::accepted(&v, &request.binary)
+        })
+    }) {
+        return None;
+    }
     process::mark_idle(parked.wire.child.id(), false);
     if let Err(error) = switch_options(&mut parked, request) {
         if std::env::var_os("SOCODE_NATIVE_TRACE").is_some() {
@@ -615,7 +638,12 @@ pub(super) fn put(wire: Wire, mut protocol: Protocol) {
 /// Start a turn's process ahead of it and park it under the key the turn
 /// will look for. A new conversation's process opens `session`, which the
 /// turn then takes over.
-pub(super) fn prewarm(mut command: Command, mut request: Request, session: Option<String>) {
+pub(super) fn prewarm(
+    mut command: Command,
+    servers: Option<claude_servers::Servers>,
+    mut request: Request,
+    session: Option<String>,
+) {
     let key = key(&request);
     static STARTING: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
     let starting = STARTING.get_or_init(Default::default);
@@ -661,12 +689,7 @@ pub(super) fn prewarm(mut command: Command, mut request: Request, session: Optio
     let Ok(mut wire) = Wire::spawn(&mut command, &request) else {
         return;
     };
-    if write_json(
-        &mut wire.stdin,
-        json!({"type":"control_request","request_id":"native-init","request":{"subtype":"initialize"}}),
-    )
-    .is_err()
-    {
+    if claude_servers::initialize(&mut wire.stdin, servers.as_ref()).is_err() {
         return;
     }
     if session.is_some() {
@@ -928,6 +951,39 @@ mod tests {
         );
         assert_eq!(pids, std::collections::HashSet::from([100, 103]));
         assert!(owned_pids(vec![(104, at, Some(7))], &Default::default()).is_empty());
+    }
+
+    /// As many variables as a conversation's tool bridges set. Every map
+    /// built here lists them in an order of its own.
+    fn environment() -> HashMap<String, String> {
+        (0..29)
+            .map(|n| (format!("PARKED_TEST_{n}"), n.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_key_does_not_depend_on_the_order_its_maps_list_their_entries_in() {
+        let request = || Request {
+            kind: Kind::Claude,
+            binary: PathBuf::from("claude"),
+            cwd: PathBuf::from("/project"),
+            prompt: String::new(),
+            provider_id: None,
+            model: None,
+            settings: Settings {
+                environment: environment(),
+                model_settings: environment(),
+                ..Settings::default()
+            },
+        };
+        let first = key(&request());
+        assert!((0..20).all(|_| key(&request()) == first));
+        let mut other = request();
+        other
+            .settings
+            .environment
+            .insert("PARKED_TEST_0".into(), "changed".into());
+        assert_ne!(key(&other), first);
     }
 
     #[test]
@@ -1306,7 +1362,10 @@ for line in sys.stdin:
             prompt: String::new(),
             provider_id: None,
             model: None,
-            settings: Settings::default(),
+            settings: Settings {
+                environment: environment(),
+                ..Settings::default()
+            },
         };
         crate::process::owned_by(42, || {
             // Typing asks again; one process answers both.
@@ -1315,8 +1374,13 @@ for line in sys.stdin:
         });
         assert_eq!(idle_pool().lock().unwrap().len(), 1);
         let mut sessions = Vec::new();
+        // The turn puts its environment together anew.
         let turn = Request {
             prompt: "hello".into(),
+            settings: Settings {
+                environment: environment(),
+                ..Settings::default()
+            },
             ..request
         };
         crate::process::owned_by(42, || {

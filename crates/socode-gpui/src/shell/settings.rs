@@ -1,5 +1,6 @@
 //! The settings surface replaces the rail body and the workspace, preserving
-//! open conversations. Its breadcrumb/actions occupy the inset title bar.
+//! open conversations. Its breadcrumb/actions occupy the inset title bar. It can
+//! float over the workspace instead: `settings_dialog.rs`.
 use super::*;
 use crate::modes::BrowseUserError;
 use crate::settings::{BrowserUserAction, Section, SettingsContext, SettingsEvent, SettingsView};
@@ -80,6 +81,7 @@ impl Shell {
                 .map(|inbox| inbox.read(cx).connection_statuses())
                 .unwrap_or_default(),
             monday_boards: self.monday_boards(cx),
+            sprint_on_bar: self.sprint_on_bar(),
             sessions: self
                 .order
                 .iter()
@@ -186,8 +188,20 @@ impl Shell {
                 SettingsEvent::MondayBoards(boards) => this.set_monday_boards(boards.clone(), cx),
                 SettingsEvent::IntegrationsChanged => {
                     this.sprint_bindings_changed(cx);
+                    this.sync_settings(cx);
                     if let Some(inbox) = &this.inbox {
                         inbox.update(cx, |inbox, cx| inbox.refresh(cx));
+                    }
+                }
+                SettingsEvent::OpenSprint => {
+                    this.close_settings(window, cx);
+                    let project = this.workspace.project.clone();
+                    let board = this.project_has_sprint_board(&project);
+                    // Without a board this opens the board's picker.
+                    this.show_sprint_mode(window, cx);
+                    // A full mode bar opens the board as a Dev tab.
+                    if board {
+                        this.open_sprint_board(window, cx);
                     }
                 }
                 SettingsEvent::CheckHarnessUpdates => {
@@ -257,6 +271,18 @@ impl Shell {
                 SettingsEvent::BrowserUser(action) => {
                     this.run_browser_user_action(action.clone(), window, cx)
                 }
+                SettingsEvent::ImportBrowserBookmarks {
+                    user,
+                    source,
+                    bookmarks,
+                    added,
+                } => {
+                    let _ =
+                        added.try_send(this.browse_import_bookmarks(*user, source, bookmarks, cx));
+                }
+                SettingsEvent::ImportBrowserTabs { user, tabs, opened } => {
+                    let _ = opened.try_send(this.browse_import_tabs(*user, tabs, cx));
+                }
             },
         ));
         // The search lives in the cached rail, so redraw it as the query moves.
@@ -269,11 +295,17 @@ impl Shell {
                 cx.notify();
             }
         }));
+        let dialog = self.workspace.preferences.settings_in_dialog();
+        if dialog {
+            self.begin_settings_dialog(window, cx);
+        }
         self.settings = Some(view.clone());
-        // Settings has its own complete rail, even when the project rail was hidden.
-        self.settings_nav_visible = true;
-        self.sidebar_slide = None;
-        self.sidebar_fraction = 1.;
+        if !dialog {
+            // Settings has its own complete rail, even when the project rail was hidden.
+            self.settings_nav_visible = true;
+            self.sidebar_slide = None;
+            self.sidebar_fraction = 1.;
+        }
         window.focus(&view.focus_handle(cx), cx);
         this_update(self, cx);
     }
@@ -396,7 +428,7 @@ impl Shell {
         } else {
             0.
         };
-        self.focus_active(window, cx);
+        self.end_settings_dialog(window, cx);
         this_update(self, cx);
     }
     pub(super) fn apply_preferences(&mut self, cx: &mut Context<Self>) {
@@ -525,6 +557,87 @@ mod tests {
     use super::*;
     use crate::shell::tests::window;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn find_puts_the_cursor_in_the_settings_search(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            crate::shell::bind_keys(cx);
+        });
+        let (window, _, _) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open_settings(Section::General, w, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        let m = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let focused = |visual: &mut gpui::VisualTestContext| {
+            window
+                .update(visual, |shell, w, cx| {
+                    shell
+                        .settings
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .search_focused(w, cx)
+                })
+                .unwrap()
+        };
+        assert!(!focused(visual));
+        visual.simulate_keystrokes(&format!("{m}-f"));
+        assert!(focused(visual), "from Settings");
+        // After a pick in the nav, which sits outside Settings.
+        let nav = visual
+            .debug_bounds("settings-nav-integrations")
+            .expect("the nav is drawn");
+        visual.simulate_click(nav.center(), gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert!(!focused(visual));
+        visual.simulate_keystrokes(&format!("{m}-f"));
+        assert!(focused(visual), "after a nav click");
+    }
+
+    #[gpui::test]
+    fn show_sprint_in_settings_puts_the_project_in_sprint_mode(cx: &mut TestAppContext) {
+        use crate::modes::AppMode;
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                let project = "/work/monocode".to_owned();
+                shell.workspace.project = project.clone();
+                shell.workspace.sprint.boards.insert(
+                    project.clone(),
+                    crate::sprint_board::model::PickedBoard {
+                        id: "201".into(),
+                        name: "Sprint".into(),
+                    },
+                );
+                // Hidden for this project ("Hide Sprint").
+                shell.workspace.sprint.hidden.insert(project);
+                assert!(!shell.sprint_on_bar());
+                shell.open_settings(Section::Integrations, w, cx);
+                let settings = shell.settings.clone().unwrap();
+                assert!(!settings.read(cx).context().sprint_on_bar);
+                settings.update(cx, |_, cx| cx.emit(SettingsEvent::OpenSprint));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert!(shell.settings.is_none(), "Settings closes");
+                assert!(shell.sprint_on_bar());
+                assert_eq!(shell.workspace.mode, AppMode::Sprint);
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     fn settings_changes_browser_users_and_asks_before_removing_one(cx: &mut TestAppContext) {
@@ -685,6 +798,7 @@ mod tests {
         let (window, _, _) = window(cx);
         window
             .update(cx, |shell, w, cx| {
+                shell.workspace.preferences.settings_placement = "window".into();
                 shell.open_settings(Section::General, w, cx)
             })
             .unwrap();
@@ -716,7 +830,10 @@ mod tests {
         cx.update(super::super::bind_keys);
         let (window, _, active) = window(cx);
         window
-            .update(cx, |shell, w, cx| shell.focus_active(w, cx))
+            .update(cx, |shell, w, cx| {
+                shell.workspace.preferences.settings_placement = "window".into();
+                shell.focus_active(w, cx)
+            })
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.simulate_keystrokes("cmd-,");
@@ -788,7 +905,10 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (window, _, _) = window(cx);
         window
-            .update(cx, |shell, w, cx| shell.focus_active(w, cx))
+            .update(cx, |shell, w, cx| {
+                shell.workspace.preferences.settings_placement = "window".into();
+                shell.focus_active(w, cx)
+            })
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.simulate_keystrokes("cmd-,");

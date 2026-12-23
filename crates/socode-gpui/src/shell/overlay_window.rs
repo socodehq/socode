@@ -99,9 +99,10 @@ impl Shell {
         self.browse_overlay.as_ref().map(|open| open.bounds)
     }
 
-    /// Browser mode's overlays draw in the child window (not in tests).
+    /// Browser mode's overlays draw in the child window (not in tests), which
+    /// would stand above the Settings dialog.
     fn browse_overlay_available(&self) -> bool {
-        !cfg!(test) && cfg!(target_os = "macos") && self.browser_mode()
+        !cfg!(test) && cfg!(target_os = "macos") && self.browser_mode() && !self.settings_in_front()
     }
 
     /// A menu, the Command Bar or a page's popover is open in Browser mode:

@@ -56,10 +56,25 @@ impl SettingsView {
                 |this, on, cx| this.update(cx, |p| p.terminal_copy_on_select = on),
             )],
         )];
+        let placement = vec![self.row(
+            Some("terminal-placement"),
+            true,
+            "New terminals open in",
+            Some("What the Toggle Terminal shortcut does: Tab opens a new terminal as a tab beside your sessions, Terminal dock shows and hides the dock, where the footer gets a Terminal button. A tab group's + still adds a terminal tab, and terminals already open stay where they are.".into()),
+            vec![self.segmented(
+                "terminal-placement",
+                "New terminals open in",
+                &p.terminal_placement,
+                &[("tab", "Tab"), ("dock", "Terminal dock")],
+                cx,
+                |this, v, cx| this.update(cx, |p| p.terminal_placement = v.into()),
+            )],
+        )];
         vec![
             self.group(None, true, "Text", None, None, text),
             self.group(None, false, "History", None, None, history),
             self.group(None, false, "Selection", None, None, selection),
+            self.group(None, false, "Placement", None, None, placement),
         ]
     }
 }

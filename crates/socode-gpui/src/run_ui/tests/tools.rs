@@ -140,11 +140,16 @@ fn the_tools_page_lists_what_a_checkout_has_and_installs_what_it_lacks(cx: &mut 
 
 #[gpui::test]
 fn missing_tools_are_announced_once_and_not_after_dont_show_again(cx: &mut TestAppContext) {
-    let mut fx = Fixture::with(
-        &[("app.py", "print('hello')\n")],
-        Some(TerminalSetup::default()),
-        cx,
-    );
+    // The project's PATH is this folder alone, so what is installed on the
+    // machine does not matter: ruff is there, and no Python that could
+    // import debugpy.
+    let path = tempfile::tempdir().unwrap();
+    std::fs::write(path.path().join("ruff"), "").unwrap();
+    let setup = TerminalSetup {
+        environment: format!("PATH={}", path.path().display()),
+        ..Default::default()
+    };
+    let mut fx = Fixture::with(&[("app.py", "print('hello')\n")], Some(setup), cx);
     // The project is open already: registering looks at it.
     fx.visual.update(|_, cx| tools_page::register(cx));
     let project = fx.project.clone();
@@ -159,19 +164,9 @@ fn missing_tools_are_announced_once_and_not_after_dont_show_again(cx: &mut TestA
     let shown = notice.read_with(&fx.visual, |notice, _| notice.shown().cloned());
     let shown = shown.expect("the missing tools are announced");
     assert_eq!(shown.project, project);
-    // Python only: nothing in the folder is Go or Node.
-    assert_eq!(shown.lines.len(), 1, "{:?}", shown.lines);
-    assert!(shown.lines[0].starts_with("Python: "), "{:?}", shown.lines);
-    // Which of them are missing depends on the machine's PATH (ruff and
-    // basedpyright are often installed for the user).
-    assert!(
-        ["basedpyright", "ruff", "debugpy"]
-            .iter()
-            .any(|tool| shown.lines[0].contains(tool)),
-        "{:?}",
-        shown.lines
-    );
-    assert!(!shown.lines[0].contains("pytest"), "{:?}", shown.lines);
+    // Python only, since nothing in the folder is Go or Node; without ruff,
+    // which is there, and pytest, which is the project's choice.
+    assert_eq!(shown.lines, ["Python: basedpyright, debugpy"]);
     assert!(fx.visual.debug_bounds("tools-notice").is_some());
 
     // "Show" opens the page and puts the card away.

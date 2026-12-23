@@ -2,13 +2,15 @@
 //! then Starred, Recent, Local and Remote branches as folding trees. A
 //! branch's icon stars it, which keeps it in Starred at the top, and its `›`
 //! (or a right click) opens its own actions: checkout, branch from it, merge,
-//! rebase, star, rename, delete. The list is virtualized, and rows are rebuilt only
-//! when the data, the search or a fold changes, so hundreds of branches stay
-//! light.
+//! rebase, star, rename, delete. A click on a branch checks it out, or, with
+//! the "Clicking a branch" preference on "actions", opens those actions too
+//! (Checkout first). The list is virtualized, and rows are rebuilt only when
+//! the data, the search or a fold changes, so hundreds of branches stay light.
 use crate::{input, popover, theme::*};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, MouseButton,
-    Role, SharedString, Subscription, Window, div, prelude::*, px, rgb, uniform_list,
+    Pixels, Point, Role, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle,
+    Window, div, prelude::*, px, rgb, uniform_list,
 };
 use socode_core::{
     git::{self, Branch, BranchInfo, BranchRow},
@@ -74,6 +76,15 @@ enum Mode {
         name: String,
         force: bool,
     },
+}
+
+/// Where the list was when a branch's actions opened, to come back to.
+struct Place {
+    query: String,
+    row: usize,
+    name: String,
+    remote: Option<String>,
+    scroll: Point<Pixels>,
 }
 
 #[derive(Clone)]
@@ -167,6 +178,10 @@ pub(crate) struct BranchPopup {
     search: Entity<input::Input>,
     expanded: HashSet<String>,
     rows: Vec<Row>,
+    /// The search the rows were built for.
+    built_for: String,
+    scroll: UniformListScrollHandle,
+    place: Option<Place>,
     mode: Mode,
     active: usize,
     busy: bool,
@@ -200,7 +215,11 @@ impl BranchPopup {
         });
         let subscriptions = vec![
             cx.subscribe(&search, |this, _, _: &input::Changed, cx| {
-                this.active = 0;
+                // Coming back from a branch's actions puts the search back
+                // as it was: the rows and the selection are already right.
+                if !matches!(this.mode, Mode::List) || this.query(cx) != this.built_for {
+                    this.active = 0;
+                }
                 this.rebuild(cx);
             }),
             cx.subscribe(&search, |this, _, _: &input::Submitted, cx| this.submit(cx)),
@@ -229,6 +248,9 @@ impl BranchPopup {
                 .map(str::to_owned)
                 .collect(),
             rows: vec![],
+            built_for: String::new(),
+            scroll: UniformListScrollHandle::new(),
+            place: None,
             mode: Mode::List,
             active: 0,
             busy: false,
@@ -258,6 +280,7 @@ impl BranchPopup {
             return;
         }
         let query = self.query(cx);
+        self.built_for.clone_from(&query);
         let mut rows = Vec::new();
         let actions = ACTIONS
             .iter()
@@ -424,7 +447,7 @@ impl BranchPopup {
 
     fn submit(&mut self, cx: &mut Context<Self>) {
         match &self.mode {
-            Mode::List => self.activate_row(self.active, cx),
+            Mode::List => self.activate_row(self.active, false, cx),
             Mode::Branch(target) => {
                 let actions = self.branch_actions(target);
                 if let Some(&(id, _, true)) = actions
@@ -439,7 +462,10 @@ impl BranchPopup {
             Mode::Delete { .. } => self.confirm_delete(cx),
         }
     }
-    fn activate_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+    /// What a click or Enter does to a row. A branch is checked out, or shows
+    /// its actions when the preference says so and the click is not `direct`
+    /// (made with the platform's command key).
+    fn activate_row(&mut self, ix: usize, direct: bool, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(ix).cloned() else {
             return;
         };
@@ -455,12 +481,29 @@ impl BranchPopup {
             Row::Section { key, .. } => self.toggle(key, cx),
             Row::Folder { key, .. } => self.toggle(&key, cx),
             Row::Branch { ix, .. } => {
-                if let Some(target) = self.info.as_ref().and_then(|i| i.branches.get(ix)) {
+                if !direct && click_opens_actions(cx) {
+                    self.open_branch(ix, cx);
+                } else if let Some(target) = self.info.as_ref().and_then(|i| i.branches.get(ix)) {
                     self.checkout(Target::of(target), cx);
                 }
             }
             Row::Rule | Row::Note(_) => {}
         }
+    }
+    /// Right arrow on a branch, when a click opens its actions: open them,
+    /// unless the arrow still has text to cross in the search field.
+    fn open_active_branch(&mut self, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.mode, Mode::List)
+            || !click_opens_actions(cx)
+            || !self.search.read(cx).caret_at_end()
+        {
+            return false;
+        }
+        let Some(&Row::Branch { ix, .. }) = self.rows.get(self.active) else {
+            return false;
+        };
+        self.open_branch(ix, cx);
+        true
     }
 
     fn begin_name(&mut self, mode: Mode, text: &str, cx: &mut Context<Self>) {
@@ -485,15 +528,40 @@ impl BranchPopup {
         let _ = label;
         cx.notify();
     }
+    /// Back to the list: where it was when a branch's actions opened (the
+    /// search, the branch's row and the scroll position), else its top.
     fn back_to_list(&mut self, cx: &mut Context<Self>) {
+        let place = self.place.take();
         self.mode = Mode::List;
         self.error = None;
         self.active = 0;
+        let query = place.as_ref().map(|p| p.query.clone()).unwrap_or_default();
         self.search.update(cx, |input, cx| {
-            input.set_text(String::new(), cx);
+            if input.content.as_ref() != query {
+                input.set_text(query, cx);
+            }
             input.set_placeholder("Search for branches and actions".to_owned(), cx);
         });
         self.rebuild(cx);
+        let Some(place) = place else {
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            return;
+        };
+        let branches = self.info.as_ref().map(|i| i.branches.as_slice());
+        let same = |row: &Row| {
+            let Row::Branch { ix, .. } = row else {
+                return false;
+            };
+            branches
+                .and_then(|b| b.get(*ix))
+                .is_some_and(|b| b.name == place.name && b.remote == place.remote)
+        };
+        // A starred or recent branch has several rows: the one it was on.
+        let rows = self.rows.iter().enumerate().filter(|(_, row)| same(row));
+        if let Some((at, _)) = rows.min_by_key(|(at, _)| at.abs_diff(place.row)) {
+            self.active = at;
+        }
+        self.scroll.0.borrow().base_handle.set_offset(place.scroll);
     }
     fn cancel(&mut self, cx: &mut Context<Self>) {
         if matches!(self.mode, Mode::List) {
@@ -713,6 +781,16 @@ impl BranchPopup {
         let Some(row) = self.info.as_ref().and_then(|i| i.branches.get(ix)) else {
             return;
         };
+        // From the list only: an action that asks for a name comes back here.
+        if matches!(self.mode, Mode::List) {
+            self.place = Some(Place {
+                query: self.search.read(cx).content.to_string(),
+                row: self.active,
+                name: row.name.clone(),
+                remote: row.remote.clone(),
+                scroll: self.scroll.0.borrow().base_handle.offset(),
+            });
+        }
         self.mode = Mode::Branch(Target::of(row));
         self.error = None;
         self.active = 0;
@@ -754,7 +832,9 @@ impl BranchPopup {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.activate_row(ix, cx)));
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                this.activate_row(ix, event.modifiers().secondary(), cx)
+            }));
         match row {
             Row::Action {
                 label,
@@ -978,7 +1058,11 @@ impl BranchPopup {
                     .child(icon("chevron-left", 12.).text_color(content(0.5)))
                     .child(icon("git-branch", 14.).text_color(content(0.55)))
                     .child(div().min_w_0().truncate().child(target.full()))
-                    .on_click(cx.listener(|this, _, _, cx| this.back_to_list(cx))),
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                        if !repeated(event) {
+                            this.back_to_list(cx)
+                        }
+                    })),
             )
             .child(div().mx(px(14.)).h(px(1.)).bg(content(0.08)))
             .children(
@@ -989,6 +1073,7 @@ impl BranchPopup {
                         let destructive = id == "delete";
                         div()
                             .id(("branch-action", ix))
+                            .debug_selector(move || format!("branch-action-{ix}"))
                             .h(px(ROW))
                             .mx(px(6.))
                             .mt(px(if ix == 0 { 4. } else { 0. }))
@@ -1013,9 +1098,13 @@ impl BranchPopup {
                                             cx.notify();
                                         }
                                     }))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.run_branch_action(id, cx)
-                                    }))
+                                    .on_click(cx.listener(
+                                        move |this, event: &gpui::ClickEvent, _, cx| {
+                                            if !repeated(event) {
+                                                this.run_branch_action(id, cx)
+                                            }
+                                        },
+                                    ))
                             })
                             .child(label)
                     }),
@@ -1073,6 +1162,19 @@ fn search_order(branches: &[BranchRow], query: &str) -> Vec<usize> {
     found
 }
 
+/// The second click of a double click. The actions replace the list under
+/// the pointer, so it would run whichever action took the branch's place.
+fn repeated(event: &gpui::ClickEvent) -> bool {
+    event.click_count() > 1
+}
+
+/// The "Clicking a branch" preference is "actions": a click on a branch opens
+/// its actions instead of checking it out.
+fn click_opens_actions(cx: &gpui::App) -> bool {
+    cx.try_global::<crate::settings::Preferences>()
+        .is_some_and(|p| p.branch_click == "actions")
+}
+
 /// (id, label, enabled) for one branch's actions, after IntelliJ's menu.
 fn branch_actions_for(target: &Target, current: Option<&str>) -> Vec<(&'static str, String, bool)> {
     let full = target.full();
@@ -1110,6 +1212,7 @@ impl gpui::Render for BranchPopup {
                         range.map(|ix| this.row(ix, cx)).collect::<Vec<_>>()
                     })
                 })
+                .track_scroll(&self.scroll)
                 .py(px(4.))
                 .flex_1()
                 .min_h_0()
@@ -1180,6 +1283,17 @@ impl gpui::Render for BranchPopup {
             .capture_action(cx.listener(|this, _: &input::Submit, _, cx| {
                 this.submit(cx);
                 cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &input::Right, _, cx| {
+                if this.open_active_branch(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &input::Left, _, cx| {
+                if matches!(this.mode, Mode::Branch(_)) {
+                    this.back_to_list(cx);
+                    cx.stop_propagation();
+                }
             }))
             .on_action(cx.listener(|this, _: &popover::Cancel, _, cx| {
                 this.cancel(cx);
@@ -1535,6 +1649,507 @@ mod tests {
             .read_with(cx, |popup, _| assert_eq!(popup.error, None))
             .unwrap();
         assert_eq!(git(&["config", "branch.topic.socode-starred"]), "true");
+    }
+
+    /// A repository on `main` with the branches `topic` and `feat/x`, each
+    /// also on the remote `origin`, and its popup once they have loaded.
+    fn popup_on_two_branches(
+        prefs: crate::settings::Preferences,
+        cx: &mut gpui::TestAppContext,
+    ) -> (tempfile::TempDir, gpui::WindowHandle<BranchPopup>) {
+        let root = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
+            &["branch", "topic"],
+            &["branch", "feat/x"],
+            &["remote", "add", "origin", "."],
+            &["fetch", "origin"],
+        ] {
+            let out = std::process::Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        }
+        let repo = root.path().to_path_buf();
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            cx.set_global(prefs);
+            cx.open_window(Default::default(), |window, cx| {
+                let popup = cx.new(|cx| BranchPopup::new(repo, cx));
+                window.focus(&popup.read(cx).focus(cx), cx);
+                popup
+            })
+            .unwrap()
+        });
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        (root, window)
+    }
+    fn head(root: &tempfile::TempDir) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(root.path())
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+    /// The list row of the local branch `name`.
+    fn row_of(
+        window: gpui::WindowHandle<BranchPopup>,
+        name: &str,
+        cx: &mut gpui::TestAppContext,
+    ) -> usize {
+        window
+            .read_with(cx, |popup, _| {
+                let info = popup.info.as_ref().expect("branches loaded");
+                popup
+                    .rows
+                    .iter()
+                    .position(
+                        |r| matches!(r, Row::Branch { ix, .. } if info.branches[*ix].name == name),
+                    )
+                    .expect("a row for the branch")
+            })
+            .unwrap()
+    }
+    /// The branch whose actions are open and the selected action's id.
+    fn open_actions(
+        window: gpui::WindowHandle<BranchPopup>,
+        cx: &mut gpui::TestAppContext,
+    ) -> Option<(String, &'static str, bool)> {
+        window
+            .read_with(cx, |popup, _| match &popup.mode {
+                Mode::Branch(target) => {
+                    let (id, _, enabled) = popup.branch_actions(target)[popup.active].clone();
+                    Some((target.full(), id, enabled))
+                }
+                _ => None,
+            })
+            .unwrap()
+    }
+    fn click_row(
+        window: gpui::WindowHandle<BranchPopup>,
+        row: usize,
+        modifiers: gpui::Modifiers,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let label = visual
+            .debug_bounds(Box::leak(format!("branch-label-{row}").into_boxed_str()))
+            .expect("the branch row is drawn");
+        visual.simulate_click(label.center(), modifiers);
+        visual.run_until_parked();
+    }
+    fn press(window: gpui::WindowHandle<BranchPopup>, keys: &str, cx: &mut gpui::TestAppContext) {
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_keystrokes(keys);
+        visual.run_until_parked();
+    }
+    fn active(window: gpui::WindowHandle<BranchPopup>, cx: &mut gpui::TestAppContext) -> usize {
+        window.read_with(cx, |popup, _| popup.active).unwrap()
+    }
+    fn text(window: gpui::WindowHandle<BranchPopup>, cx: &mut gpui::TestAppContext) -> String {
+        window
+            .read_with(cx, |popup, cx| popup.search.read(cx).content.to_string())
+            .unwrap()
+    }
+    fn point_at(
+        window: gpui::WindowHandle<BranchPopup>,
+        row: usize,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        window
+            .update(cx, |popup, _, cx| {
+                popup.active = row;
+                cx.notify();
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_branch_checks_it_out_by_default(cx: &mut gpui::TestAppContext) {
+        let (root, window) = popup_on_two_branches(Default::default(), cx);
+        let topic = row_of(window, "topic", cx);
+        // The arrows do not leave the list.
+        point_at(window, topic, cx);
+        press(window, "right", cx);
+        assert_eq!(open_actions(window, cx), None);
+        assert_eq!(head(&root), "main");
+        click_row(window, topic, gpui::Modifiers::none(), cx);
+        assert_eq!(open_actions(window, cx), None);
+        assert_eq!(head(&root), "topic");
+    }
+
+    #[gpui::test]
+    fn enter_on_a_branch_checks_it_out_by_default(cx: &mut gpui::TestAppContext) {
+        let (root, window) = popup_on_two_branches(Default::default(), cx);
+        let topic = row_of(window, "topic", cx);
+        point_at(window, topic, cx);
+        press(window, "enter", cx);
+        assert_eq!(head(&root), "topic");
+    }
+
+    fn actions_on_click() -> crate::settings::Preferences {
+        crate::settings::Preferences {
+            branch_click: "actions".into(),
+            ..Default::default()
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_branch_can_open_its_actions_instead(cx: &mut gpui::TestAppContext) {
+        let (root, window) = popup_on_two_branches(actions_on_click(), cx);
+        let opened = Some(("topic".to_owned(), "checkout", true));
+        let topic = row_of(window, "topic", cx);
+        click_row(window, topic, gpui::Modifiers::none(), cx);
+        assert_eq!(open_actions(window, cx), opened);
+        assert_eq!(head(&root), "main", "the click alone switches nothing");
+
+        // Left arrow and Escape go back to the branch's row.
+        press(window, "left", cx);
+        assert_eq!(open_actions(window, cx), None);
+        assert_eq!(active(window, cx), topic);
+        press(window, "right", cx);
+        assert_eq!(open_actions(window, cx), opened);
+        press(window, "escape", cx);
+        assert_eq!(open_actions(window, cx), None);
+        assert_eq!(active(window, cx), topic);
+        assert_eq!(head(&root), "main");
+
+        // Enter opens the actions, Enter again takes Checkout.
+        press(window, "enter", cx);
+        assert_eq!(open_actions(window, cx), opened);
+        assert_eq!(head(&root), "main");
+        press(window, "enter", cx);
+        assert_eq!(head(&root), "topic");
+    }
+
+    fn branch_at(popup: &BranchPopup, row: usize) -> usize {
+        let Row::Branch { ix, .. } = popup.rows[row] else {
+            panic!("row {row} is not a branch");
+        };
+        ix
+    }
+    fn row_of_action(
+        window: gpui::WindowHandle<BranchPopup>,
+        action: &str,
+        cx: &mut gpui::TestAppContext,
+    ) -> usize {
+        window
+            .read_with(cx, |popup, _| {
+                popup
+                    .rows
+                    .iter()
+                    .position(|r| matches!(r, Row::Action { id, .. } if *id == action))
+                    .expect("the action's row")
+            })
+            .unwrap()
+    }
+    fn naming_a_new_branch(
+        window: gpui::WindowHandle<BranchPopup>,
+        cx: &mut gpui::TestAppContext,
+    ) -> bool {
+        window
+            .read_with(cx, |popup, _| {
+                matches!(popup.mode, Mode::Create { base: None })
+            })
+            .unwrap()
+    }
+
+    #[gpui::test]
+    fn going_back_from_a_branch_keeps_the_search_and_the_row(cx: &mut gpui::TestAppContext) {
+        // Escape from the chevron's actions is the same in both settings.
+        for prefs in [Default::default(), actions_on_click()] {
+            let (root, window) = popup_on_two_branches(prefs, cx);
+            press(window, "t o p", cx);
+            let remote = row_of(window, "topic", cx) + 1;
+            assert_eq!(text(window, cx), "top");
+            window
+                .update(cx, |popup, _, cx| {
+                    assert_eq!(popup.rows.len(), 2, "topic and origin/topic");
+                    popup.active = remote;
+                    popup.open_branch(branch_at(popup, remote), cx);
+                })
+                .unwrap();
+            assert_eq!(
+                open_actions(window, cx),
+                Some(("origin/topic".to_owned(), "checkout", true))
+            );
+            // Typing while the actions show is not a new search, and Enter
+            // after coming back is on the branch again, not on the first row.
+            press(window, "z down escape", cx);
+            assert_eq!(open_actions(window, cx), None);
+            assert_eq!(text(window, cx), "top");
+            assert_eq!(active(window, cx), remote);
+
+            // An action that asks for a name comes back to the same place.
+            window
+                .update(cx, |popup, _, cx| {
+                    popup.open_branch(branch_at(popup, remote), cx);
+                    popup.run_branch_action("branch", cx);
+                })
+                .unwrap();
+            press(window, "n e w escape", cx);
+            assert_eq!(text(window, cx), "top");
+            assert_eq!(active(window, cx), remote);
+            assert_eq!(head(&root), "main");
+
+            // New Branch… from the list has no place to return to, and the
+            // left arrow stays in the name being typed.
+            press(window, "backspace backspace backspace", cx);
+            let new = row_of_action(window, "new", cx);
+            point_at(window, new, cx);
+            press(window, "enter", cx);
+            assert!(naming_a_new_branch(window, cx));
+            press(window, "a b left c", cx);
+            assert_eq!(text(window, cx), "acb");
+            assert!(naming_a_new_branch(window, cx));
+            press(window, "escape", cx);
+            assert_eq!(text(window, cx), "");
+            assert_eq!(active(window, cx), 0);
+        }
+    }
+
+    #[gpui::test]
+    fn going_back_from_a_branch_keeps_the_scroll_position(cx: &mut gpui::TestAppContext) {
+        let (_root, window) = popup_on_two_branches(actions_on_click(), cx);
+        window
+            .update(cx, |popup, _, cx| {
+                let info = popup.info.as_mut().unwrap();
+                info.branches
+                    .extend((0..200).map(|n| row(&format!("b{n:03}"), None)));
+                popup.rebuild(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let far = row_of(window, "b150", cx);
+        window
+            .update(cx, |popup, _, cx| {
+                popup.scroll.scroll_to_item(far, ScrollStrategy::Top);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let offset = |cx: &mut gpui::TestAppContext| {
+            window
+                .read_with(cx, |popup, _| popup.scroll.0.borrow().base_handle.offset())
+                .unwrap()
+        };
+        let scrolled = offset(cx);
+        assert!(scrolled.y < px(-1000.), "scrolled down: {scrolled:?}");
+        click_row(window, far, gpui::Modifiers::none(), cx);
+        assert_eq!(
+            open_actions(window, cx),
+            Some(("b150".to_owned(), "checkout", true))
+        );
+        press(window, "left", cx);
+        assert_eq!(active(window, cx), far);
+        assert_eq!(offset(cx), scrolled);
+    }
+
+    #[gpui::test]
+    fn the_second_click_of_a_double_click_runs_no_action(cx: &mut gpui::TestAppContext) {
+        let (root, window) = popup_on_two_branches(actions_on_click(), cx);
+        let topic = row_of(window, "topic", cx);
+        click_row(window, topic, gpui::Modifiers::none(), cx);
+        let opened = Some(("topic".to_owned(), "checkout", true));
+        assert_eq!(open_actions(window, cx), opened);
+        let click = |click_count: usize, cx: &mut gpui::TestAppContext| {
+            let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            let position = visual.debug_bounds("branch-action-0").unwrap().center();
+            visual.simulate_event(gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: gpui::Modifiers::none(),
+                click_count,
+                first_mouse: false,
+            });
+            visual.simulate_event(gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: gpui::Modifiers::none(),
+                click_count,
+            });
+            visual.run_until_parked();
+        };
+        click(2, cx);
+        assert_eq!(open_actions(window, cx), opened);
+        assert_eq!(head(&root), "main");
+        click(1, cx);
+        assert_eq!(head(&root), "topic");
+    }
+
+    #[gpui::test]
+    fn an_unknown_click_setting_checks_out(cx: &mut gpui::TestAppContext) {
+        let prefs = crate::settings::Preferences {
+            branch_click: "menu".into(),
+            ..Default::default()
+        };
+        let (root, window) = popup_on_two_branches(prefs, cx);
+        let topic = row_of(window, "topic", cx);
+        click_row(window, topic, gpui::Modifiers::none(), cx);
+        assert_eq!(open_actions(window, cx), None);
+        assert_eq!(head(&root), "topic");
+    }
+
+    #[gpui::test]
+    fn a_remote_branch_opens_its_actions_too(cx: &mut gpui::TestAppContext) {
+        let (root, window) = popup_on_two_branches(actions_on_click(), cx);
+        press(window, "o r i g i n / t o p", cx);
+        window
+            .read_with(cx, |popup, _| assert_eq!(popup.rows.len(), 1))
+            .unwrap();
+        click_row(window, 0, gpui::Modifiers::none(), cx);
+        assert_eq!(
+            open_actions(window, cx),
+            Some(("origin/topic".to_owned(), "checkout", true))
+        );
+        assert_eq!(head(&root), "main");
+        press(window, "enter", cx);
+        assert_eq!(head(&root), "topic");
+    }
+
+    #[gpui::test]
+    fn enter_keeps_its_meaning_on_rows_that_are_not_other_branches(cx: &mut gpui::TestAppContext) {
+        let (root, window) = popup_on_two_branches(actions_on_click(), cx);
+        let events = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = events.clone();
+        window
+            .update(cx, |_, _, cx| {
+                cx.subscribe_self(move |_, _: &PopupEvent, _| flag.set(true))
+                    .detach()
+            })
+            .unwrap();
+        // A folder folds and unfolds.
+        let folder = window
+            .read_with(cx, |popup, _| {
+                popup
+                    .rows
+                    .iter()
+                    .position(
+                        |r| matches!(r, Row::Folder { name, open: false, .. } if name == "feat"),
+                    )
+                    .expect("feat/x is in a closed folder")
+            })
+            .unwrap();
+        point_at(window, folder, cx);
+        press(window, "right", cx);
+        press(window, "enter", cx);
+        window
+            .read_with(cx, |popup, _| {
+                assert!(matches!(popup.mode, Mode::List));
+                assert!(matches!(popup.rows[folder], Row::Folder { open: true, .. }));
+            })
+            .unwrap();
+        // The current branch shows its actions; Enter on its Checkout,
+        // which is off, does nothing.
+        let main = row_of(window, "main", cx);
+        point_at(window, main, cx);
+        press(window, "enter", cx);
+        let on_main = Some(("main".to_owned(), "checkout", false));
+        assert_eq!(open_actions(window, cx), on_main);
+        press(window, "enter", cx);
+        assert_eq!(open_actions(window, cx), on_main);
+        assert_eq!(head(&root), "main");
+        assert!(!events.get(), "nothing ran and the popup stayed open");
+        press(window, "left", cx);
+        assert_eq!(active(window, cx), main);
+        // New Branch… asks for a name.
+        let new = row_of_action(window, "new", cx);
+        point_at(window, new, cx);
+        press(window, "right", cx);
+        press(window, "enter", cx);
+        assert!(naming_a_new_branch(window, cx));
+    }
+
+    #[gpui::test]
+    fn a_command_click_checks_out_even_when_a_click_opens_actions(cx: &mut gpui::TestAppContext) {
+        let (root, window) = popup_on_two_branches(actions_on_click(), cx);
+        let topic = row_of(window, "topic", cx);
+        click_row(window, topic, gpui::Modifiers::secondary_key(), cx);
+        assert_eq!(open_actions(window, cx), None);
+        assert_eq!(head(&root), "topic");
+    }
+
+    #[gpui::test]
+    fn the_right_arrow_moves_in_a_search_before_it_opens_actions(cx: &mut gpui::TestAppContext) {
+        let (_root, window) = popup_on_two_branches(actions_on_click(), cx);
+        press(window, "t o p left", cx);
+        window
+            .read_with(cx, |popup, _| {
+                assert!(matches!(popup.rows[popup.active], Row::Branch { .. }))
+            })
+            .unwrap();
+        press(window, "right", cx);
+        assert_eq!(
+            open_actions(window, cx),
+            None,
+            "the caret had a letter to cross"
+        );
+        press(window, "right", cx);
+        assert_eq!(
+            open_actions(window, cx),
+            Some(("topic".to_owned(), "checkout", true))
+        );
+    }
+
+    #[gpui::test]
+    fn the_current_branch_and_other_rows_keep_their_click(cx: &mut gpui::TestAppContext) {
+        let (root, window) = popup_on_two_branches(actions_on_click(), cx);
+        // A section still folds.
+        let local = window
+            .read_with(cx, |popup, _| {
+                popup
+                    .rows
+                    .iter()
+                    .position(|r| {
+                        matches!(
+                            r,
+                            Row::Section {
+                                key: "sec:local",
+                                open: true,
+                                ..
+                            }
+                        )
+                    })
+                    .unwrap()
+            })
+            .unwrap();
+        window
+            .update(cx, |popup, _, cx| popup.activate_row(local, false, cx))
+            .unwrap();
+        window
+            .read_with(cx, |popup, _| {
+                assert!(matches!(popup.mode, Mode::List));
+                assert!(!popup.expanded.contains("sec:local"));
+            })
+            .unwrap();
+        window
+            .update(cx, |popup, _, cx| popup.activate_row(local, false, cx))
+            .unwrap();
+        // The current branch shows its actions, where Checkout is off.
+        let main = row_of(window, "main", cx);
+        click_row(window, main, gpui::Modifiers::none(), cx);
+        assert_eq!(
+            open_actions(window, cx),
+            Some(("main".to_owned(), "checkout", false))
+        );
+        assert_eq!(head(&root), "main");
     }
 
     #[gpui::test]

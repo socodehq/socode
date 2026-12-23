@@ -466,7 +466,7 @@ layer checks `driver()` before acting.
 - **Debug toolbar:** the same step controls floating over the window while a session lives,
   whichever dock tab is in front.
 - **Right panel:** an Outline tab; find-usages results in the project search's result form.
-- **Footer:** a chip for running work and one for language servers (state, memory, stop).
+- **Footer:** a chip for language servers (state, memory, stop); the Memory panel lists the code features' processes with their memory and a Stop.
 - **Quick open:** `Run: …` commands and symbol search.
 - **Agent-driven debugging:** the session's rail row says where it stopped; the debug tab
   says the agent is driving and has a Take over button.
@@ -483,7 +483,7 @@ installs itself with one line in `code_shell::register`, called once from `main.
 | `dock` | `run(RunRequest, window, cx) -> Entity<Run>`: a dock tab whose child is the given process (`code::spawn::Spawn`), with the checkout's terminal environment and venv. `Run` has `state()`, `pid()`, `tail()`, `exited()`, `stop()`, `rerun()` and emits `RunEvent::{Started, Output, Exited, Closed}`. `add_tab(DockTab, …) -> DockTabHandle`: a tab showing a feature's view, with header controls, a close callback and its `DockPlacement`; `reveal`, `close`, `set_title`, `set_busy`, `find_tab`. |
 | `panel_tabs` | `show(PanelTab, cx)`, `remove(id, cx)`, `reveal(id, window, cx)`: a right panel tab beside Explorer and History. |
 | `chips` | `register(FooterChip, cx)`: a footer chip drawn while its `state` returns something, with a list on click. `code_shell::refresh(cx)` redraws it. |
-| `processes` | `register(pid, label, kind) -> Registration`: a child process listed in the running work dialog with its memory and a Stop. |
+| `processes` | `register(pid, label, kind) -> Registration`: a child process listed in the footer's Memory panel with its memory and a Stop. |
 | `commands` | `register_commands(id, source, cx)` for the `>` palette; `register_mode(Mode, cx)` for a prefix mode (`@`) with asynchronous rows. |
 | `settings` | `register(SettingsPage, cx)`: a row in the project menu opening the feature's form in the project dialog; `PageHost::save` stores a JSON value per project and page, `settings::value` reads it. `SettingsPage::languages` limits a page to projects written in those languages. |
 | `context` | `focused_checkout`, `focused_file`, `checkout_for_path`, `checkout_for_pane`, `terminal_setup`, `toolchain`, `open_file`, `open_url`; `events(cx)` emits `CodeEvent::{ProjectOpened, ProjectClosed, CheckoutAdded, CheckoutRemoved, FocusedFileChanged}`; `on_quit(cx, f)`. |
@@ -678,9 +678,11 @@ tab of the agent's, shown without taking the keyboard, which the user keeps afte
 With no window (or no answer in 15 s) it runs headless instead, and a late tab is never opened.
 A shell command an agent backgrounded on its own (Claude's `run_in_background`) shows the ports
 it listens on (`run::ports_of_commands`: `lsof` listeners whose process tree runs the command
-under an agent CLI of this app) in the chat's background card. A command that listens on a
-port, or one the user moves with the row's terminal button, is stopped as a task and started
-again with the user's login shell in a dock tab of the agent's, so the turn no longer waits on it.
+under an agent CLI of this app) in the chat's background card, and stays the agent's task. Only
+the row's terminal button moves it: the task is stopped and the command started again with the
+user's login shell in a dock tab of the agent's, so the turn no longer waits on it. It never
+moves by itself, since a test run that opens a port for a moment would be restarted and the
+agent would not hear of its end.
 
 **Groups** (`groups.rs`, `dialog.rs`). Pressing a group (footer, quick open)
 builds a core `Sequence` for the project's group and carries it out: each start goes through

@@ -396,6 +396,7 @@ impl Shell {
                 .child(crate::modal::scrim("folder-dialog-scrim"))
                 .child(
                     popover("folder-dialog-modal", Anchor::Center)
+                        .holds_text()
                         .modal_surface(self.workspace.boxy_layout())
                         .width(width)
                         .gap(0.)

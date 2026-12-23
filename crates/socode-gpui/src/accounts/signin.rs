@@ -11,6 +11,25 @@ impl Accounts {
     pub(crate) fn has_footer_auth(&self, kind: Kind, id: &str) -> bool {
         self.footer_signin(kind, id).is_some()
     }
+    /// Whether the sign-in started from the usage popover went through. The
+    /// popover then shows usage (or why it has none), not the sign-in screen.
+    pub(crate) fn footer_signed_in(&self, kind: Kind, id: &str) -> bool {
+        self.footer_signin(kind, id).is_some_and(|s| s.complete)
+    }
+    #[cfg(test)]
+    pub(crate) fn complete_footer_signin(&mut self, kind: Kind, id: &str) {
+        self.signin = Some(SignIn {
+            kind,
+            profile: self.profile(id),
+            action: AuthAction::SignIn,
+            surface: Surface::Footer,
+            cancel: Default::default(),
+            complete: true,
+            error: None,
+            adding: None,
+            started: Instant::now(),
+        });
+    }
     fn footer_signin(&self, kind: Kind, id: &str) -> Option<&SignIn> {
         self.signin.as_ref().filter(|s| {
             s.surface == Surface::Footer

@@ -184,13 +184,10 @@ impl Shell {
             .get(&self.workspace.project)
             .is_some_and(|d| d.open && !d.terminals.is_empty())
     }
-    /// Terminals open as their own title bar tabs; the dock stays for
-    /// actions and the footer button.
+    /// Terminals open as their own title bar tabs unless Settings → Terminal
+    /// sends them to the dock; the dock stays for actions either way.
     pub(super) fn terminal_in_title(&self) -> bool {
-        #[cfg(test)]
-        return !self.terminals_in_dock;
-        #[cfg(not(test))]
-        true
+        self.workspace.preferences.terminal_placement != "dock"
     }
     /// A shell that ended (`exit`, `logout`, a crash) takes its tab with it, in
     /// the dock or on the title strip, instead of leaving a dead prompt.
@@ -1115,7 +1112,7 @@ impl Shell {
 /// Actions, and Terminal or the running-terminals chip.
 pub(super) const FOOTER_GAP: f32 = 4.;
 
-/// A short hairline between footer controls: High usage, actions, Terminal.
+/// A short hairline between footer controls: actions, Terminal.
 pub(super) fn footer_separator() -> gpui::Div {
     div()
         .debug_selector(|| "footer-separator".into())
@@ -1150,7 +1147,7 @@ mod tests {
         });
         let (project, other_shell) = window
             .update(cx, |shell, window, cx| {
-                shell.terminals_in_dock = true;
+                shell.workspace.preferences.terminal_placement = "dock".into();
                 shell.new_terminal(window, cx);
                 shell.new_terminal(window, cx);
                 let project = shell.workspace.project.clone();
@@ -1197,7 +1194,7 @@ mod tests {
         });
         let project = window
             .update(cx, |shell, window, cx| {
-                shell.terminals_in_dock = true;
+                shell.workspace.preferences.terminal_placement = "dock".into();
                 shell.new_terminal(window, cx);
                 let project = shell.workspace.project.clone();
                 let shell_view = shell.terminals[&project][0].clone();
@@ -1247,7 +1244,7 @@ mod tests {
                         branch: Some("feature".into()),
                     },
                 );
-                shell.terminals_in_dock = true;
+                shell.workspace.preferences.terminal_placement = "dock".into();
                 shell.new_terminal_in(project.clone(), window, cx);
                 let dock = &shell.workspace.docks[&project];
                 assert!(dock.open);

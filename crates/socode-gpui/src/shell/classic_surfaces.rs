@@ -5,7 +5,7 @@ impl Shell {
     /// Settings replaces the original layout's workspace while it is open.
     /// App views, Search and Monos are tabs in the workspace instead.
     pub(super) fn classic_surface_open(&self, _: &App) -> bool {
-        self.workspace.classic_layout && self.settings.is_some()
+        self.workspace.classic_layout && self.settings_fill_window()
     }
 
     pub(super) fn session_sidebar_available(&self, cx: &App) -> bool {
@@ -14,7 +14,7 @@ impl Shell {
     }
 
     pub(super) fn classic_rail_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() {
+        if self.settings_in_front() {
             self.close_settings(window, cx);
         } else {
             self.visit(-1, window, cx);

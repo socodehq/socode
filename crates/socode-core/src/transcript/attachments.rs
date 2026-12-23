@@ -15,7 +15,13 @@ pub fn from_paths(paths: &[PathBuf]) -> serde_json::Value {
                     "id":path.to_string_lossy(), "path":path,
                     "name":path.file_name().unwrap_or_default().to_string_lossy(),
                     "mimeType":mime.unwrap_or("application/octet-stream"),
-                    "kind":if mime.is_some() { "image" } else { "file" }
+                    "kind":if mime.is_some() {
+                        "image"
+                    } else if path.is_dir() {
+                        "folder"
+                    } else {
+                        "file"
+                    }
                 })
             })
             .collect(),

@@ -4,7 +4,9 @@
 //! ones, and the projects and worktrees archived from the rail. Rows are searchable and
 //! drawn only while in view, so a long list stays quick. A conversation opens
 //! (which takes it out of the archive), is archived or unarchived in place,
-//! or deleted.
+//! or deleted. A project's list has a third shelf, Claude Code: the sessions
+//! its Claude Code keeps that no conversation of the app continues yet, read
+//! when the shelf is first shown; opening one resumes it in a new chat.
 
 use crate::{
     everywhere::{hint, keycap},
@@ -68,6 +70,10 @@ pub(crate) enum Event {
     UnarchiveWorktree(String),
     /// Asks in the worktree's own delete dialog.
     DeleteWorktree(String),
+    /// The Claude Code shelf is shown and its sessions are not read yet.
+    ListClaudeCode,
+    /// Resume the Claude Code session of this id in a new chat.
+    Resume(String),
     Dismiss,
 }
 
@@ -89,6 +95,8 @@ pub(crate) enum Scope {
 pub(crate) enum Shelf {
     Active,
     Archived,
+    /// The project's Claude Code sessions that the app does not continue.
+    ClaudeCode,
 }
 
 /// The order of the rows.
@@ -117,6 +125,8 @@ pub(crate) struct ArchiveView {
     scope: Scope,
     shelf: Shelf,
     archive: Archive,
+    /// The project's Claude Code sessions, newest first, once they are read.
+    claude: Option<Vec<socode_core::store::ClaudeSessionEntry>>,
     /// The shown rows, as indices into the scope's list.
     visible: Vec<usize>,
     active: Option<usize>,
@@ -177,14 +187,20 @@ impl ArchiveView {
         } else {
             Scope::All
         };
+        let scope = scope
+            .filter(|scope| *scope != Scope::Project || project.is_some())
+            .unwrap_or(fallback);
         let mut this = Self {
             search,
-            scope: scope
-                .filter(|scope| *scope != Scope::Project || project.is_some())
-                .unwrap_or(fallback),
+            scope,
             project,
-            shelf,
+            // Claude Code's sessions are listed for one project only.
+            shelf: match shelf {
+                Shelf::ClaudeCode if scope != Scope::Project => Shelf::Active,
+                shelf => shelf,
+            },
             archive,
+            claude: None,
             visible: Vec::new(),
             active: None,
             sort: Sort::Newest,
@@ -204,8 +220,27 @@ impl ArchiveView {
         }
     }
 
+    /// The sessions the project's Claude Code keeps, newest first.
+    pub(crate) fn set_claude_sessions(
+        &mut self,
+        sessions: Vec<socode_core::store::ClaudeSessionEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        self.claude = Some(sessions);
+        self.refilter(cx);
+    }
+
+    /// Whether the rows are the project's Claude Code sessions.
+    fn claude_code(&self) -> bool {
+        self.scope == Scope::Project && self.shelf == Shelf::ClaudeCode
+    }
+
     pub(crate) fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         if self.scope != scope && (scope != Scope::Project || self.project.is_some()) {
+            // Claude Code's sessions are listed for one project only.
+            if scope == Scope::All && self.shelf == Shelf::ClaudeCode {
+                self.set_shelf(Shelf::Active, cx);
+            }
             self.scope = scope;
             self.active = None;
             self.pending = None;
@@ -218,6 +253,7 @@ impl ArchiveView {
         match shelf {
             Shelf::Active => "Search conversations…",
             Shelf::Archived => "Search archive…",
+            Shelf::ClaudeCode => "Search Claude Code sessions…",
         }
     }
 
@@ -229,6 +265,9 @@ impl ArchiveView {
             self.search.update(cx, |field, cx| {
                 field.set_placeholder(Self::placeholder(shelf), cx)
             });
+            if shelf == Shelf::ClaudeCode && self.claude.is_none() {
+                cx.emit(Event::ListClaudeCode);
+            }
             self.refilter(cx);
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
@@ -279,6 +318,10 @@ impl ArchiveView {
                 .filter(|(_, w)| matches(&[&w.name, &w.path, &w.project_label]))
                 .map(|(ix, _)| ix)
                 .collect(),
+            _ if self.claude_code() => (self.claude.iter().flatten().enumerate())
+                .filter(|(_, s)| matches(&[&s.title, &s.id]))
+                .map(|(ix, _)| ix)
+                .collect(),
             scope => {
                 let project = (scope == Scope::Project)
                     .then(|| self.project.as_ref().map(|(path, _)| path.as_str()))
@@ -297,7 +340,12 @@ impl ArchiveView {
         };
         if self.lists_sessions() {
             // The archive arrives newest first, and the sorts are stable.
-            let sessions = &self.archive.sessions;
+            let (sessions, claude) = (&self.archive.sessions, self.claude.as_deref());
+            let claude = claude.filter(|_| self.claude_code());
+            let title = |ix: &usize| match claude {
+                Some(claude) => claude[*ix].title.to_lowercase(),
+                None => sessions[*ix].title.to_lowercase(),
+            };
             let sort = if self.sorts().iter().any(|(sort, ..)| *sort == self.sort) {
                 self.sort
             } else {
@@ -306,9 +354,7 @@ impl ArchiveView {
             match sort {
                 Sort::Newest => {}
                 Sort::Oldest => self.visible.reverse(),
-                Sort::Title => self
-                    .visible
-                    .sort_by_cached_key(|ix| sessions[*ix].title.to_lowercase()),
+                Sort::Title => self.visible.sort_by_cached_key(title),
                 Sort::Project => self
                     .visible
                     .sort_by_cached_key(|ix| sessions[*ix].project_label.to_lowercase()),
@@ -333,13 +379,19 @@ impl ArchiveView {
     }
 
     fn shown_sessions(&self) -> impl Iterator<Item = &ArchivedSession> {
-        let sessions = self.lists_sessions().then_some(&self.archive.sessions);
+        let listed = self.lists_sessions() && !self.claude_code();
+        let sessions = listed.then_some(&self.archive.sessions);
         (self.visible.iter()).filter_map(move |ix| sessions?.get(*ix))
     }
 
     fn shown_projects(&self) -> impl Iterator<Item = &ArchivedProject> {
         let projects = (self.scope == Scope::Projects).then_some(&self.archive.projects);
         (self.visible.iter()).filter_map(move |ix| projects?.get(*ix))
+    }
+
+    fn shown_claude(&self) -> impl Iterator<Item = &socode_core::store::ClaudeSessionEntry> {
+        let claude = self.claude.as_ref().filter(|_| self.claude_code());
+        (self.visible.iter()).filter_map(move |ix| claude?.get(*ix))
     }
 
     fn shown_worktrees(&self) -> impl Iterator<Item = &ArchivedWorktree> {
@@ -353,6 +405,8 @@ impl ArchiveView {
             self.shown_projects().map(|p| p.label.clone()).collect()
         } else if self.scope == Scope::Worktrees {
             self.shown_worktrees().map(|w| w.name.clone()).collect()
+        } else if self.claude_code() {
+            self.shown_claude().map(|s| s.title.clone()).collect()
         } else {
             self.shown_sessions().map(|s| s.title.clone()).collect()
         }
@@ -375,9 +429,11 @@ impl ArchiveView {
     }
 
     /// Opens the conversation in row `row`; a project or worktree row comes
-    /// back instead.
+    /// back instead, and a Claude Code session is resumed.
     pub(crate) fn open(&mut self, row: usize, cx: &mut Context<Self>) {
-        if !self.lists_sessions() {
+        if let Some(session) = self.shown_claude().nth(row) {
+            cx.emit(Event::Resume(session.id.clone()));
+        } else if !self.lists_sessions() {
             self.toggle_archive(row, cx);
         } else if let Some(session) = self.shown_sessions().nth(row) {
             cx.emit(Event::Open(session.id));
@@ -574,6 +630,34 @@ impl ArchiveView {
         )
     }
 
+    /// A Claude Code session: its title and when it was last written. It is
+    /// Claude Code's to archive or delete, so the row has no buttons.
+    fn claude_row(&self, row: usize, now: i64, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let session = self.shown_claude().nth(row)?;
+        Some(
+            self.row_frame(row, session.title.clone().into())
+                .child(provider_icon("claude", 14.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(content(0.92))
+                        .child(session.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .text_color(content(0.45))
+                        .child(date_label(session.updated_at, now)),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.open(row, cx)))
+                .into_any_element(),
+        )
+    }
+
     fn project_row(&self, row: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let project = self.shown_projects().nth(row)?;
         let confirm = self.pending == Some(Pending::Project(project.path.clone()));
@@ -760,9 +844,16 @@ impl ArchiveView {
             )
     }
 
-    /// Active or archived conversations.
+    /// Active or archived conversations and, of one project, the Claude Code
+    /// sessions the app does not continue.
     fn shelf_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.shelf;
+        let shelves = [
+            (Shelf::Active, "archive-shelf-active", "Active"),
+            (Shelf::Archived, "archive-shelf-archived", "Archived"),
+            (Shelf::ClaudeCode, "archive-shelf-claude", "Claude Code"),
+        ];
+        let offered = if self.scope == Scope::Project { 3 } else { 2 };
         div()
             .id("archive-shelf")
             .role(Role::RadioGroup)
@@ -771,11 +862,7 @@ impl ArchiveView {
             .flex_shrink_0()
             .gap(px(2.))
             .children(
-                [
-                    (Shelf::Active, "archive-shelf-active", "Active"),
-                    (Shelf::Archived, "archive-shelf-archived", "Archived"),
-                ]
-                .map(|(shelf, id, label)| {
+                (shelves.into_iter().take(offered)).map(|(shelf, id, label)| {
                     let on = current == shelf;
                     div()
                         .id(id)
@@ -805,11 +892,15 @@ impl ArchiveView {
             (Scope::Projects, false) => "No archived projects.".into(),
             (Scope::Worktrees, true) => "No worktree matches.".into(),
             (Scope::Worktrees, false) => "No archived worktrees.".into(),
+            _ if self.claude_code() && self.claude.is_none() => {
+                "Looking for Claude Code sessions…".into()
+            }
             (_, true) => "No conversation matches.".into(),
             (scope, false) => {
                 let kind = match self.shelf {
                     Shelf::Active => "conversations",
                     Shelf::Archived => "archived conversations",
+                    Shelf::ClaudeCode => "Claude Code sessions to resume",
                 };
                 match (&self.project, scope) {
                     (Some((_, name)), Scope::Project) => format!("No {kind} in {name}."),
@@ -828,9 +919,12 @@ impl Render for ArchiveView {
         let noun = match self.scope {
             Scope::Projects => "project",
             Scope::Worktrees => "worktree",
+            _ if self.claude_code() => "session",
             _ => "conversation",
         };
         let count = match len {
+            // Not counted yet.
+            _ if self.claude_code() && self.claude.is_none() => String::new(),
             1 => format!("1 {noun}"),
             n => format!("{n} {noun}s"),
         };
@@ -893,6 +987,8 @@ impl Render for ArchiveView {
                         "Archived projects"
                     } else if self.scope == Scope::Worktrees {
                         "Archived worktrees"
+                    } else if self.claude_code() {
+                        "Claude Code sessions"
                     } else if archived {
                         "Archived conversations"
                     } else {
@@ -922,6 +1018,9 @@ impl Render for ArchiveView {
                                         .filter_map(|row| match this.scope {
                                             Scope::Projects => this.project_row(row, cx),
                                             Scope::Worktrees => this.worktree_row(row, cx),
+                                            _ if this.claude_code() => {
+                                                this.claude_row(row, now, cx)
+                                            }
                                             _ => this.session_row(row, now, cx),
                                         })
                                         .collect::<Vec<_>>()
@@ -946,7 +1045,14 @@ impl Render for ArchiveView {
                     .text_size(px(11.))
                     .text_color(content(0.45))
                     .child(hint(&["↑", "↓"], "Navigate"))
-                    .child(hint(&["↵"], if sessions { "Open" } else { "Unarchive" }))
+                    .child(hint(
+                        &["↵"],
+                        match sessions {
+                            _ if self.claude_code() => "Resume",
+                            true => "Open",
+                            false => "Unarchive",
+                        },
+                    ))
                     .child(div().flex_1())
                     .child(keycap("esc")),
             )
@@ -1030,6 +1136,8 @@ mod tests {
                     Event::DeleteProject(path) | Event::DeleteWorktree(path) => {
                         format!("delete {path}")
                     }
+                    Event::ListClaudeCode => "list".into(),
+                    Event::Resume(id) => format!("resume {id}"),
                     Event::Dismiss => "dismiss".into(),
                 })
             })
@@ -1112,6 +1220,68 @@ mod tests {
             events.borrow()[5..],
             ["unarchive /trees/spike", "delete /trees/spike"]
         );
+    }
+
+    #[gpui::test]
+    fn the_claude_code_shelf_lists_a_project_s_sessions_to_resume(cx: &mut gpui::TestAppContext) {
+        let project = Some(("/app".to_owned(), "app".to_owned()));
+        let view = cx.new(|cx| ArchiveView::new(project, None, Shelf::Archived, archive(), cx));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _events = cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &Event, _| {
+                seen.borrow_mut().push(match event {
+                    Event::ListClaudeCode => "list".to_owned(),
+                    Event::Resume(id) => format!("resume {id}"),
+                    _ => "other".into(),
+                })
+            })
+        });
+        let entry = |id: &str, title: &str, updated_at| socode_core::store::ClaudeSessionEntry {
+            id: id.into(),
+            title: title.into(),
+            updated_at,
+        };
+        view.update(cx, |view, cx| {
+            view.set_shelf(Shelf::ClaudeCode, cx);
+            assert!(view.titles().is_empty());
+            assert_eq!(view.empty_note(false), "Looking for Claude Code sessions…");
+            let sessions = vec![
+                entry("b-2", "Port the parser", 20),
+                entry("a-1", "Add a test", 10),
+            ];
+            view.set_claude_sessions(sessions, cx);
+            assert_eq!(view.titles(), ["Port the parser", "Add a test"]);
+            view.set_sort(Sort::Title, cx);
+            assert_eq!(view.titles(), ["Add a test", "Port the parser"]);
+            // Read once: coming back to the shelf asks for nothing.
+            view.set_shelf(Shelf::Active, cx);
+            view.set_shelf(Shelf::ClaudeCode, cx);
+            // A title's words or an id find a session.
+            view.search.update(cx, |f, cx| f.set_text("B-2".into(), cx));
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert_eq!(view.titles(), ["Port the parser"]);
+            // Claude Code's sessions are not the app's to archive or delete.
+            view.toggle_archive(0, cx);
+            view.delete(0, cx);
+            view.delete(0, cx);
+            view.open(0, cx);
+            view.search
+                .update(cx, |f, cx| f.set_text("nothing".into(), cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), ["list", "resume b-2"]);
+        view.update(cx, |view, cx| {
+            assert_eq!(view.empty_note(true), "No conversation matches.");
+            view.search
+                .update(cx, |f, cx| f.set_text(String::new(), cx));
+            // Every project's list has no such shelf.
+            view.set_scope(Scope::All, cx);
+            assert_eq!(view.shelf, Shelf::Active);
+            assert!(view.titles().is_empty());
+        });
     }
 
     #[gpui::test]
