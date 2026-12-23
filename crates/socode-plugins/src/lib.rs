@@ -21,6 +21,7 @@ pub mod install;
 pub mod lockfile;
 pub mod manifest;
 pub mod orca;
+pub mod package;
 pub mod protocol;
 pub mod store;
 pub mod theme;

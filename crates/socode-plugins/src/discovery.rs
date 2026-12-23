@@ -10,7 +10,7 @@ use crate::hash;
 use crate::identity::{self, Origin};
 use crate::install::{self, skill_hashes};
 use crate::lockfile::{Lockfile, Source};
-use crate::manifest::{Main, Manifest};
+use crate::manifest::Manifest;
 use crate::version::Version;
 use crate::{Error, Result};
 
@@ -147,15 +147,14 @@ fn load_installed(
     let content_hash = match verify {
         Verify::Lockfile => locked_hash.to_owned(),
         Verify::Rehash => {
-            let binaries = binaries(&manifest);
-            let binaries: Vec<&str> = binaries.iter().map(String::as_str).collect();
-            let actual = hash::tree_hash(root, &binaries)?;
+            let actual = hash::plugin_hash(root, &manifest)?;
             if actual != locked_hash {
                 return Err(Error::new(
                     "install_corrupt",
                     format!("{key}: installed files changed after install; reinstall it"),
                 ));
             }
+            install::check_artifact(root, &manifest)?;
             actual
         }
     };
@@ -186,9 +185,7 @@ fn load_dev(folder: &Path, host: &Version) -> Discovered {
     let result = (|| -> Result<(String, Loaded)> {
         let manifest = install::inspect(&real, host)?;
         let key = identity::plugin_key(&identity::publisher_for(&Origin::Local)?, &manifest.id);
-        let binaries = binaries(&manifest);
-        let binaries: Vec<&str> = binaries.iter().map(String::as_str).collect();
-        let content_hash = hash::tree_hash(&real, &binaries)?;
+        let content_hash = hash::plugin_hash(&real, &manifest)?;
         let skills = skill_hashes(&real, &manifest)?;
         let path = real.to_string_lossy();
         let fingerprint = consent::fingerprint(
@@ -221,13 +218,6 @@ fn load_dev(folder: &Path, host: &Version) -> Discovered {
             location: Location::Dev { folder: real },
             loaded: Err(error),
         },
-    }
-}
-
-fn binaries(manifest: &Manifest) -> Vec<String> {
-    match &manifest.main {
-        Some(Main::Targets(targets)) => targets.values().cloned().collect(),
-        _ => Vec::new(),
     }
 }
 

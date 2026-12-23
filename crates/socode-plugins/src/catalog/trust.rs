@@ -67,7 +67,7 @@ pub struct CatalogKey {
 }
 
 impl Root {
-    fn parse(payload: &[u8]) -> Result<Self> {
+    pub fn parse(payload: &[u8]) -> Result<Self> {
         let root: Root = serde_json::from_slice(payload)
             .map_err(|e| Error::invalid(format!("root.json: {e}")))?;
         if root.kind != FileType::Root.as_str() {

@@ -452,12 +452,7 @@ pub(crate) fn inspect(folder: &Path) -> Result<Value, Failure> {
 
 fn validated(folder: &Path) -> Result<(Manifest, Value), Failure> {
     let manifest = install::inspect(folder, &host_version()).map_err(from_plugin)?;
-    let binaries: Vec<String> = match &manifest.main {
-        Some(socode_plugins::manifest::Main::Targets(t)) => t.values().cloned().collect(),
-        _ => Vec::new(),
-    };
-    let binaries: Vec<&str> = binaries.iter().map(String::as_str).collect();
-    let content_hash = socode_plugins::hash::tree_hash(folder, &binaries).map_err(from_plugin)?;
+    let content_hash = socode_plugins::hash::plugin_hash(folder, &manifest).map_err(from_plugin)?;
     let skills = install::skill_hashes(folder, &manifest).map_err(from_plugin)?;
     let fingerprint = consent::fingerprint(
         &manifest,
@@ -494,28 +489,7 @@ fn contribution_counts(manifest: &Manifest) -> Value {
 
 /// The lines the consent screen shows.
 pub(crate) fn access(manifest: &Manifest) -> Vec<String> {
-    let mut lines = vec![manifest.execution.consent_text().to_owned()];
-    lines.extend(manifest.capabilities.iter().map(|c| {
-        let scopes: Vec<&str> = c
-            .paths
-            .iter()
-            .chain(&c.hosts)
-            .chain(&c.programs)
-            .map(String::as_str)
-            .collect();
-        if scopes.is_empty() {
-            c.kind.consent_text().to_owned()
-        } else {
-            format!("{}: {}", c.kind.consent_text(), scopes.join(", "))
-        }
-    }));
-    if !manifest.env.is_empty() {
-        lines.push(format!(
-            "Receives the environment variables {}",
-            manifest.env.join(", ")
-        ));
-    }
-    lines
+    consent::access_lines(manifest)
 }
 
 // ---- plugin create -----------------------------------------------------------

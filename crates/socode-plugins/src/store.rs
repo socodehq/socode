@@ -3,8 +3,9 @@
 //! catalog submission passes (§6.2).
 //!
 //! Nothing here is read by a running plugin, and `store.json` is not part of
-//! consent: editing it never asks the user again. It is still in the content
-//! hash (every file of the tree is), which only names the install folder.
+//! consent: editing it never asks the user again. It does not ship either:
+//! the publish job leaves it out of the package, so a new tagline needs no
+//! new version.
 
 use std::path::Path;
 
@@ -51,6 +52,11 @@ pub struct Store {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub maintainers: Vec<String>,
     pub build: Build,
+    /// Files and folders that ship, beside the manifest, README, CHANGELOG
+    /// and licence. Empty ships the whole folder, which only a plugin
+    /// without a build may do (sources and `node_modules` must not ship).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<Video>,
     /// Where users ask for help: an `https` URL or a `mailto:` address.
@@ -183,6 +189,14 @@ impl Store {
             }
         }
         self.validate_build(manifest.execution)?;
+        for path in &self.files {
+            check_relative_path(path)?;
+        }
+        if self.files.is_empty() && self.build != Build::None {
+            return Err(Error::invalid(
+                "a plugin with a build lists what ships in \"files\" (for example [\"dist\", \"images\"])",
+            ));
+        }
         if let Some(video) = &self.video {
             check_media(&video.path, &["mp4", "webm"], "video")?;
             check_media(
@@ -446,6 +460,7 @@ mod tests {
       "tagline": "Your Linear issues beside the code.",
       "maintainers": ["acme", "jdoe"],
       "build": { "kind": "npm", "node": "22" },
+      "files": ["dist", "images"],
       "support": "https://github.com/acme/linear-issues/issues",
       "pricing": { "model": "free" }
     }"#;

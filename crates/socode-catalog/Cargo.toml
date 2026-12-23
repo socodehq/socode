@@ -1,0 +1,20 @@
+[package]
+workspace = "../socode-gpui"
+name = "socode-catalog"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[lib]
+name = "socode_catalog"
+
+# The plugin store's publishing side: keys, roots, lint and the signed
+# catalog. Apart from the app so a store repository's CI builds it in
+# seconds, without GPUI or Chromium.
+[dependencies]
+base64 = "0.22"
+serde.workspace = true
+serde_json.workspace = true
+socode-plugins = { path = "../socode-plugins" }
+tempfile = "3"

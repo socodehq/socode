@@ -11,7 +11,7 @@ use crate::consent::{self, Context};
 use crate::hash;
 use crate::identity::{self, Origin};
 use crate::lockfile::{self, Entry, Lockfile, Source};
-use crate::manifest::{Main, Manifest};
+use crate::manifest::{Manifest, current_target};
 use crate::version::Version;
 use crate::{Error, Result};
 
@@ -84,9 +84,8 @@ pub fn stage(
     };
     // Re-read the copy: what is published is what was inspected.
     staged.manifest = inspect(&staged.staging, host)?;
-    let binaries = binary_paths(&staged.manifest);
-    let binaries: Vec<&str> = binaries.iter().map(String::as_str).collect();
-    staged.content_hash = hash::tree_hash(&staged.staging, &binaries)?;
+    settle_artifacts(&staged.staging, &staged.manifest)?;
+    staged.content_hash = hash::plugin_hash(&staged.staging, &staged.manifest)?;
     let skills = skill_hashes(&staged.staging, &staged.manifest)?;
     staged.fingerprint = consent::fingerprint(
         &staged.manifest,
@@ -133,11 +132,48 @@ pub fn skill_hashes(root: &Path, manifest: &Manifest) -> Result<Vec<(String, Str
         .collect()
 }
 
-fn binary_paths(manifest: &Manifest) -> Vec<String> {
-    match &manifest.main {
-        Some(Main::Targets(targets)) => targets.values().cloned().collect(),
-        _ => Vec::new(),
+/// Leaves in the staged copy only this Mac's release asset, and only if it is
+/// the one the manifest pins. Other targets' assets are dropped: the content
+/// hash skips them, so nothing would vouch for them.
+fn settle_artifacts(staging: &Path, manifest: &Manifest) -> Result<()> {
+    let ours = manifest.artifact_for(current_target());
+    for path in manifest.artifact_paths() {
+        let file = staging.join(path);
+        if ours.is_none_or(|(own, _)| own != path) && file.exists() {
+            std::fs::remove_file(&file).map_err(|e| Error::io(file.display(), e))?;
+        }
     }
+    let Some((path, _)) = ours else {
+        return Ok(());
+    };
+    check_artifact(staging, manifest)?;
+    use std::os::unix::fs::PermissionsExt;
+    let file = staging.join(path);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| Error::io(file.display(), e))
+}
+
+/// Checks this Mac's release asset under `root` against its pinned SHA-256.
+/// Fine when the plugin has none.
+pub fn check_artifact(root: &Path, manifest: &Manifest) -> Result<()> {
+    let Some((path, artifact)) = manifest.artifact_for(current_target()) else {
+        return Ok(());
+    };
+    let file = root.join(path);
+    let regular = std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file());
+    if !regular {
+        return Err(Error::new(
+            "artifact_missing",
+            format!("{path}, the binary for this Mac, is missing"),
+        ));
+    }
+    if hash::file_sha256(&file)? != artifact.sha256 {
+        return Err(Error::new(
+            "artifact_mismatch",
+            format!("{path} is not the binary the manifest names (its SHA-256 differs)"),
+        ));
+    }
+    Ok(())
 }
 
 /// What `commit` did.
@@ -208,7 +244,12 @@ impl Staged {
             execution: self.manifest.execution,
             content_hash: self.content_hash.clone(),
             source: self.source.clone(),
-            artifacts: Default::default(),
+            artifacts: self
+                .manifest
+                .artifact_for(current_target())
+                .map(|(_, artifact)| (current_target().to_owned(), artifact.sha256.clone()))
+                .into_iter()
+                .collect(),
             installed_at,
             updated_at: now,
             extra: lock
@@ -316,9 +357,24 @@ pub fn uninstall(plugins_root: &Path, key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Deletes leftover staging folders (from a crash). Call at startup.
+/// Staging folders older than this are left over from a crash.
+const STALE_STAGING: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Deletes leftover staging folders (from a crash). Runs on every load, so
+/// it leaves recent ones alone: another install may be using them.
 pub fn clean_staging(plugins_root: &Path) {
-    let _ = remove_tree(&plugins_root.join(STAGING_DIR));
+    let Ok(entries) = std::fs::read_dir(plugins_root.join(STAGING_DIR)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STALE_STAGING));
+        if stale {
+            let _ = remove_tree(&entry.path());
+        }
+    }
 }
 
 fn version_dirs(plugin_dir: &Path) -> Result<Vec<String>> {
@@ -571,5 +627,103 @@ mod tests {
         assert_eq!(staged.key, "local.dracula-theme");
         let fingerprint = staged.fingerprint.clone();
         staged.commit(&fingerprint).unwrap();
+    }
+
+    /// A native plugin whose binary is a release asset with `bytes`.
+    fn with_artifact(bytes: &[u8]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let target = current_target();
+        let manifest = format!(
+            r#"{{"manifestVersion":1,"id":"tool","name":"Tool","version":"1.0.0",
+            "engines":{{"socode":">=0.1.0"}},"execution":"native","pluginApi":1,
+            "main":{{"{target}":"bin/tool","windows-x64":"bin/tool.exe"}},
+            "artifacts":{{
+              "{target}":{{"url":"https://example.com/tool","sha256":"{}","size":{}}},
+              "windows-x64":{{"url":"https://example.com/tool.exe","sha256":"{}","size":1}}}},
+            "contributes":{{"commands":[{{"id":"go","title":"Go"}}]}}}}"#,
+            hash::sha256_hex(bytes),
+            bytes.len(),
+            "a".repeat(64),
+        );
+        std::fs::write(dir.path().join("socode-plugin.json"), manifest).unwrap();
+        std::fs::create_dir(dir.path().join("bin")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_release_asset_must_be_the_pinned_binary() {
+        let root = tempfile::tempdir().unwrap();
+        let plugin = with_artifact(b"binary");
+        let stage = || stage_folder(root.path(), plugin.path(), &host());
+        assert_eq!(stage().unwrap_err().code, "artifact_missing");
+        std::fs::write(plugin.path().join("bin/tool"), b"other").unwrap();
+        assert_eq!(stage().unwrap_err().code, "artifact_mismatch");
+
+        std::fs::write(plugin.path().join("bin/tool"), b"binary").unwrap();
+        std::fs::write(plugin.path().join("bin/tool.exe"), b"unchecked").unwrap();
+        let staged = stage().unwrap();
+        let manifest = Manifest::read(plugin.path()).unwrap();
+        std::fs::remove_file(plugin.path().join("bin/tool")).unwrap();
+        std::fs::remove_file(plugin.path().join("bin/tool.exe")).unwrap();
+        assert_eq!(
+            staged.content_hash,
+            hash::plugin_hash(plugin.path(), &manifest).unwrap(),
+            "the hash is the same without the binaries"
+        );
+        let approved = staged.fingerprint.clone();
+        let installed = staged.commit(&approved).unwrap();
+        assert!(!installed.root.join("bin/tool.exe").exists());
+        use std::os::unix::fs::PermissionsExt;
+        let tool = installed.root.join("bin/tool");
+        assert_eq!(
+            std::fs::metadata(&tool).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+        let lock = Lockfile::read(root.path()).unwrap();
+        assert_eq!(
+            lock.plugins["local.tool"].artifacts[current_target()],
+            hash::sha256_hex(b"binary")
+        );
+
+        // The tree hash skips it, so the rehash checks it on its own.
+        let load = || {
+            crate::discovery::discover(root.path(), &[], &host(), crate::discovery::Verify::Rehash)
+                .remove(0)
+                .loaded
+        };
+        load().unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&tool, b"swapped").unwrap();
+        assert_eq!(load().unwrap_err().code, "artifact_mismatch");
+    }
+
+    #[test]
+    fn an_unpinned_binary_cannot_hide_on_an_artifact_path() {
+        let plugin = with_artifact(b"binary");
+        let path = plugin.path().join("socode-plugin.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = text.replace(
+            "bin/tool.exe\"}",
+            "bin/tool.exe\",\"linux-x64\":\"bin/tool\"}",
+        );
+        std::fs::write(&path, text).unwrap();
+        let error = inspect(plugin.path(), &host()).unwrap_err();
+        assert!(error.message.contains("its own path"), "{error}");
+    }
+
+    #[test]
+    fn cleaning_leaves_an_install_in_progress_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let busy = root.path().join(STAGING_DIR).join("busy");
+        std::fs::create_dir_all(&busy).unwrap();
+        clean_staging(root.path());
+        assert!(busy.exists());
+        let old = std::time::SystemTime::now() - 2 * STALE_STAGING;
+        std::fs::File::open(&busy)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        clean_staging(root.path());
+        assert!(!busy.exists());
     }
 }

@@ -108,7 +108,7 @@ parking_lot = "0.12"
 # The app's crates resolve as one workspace.
 [workspace]
 resolver = "2"
-members = [".", "../socode-core", "../socode-cef", "../socode-browser", "../socode-ai", "../socode-plugins", "../socode-emulator"]
+members = [".", "../socode-core", "../socode-cef", "../socode-browser", "../socode-ai", "../socode-plugins", "../socode-catalog", "../socode-emulator"]
 
 [workspace.package]
 version = "0.1.21"

@@ -261,6 +261,15 @@ pub fn seal(payload: &[u8], private_keys: &[&[u8]]) -> Result<Vec<u8>> {
     serde_json::to_vec(&envelope).map_err(|e| Error::new("io", e.to_string()))
 }
 
+/// A new key pair: the PKCS#8 private key and its public key. For the
+/// people who hold root keys and for tests; the app never makes one.
+pub fn generate_key() -> Result<(Vec<u8>, PublicKey)> {
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+        .map_err(|_| Error::new("io", "the system gave no random bytes"))?;
+    let public = public_key_of(pkcs8.as_ref())?;
+    Ok((pkcs8.as_ref().to_vec(), public))
+}
+
 /// The public key of a PKCS#8 Ed25519 private key.
 pub fn public_key_of(pkcs8: &[u8]) -> Result<PublicKey> {
     let pair = Ed25519KeyPair::from_pkcs8(pkcs8)
@@ -272,12 +281,8 @@ pub fn public_key_of(pkcs8: &[u8]) -> Result<PublicKey> {
 pub(crate) mod testing {
     use super::*;
 
-    /// A fresh key pair: PKCS#8 private key and its public key.
     pub fn key() -> (Vec<u8>, PublicKey) {
-        let rng = ring::rand::SystemRandom::new();
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
-        let public = public_key_of(pkcs8.as_ref()).unwrap();
-        (pkcs8.as_ref().to_vec(), public)
+        generate_key().unwrap()
     }
 }
 

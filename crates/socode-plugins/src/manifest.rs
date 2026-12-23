@@ -529,9 +529,17 @@ impl Manifest {
                 if targets.is_empty() {
                     return Err(Error::invalid("main lists no targets"));
                 }
+                let artifacts = self.artifact_paths();
                 for (target, path) in targets {
                     check_target(target)?;
                     check_relative_path(path)?;
+                    // The content hash skips artifact paths, so a binary
+                    // shipped in the tree must not share one.
+                    if artifacts.contains(path.as_str()) && !self.artifacts.contains_key(target) {
+                        return Err(Error::invalid(format!(
+                            "main for {target} is also the path of a downloaded artifact; give it its own path"
+                        )));
+                    }
                 }
                 Ok(())
             }
@@ -600,8 +608,17 @@ impl Manifest {
         }
         match &self.main {
             Some(Main::Path(path)) => files.push((path, false)),
+            // Binaries that are release assets are not in the tree until
+            // an install downloads them (packaging.md §7).
             Some(Main::Targets(targets)) => {
-                files.extend(targets.values().map(|p| (p.as_str(), false)))
+                let artifacts = self.artifact_paths();
+                files.extend(
+                    targets
+                        .values()
+                        .map(String::as_str)
+                        .filter(|path| !artifacts.contains(path))
+                        .map(|path| (path, false)),
+                )
             }
             None => {}
         }
@@ -626,6 +643,24 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+
+    /// The release asset `target` runs, with the path in the tree it goes to.
+    pub fn artifact_for(&self, target: &str) -> Option<(&str, &Artifact)> {
+        let artifact = self.artifacts.get(target)?;
+        match self.main.as_ref()? {
+            Main::Targets(targets) => Some((targets.get(target)?, artifact)),
+            Main::Path(_) => None,
+        }
+    }
+
+    /// Paths `main` gives to binaries that are release assets. They are left
+    /// out of the content hash; their SHA-256 in `artifacts` pins them.
+    pub fn artifact_paths(&self) -> std::collections::BTreeSet<&str> {
+        self.artifacts
+            .keys()
+            .filter_map(|target| self.artifact_for(target).map(|(path, _)| path))
+            .collect()
     }
 
     /// The binary or entry file to start on this machine, if any.

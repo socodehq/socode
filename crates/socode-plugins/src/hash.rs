@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Result};
+use crate::manifest::Main;
+use crate::{Error, Manifest, Result};
 
 const DOMAIN: &[u8] = b"socode-plugin-tree-v1\0";
 
@@ -139,6 +140,33 @@ fn relative_path(root: &Path, path: &Path) -> Result<String> {
 pub fn tree_hash(root: &Path, binaries: &[&str]) -> Result<String> {
     let files = list_files(root, binaries)?;
     hash_files(root, &files)
+}
+
+/// The content hash of a plugin: its tree without the binaries that are
+/// release assets, which `artifacts` in the (hashed) manifest pins by their
+/// own SHA-256. The same plugin therefore hashes the same before and after
+/// its binary is downloaded, on every target.
+pub fn plugin_hash(root: &Path, manifest: &Manifest) -> Result<String> {
+    let artifacts = manifest.artifact_paths();
+    let mut files = list_files(root, &binary_paths(manifest))?;
+    files.retain(|file| !artifacts.contains(file.path.as_str()));
+    hash_files(root, &files)
+}
+
+/// The native binaries `main` names, which have their own size limit.
+pub fn binary_paths(manifest: &Manifest) -> Vec<&str> {
+    match &manifest.main {
+        Some(Main::Targets(targets)) => targets.values().map(String::as_str).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The SHA-256 of one file, lowercase hex, read in pieces.
+pub fn file_sha256(path: &Path) -> Result<String> {
+    let mut file = std::fs::File::open(path).map_err(|e| Error::io(path.display(), e))?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher).map_err(|e| Error::io(path.display(), e))?;
+    Ok(hex(&hasher.finalize()))
 }
 
 /// Hashes an already listed tree. Fails if a file changed size while read.

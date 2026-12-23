@@ -159,6 +159,9 @@ pub struct Release {
     /// dropped when parsing.
     #[serde(default)]
     pub artifacts: BTreeMap<String, ArtifactRef>,
+    /// Package and unpacked sizes, without the binary of a target.
+    #[serde(default)]
+    pub size: Option<Size>,
     pub minimum_socode: String,
     #[serde(default)]
     pub plugin_api: Option<u32>,

@@ -6738,6 +6738,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "socode-catalog"
+version = "0.1.21"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "socode-plugins",
+ "tempfile",
+]
+
+[[package]]
 name = "socode-cef"
 version = "0.1.21"
 dependencies = [
@@ -6911,7 +6922,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tar",
  "tempfile",
+ "zstd",
 ]
 
 [[package]]
