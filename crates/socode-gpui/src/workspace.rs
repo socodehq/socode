@@ -366,6 +366,11 @@ pub(crate) struct Workspace {
     /// The built-in tabs taken out of the right panel's strip from its menu.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub right_panel_hidden: Vec<crate::right_panel::RightTab>,
+    /// Where the sidebar, tool panels, corner buttons and terminal icon live.
+    /// Absent in older saved workspaces; restored from the `right_panel_*`
+    /// fields above when missing.
+    #[serde(default)]
+    pub panel_places: crate::shell::panel_places::PanelPlaces,
     /// Last desktop source values, used to reconcile subsequent desktop changes
     /// while retaining deliberate native project and preference edits.
     pub desktop_project_preferences: Option<serde_json::Value>,
@@ -786,6 +791,7 @@ impl Default for Workspace {
             browser_isolated_projects: Default::default(),
             right_panel_strip: Vec::new(),
             right_panel_hidden: Vec::new(),
+            panel_places: crate::shell::panel_places::PanelPlaces::default(),
             desktop_project_preferences: None,
             desktop_workspace_snapshot: None,
             desktop_preferences_metadata: None,
@@ -1202,6 +1208,21 @@ impl Workspace {
             .clamp(crate::right_panel::WIDTH_MIN, crate::right_panel::WIDTH_MAX)
             .round();
         state.right_panel_tabs = crate::right_panel::RightTab::normalize(&state.right_panel_tabs);
+        let has_panel_places = saved
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .is_some_and(|value| value.get("panel_places").is_some());
+        if has_panel_places {
+            state.panel_places.normalize();
+            state.sync_right_panel_from_places();
+        } else {
+            state.panel_places = crate::shell::panel_places::PanelPlaces::from_legacy(
+                state.right_panel_open,
+                state.right_panel_tab,
+                state.right_panel_width,
+                &state.right_panel_tabs,
+                &state.right_panel_strip,
+            );
+        }
         state
             .reviews
             .retain(|id, review| known.contains(id) && !review.tabs.is_empty());
@@ -1296,7 +1317,19 @@ impl Workspace {
 
     /// The JSON to save. Project app tabs are moved into `project_apps` for
     /// the write and put back where they were afterwards.
+    /// Mirrors the right panel's state from `panel_places` into the legacy
+    /// `right_panel_*` fields so older builds and existing callers stay in sync.
+    pub(crate) fn sync_right_panel_from_places(&mut self) {
+        use crate::shell::panel_places::PanelSide;
+        self.right_panel_open = self.panel_places.is_open(PanelSide::Right);
+        self.right_panel_width = self.panel_places.width(PanelSide::Right);
+        self.right_panel_tab = self.panel_places.legacy_right_tab();
+        self.right_panel_tabs = self.panel_places.legacy_right_tabs();
+        self.right_panel_strip = self.panel_places.raw_order(PanelSide::Right).to_vec();
+    }
+
     pub fn saved_json(&mut self) -> String {
+        self.sync_right_panel_from_places();
         let mut apps = ProjectApps::default();
         let slot = |tab: &TitleTab, slot: usize, scope: &str| match tab {
             TitleTab::ProjectApp { view, project } => Some(ProjectAppSlot {
@@ -4049,5 +4082,79 @@ mod tests {
         }
         assert_eq!(state.prune_emulator_panes(), vec![-2]);
         assert!(state.emulator_panes.contains_key(&-3));
+    }
+
+    #[test]
+    fn panel_places_loads_legacy_state_and_roundtrips_changed_layout() {
+        use crate::right_panel::RightTab;
+        use crate::shell::panel_places::{CornerButton, PanelSide, TOOL_FILES, TOOL_GRAPH};
+
+        // Older saved state without `panel_places`: loads as defaults while
+        // keeping its right-panel tab, order, strip, open state and width.
+        let legacy = r#"{
+            "right_panel_open": true,
+            "right_panel_tab": "graph",
+            "right_panel_width": 360.0,
+            "right_panel_tabs": ["worktrees", "graph", "files"],
+            "right_panel_strip": ["worktrees", "code-outline", "graph", "files"]
+        }"#;
+        let restored = Workspace::restore(Some(legacy), &[], "/work");
+        assert_eq!(restored.panel_places.sidebar_side(), PanelSide::Left);
+        assert!(restored.panel_places.is_open(PanelSide::Right));
+        assert!(!restored.panel_places.is_open(PanelSide::Left));
+        assert_eq!(restored.panel_places.width(PanelSide::Right), 360.);
+        assert_eq!(
+            restored.panel_places.selected(PanelSide::Right),
+            Some(TOOL_GRAPH)
+        );
+        assert_eq!(
+            restored
+                .panel_places
+                .visible_tabs(PanelSide::Right, &["code-outline"], &[]),
+            ["worktrees", "code-outline", "graph", "files"]
+        );
+        assert!(restored.right_panel_open);
+        assert_eq!(restored.right_panel_tab, RightTab::Graph);
+        assert_eq!(restored.right_panel_width, 360.);
+
+        // Changed layout survives save and load.
+        let mut changed = restored;
+        changed.panel_places.set_sidebar_side(PanelSide::Right);
+        changed.panel_places.set_terminal_bar_side(PanelSide::Left);
+        changed.panel_places.set_width(PanelSide::Left, 310.);
+        changed
+            .panel_places
+            .move_tool(TOOL_FILES, PanelSide::Left, None, true, &[], &[]);
+        changed
+            .panel_places
+            .set_open(PanelSide::Left, true, &[], &[]);
+        changed
+            .panel_places
+            .move_button(CornerButton::Search, PanelSide::Left, None, &[]);
+        let json = changed.saved_json();
+        let reloaded = Workspace::restore(Some(&json), &[], "/work");
+        assert_eq!(reloaded.panel_places.sidebar_side(), PanelSide::Right);
+        assert_eq!(reloaded.panel_places.terminal_bar_side(), PanelSide::Left);
+        assert!(reloaded.panel_places.is_open(PanelSide::Left));
+        assert!(reloaded.panel_places.is_open(PanelSide::Right));
+        assert_eq!(reloaded.panel_places.width(PanelSide::Left), 310.);
+        assert_eq!(reloaded.panel_places.width(PanelSide::Right), 360.);
+        assert_eq!(reloaded.panel_places.side_of(TOOL_FILES), PanelSide::Left);
+        assert_eq!(
+            reloaded.panel_places.selected(PanelSide::Left),
+            Some(TOOL_FILES)
+        );
+        assert_eq!(
+            reloaded.panel_places.selected(PanelSide::Right),
+            Some(TOOL_GRAPH)
+        );
+        assert_eq!(
+            reloaded.panel_places.buttons_on(PanelSide::Left),
+            [CornerButton::Search]
+        );
+        assert_eq!(
+            reloaded.panel_places.buttons_on(PanelSide::Right),
+            [CornerButton::DiffStat, CornerButton::PanelToggle]
+        );
     }
 }

@@ -81,6 +81,7 @@ mod notifications;
 mod onboard;
 mod orchestration;
 mod overlay_window;
+pub(crate) mod panel_places;
 mod picker_preferences;
 mod pinned_tabs;
 mod plugin_agents;

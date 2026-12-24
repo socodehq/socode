@@ -88,7 +88,7 @@ impl Serialize for RightTab {
     }
 }
 impl RightTab {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Files => "Explorer",
             Self::Changes => "Changes",
@@ -98,7 +98,7 @@ impl RightTab {
         }
     }
     /// The name the strip's saved order knows the tab by.
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Files => "files",
             Self::Changes => "changes",
