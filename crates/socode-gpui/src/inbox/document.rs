@@ -17,7 +17,7 @@ enum Row {
     Image { url: String, alt: String },
 }
 
-pub(super) struct InboxDocument {
+pub(crate) struct InboxDocument {
     rows: Vec<Row>,
     layout: Option<Measurements>,
     #[cfg(test)]
@@ -29,7 +29,7 @@ pub(super) struct InboxDocument {
 }
 
 impl InboxDocument {
-    pub(super) fn new(text: String, cwd: PathBuf, _: &mut Context<Self>) -> Self {
+    pub(crate) fn new(text: String, cwd: PathBuf, _: &mut Context<Self>) -> Self {
         let mut spans = Vec::new();
         let mut open: Option<(usize, String, String)> = None;
         for (event, range) in Parser::new_ext(&text, Options::all()).into_offset_iter() {
@@ -340,13 +340,13 @@ impl InboxDocument {
     }
 }
 
-pub(super) struct DocumentElement {
+pub(crate) struct DocumentElement {
     document: Entity<InboxDocument>,
     width: Pixels,
     limit: Option<Pixels>,
 }
 impl DocumentElement {
-    pub(super) fn new(
+    pub(crate) fn new(
         document: Entity<InboxDocument>,
         width: Pixels,
         limit: Option<Pixels>,

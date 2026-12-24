@@ -15,7 +15,7 @@ is the detail.
 | Right panel tab | `panels` with `"area": "right"` | a tab in the right panel strip (`panel_tabs`, stored by string key like `ExtraTab`) | while the tab is open |
 | Dock tab | `panels` with `"area": "dock"` | a tab in the terminal dock (`code_shell::dock::add_tab`) | while the tab is open |
 | Title tab | `panels` with `"area": "tab"` | a tab in a tab group, splittable like any pane | while the tab is open; reopened on restart from its side record |
-| Settings page | `settings` | Settings → Plugins → the plugin's page | drawn by the host from the declared settings; no tree |
+| Settings page | `settings` | Plugins → Installed → the plugin's settings | drawn by the host from the declared settings; no tree |
 | Status item | `statusItems` | a row in the footer's one "Plugins" chip (`code_shell::chips`), with the plugin's name | text, tone and command; updated with `statusItem.update` |
 | Dialog | `ui.dialog` host method | a modal over the view that opened it | until the plugin closes it or the user dismisses it |
 | Confirm | `ui.confirm` host method | a modal with fixed host wording around the plugin's text | resolves `{ confirmed }` |

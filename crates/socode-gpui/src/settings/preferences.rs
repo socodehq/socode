@@ -227,6 +227,8 @@ pub(crate) struct Preferences {
     pub mono_menu_bar_icon: bool,
     // Keep computer awake: "on", "agent" (while an agent works) or "off".
     pub keep_awake: String,
+    /// The footer has the Plugins button.
+    pub footer_plugins: bool,
     // Archive
     pub show_archived: bool,
     // Keybindings: a changed shortcut, or `None` for a disabled one.
@@ -357,6 +359,7 @@ impl Default for Preferences {
             rail_monos_pinned: false,
             mono_menu_bar_icon: true,
             keep_awake: "off".into(),
+            footer_plugins: true,
             show_archived: false,
             keybindings: HashMap::new(),
         }
@@ -457,6 +460,9 @@ impl Default for LegacySidebar {
 }
 
 impl Preferences {
+    /// The hue and saturation of the theme SOCode comes with.
+    pub(crate) const OWN_TINT: (u32, u32) = (217, 37);
+
     /// What a fresh install starts with, and what Restore defaults returns
     /// to. `Default` keeps the baseline that tests and older saves rely on.
     pub(crate) fn fresh_install() -> Self {
@@ -467,8 +473,8 @@ impl Preferences {
             terminal_scrollback: 100_000,
             terminal_copy_on_select: true,
             workspace_theme: "harbor".into(),
-            theme_hue: 217,
-            theme_saturation: 37,
+            theme_hue: Self::OWN_TINT.0,
+            theme_saturation: Self::OWN_TINT.1,
             theme_dark_lightness: 7,
             ui_scale: 90,
             show_excluded_files: true,

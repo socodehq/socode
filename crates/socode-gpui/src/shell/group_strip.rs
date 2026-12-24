@@ -1750,7 +1750,12 @@ impl Shell {
 
     /// Creates a file from a plugin's template in the working copy's root
     /// (`drawing.excalidraw`, then `drawing-2.excalidraw`, …) and opens it.
-    fn new_plugin_file(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_plugin_file(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(new_file) = cx.try_global::<crate::plugins::Plugins>().and_then(|p| {
             p.new_files()
                 .into_iter()

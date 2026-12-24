@@ -23,6 +23,7 @@ use socode_plugins::identity::{self, Origin};
 use socode_plugins::install::{self, Staged};
 use socode_plugins::lockfile::{write_atomic, Source as InstalledFrom};
 use socode_plugins::manifest::current_target;
+use socode_plugins::version::Version;
 use socode_plugins::{consent, hash, package, Error, Manifest, Result, Tier};
 
 use crate::plugins::{self, host_version, plugins_root, Plugin};
@@ -40,6 +41,9 @@ const INDEX_SECONDS: i64 = 6 * 60 * 60;
 pub const TICK: Duration = Duration::from_secs(15 * 60);
 
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+/// One icon or screenshot, and all of them together.
+const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_IMAGES_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 /// Roots a client may be behind; one a year is expected.
 const MAX_ROOT_STEPS: usize = 64;
@@ -144,6 +148,52 @@ pub struct Catalog {
     dir: PathBuf,
 }
 
+/// Why a package is downloaded, told to the server so the store's install
+/// numbers count installs and not updates (docs/native/privacy.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    Install,
+    Update,
+    /// The same version again.
+    Repair,
+}
+
+impl Reason {
+    /// Why `version` of `key` would be downloaded, from what is installed.
+    pub fn of(installed: &[Plugin], key: &str, version: &str) -> Self {
+        let have = installed
+            .iter()
+            .find(|p| p.key() == key && p.dev_folder().is_none());
+        match have {
+            None => Self::Install,
+            Some(p) if p.manifest().is_some_and(|m| m.version == version) => Self::Repair,
+            Some(_) => Self::Update,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Install => "install",
+            Self::Update => "update",
+            Self::Repair => "repair",
+        }
+    }
+}
+
+/// An installed plugin the catalog has a newer version of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Update {
+    pub key: String,
+    pub name: String,
+    pub installed: String,
+    /// The newest release this SOCode can run.
+    pub release: Release,
+    /// The access lines the releases after the installed one added, as the
+    /// catalog tells them. [`review`] has the exact answer once the package
+    /// is here.
+    pub new_access: Vec<String>,
+}
+
 /// A release from the catalog, checked and staged, not yet installed.
 pub struct Prepared {
     pub staged: Staged,
@@ -179,6 +229,118 @@ impl Catalog {
     pub fn featured(&self) -> Option<Featured> {
         let payload = std::fs::read(self.dir.join("featured.json")).ok()?;
         Featured::parse(&payload).ok().map(|list| list.value)
+    }
+
+    /// When the list of plugins was last fetched (Unix seconds).
+    pub fn checked_at(&self) -> Option<i64> {
+        self.state()?.checked.get("index.json").copied()
+    }
+
+    /// One plugin's entry as last fetched, for its page while offline.
+    pub fn cached_entry(&self, key: &str) -> Option<PluginEntry> {
+        identity::split_key(key)?;
+        let payload = std::fs::read(self.entry_path(key)).ok()?;
+        Some(PluginEntry::parse(&payload, key).ok()?.value)
+    }
+
+    fn entry_path(&self, key: &str) -> PathBuf {
+        self.dir.join("plugins").join(format!("{key}.json"))
+    }
+
+    /// The installed plugins that came from this catalog and have a newer
+    /// release this SOCode runs. Fetches those plugins' entries.
+    pub fn updates(&self, installed: &[Plugin], now: i64) -> Result<Vec<Update>> {
+        let Some(index) = self.index() else {
+            return Ok(Vec::new());
+        };
+        let mut updates = Vec::new();
+        for plugin in installed {
+            let Location::Installed {
+                source: InstalledFrom::Catalog { catalog, .. },
+            } = &plugin.discovered.location
+            else {
+                continue;
+            };
+            let have = plugin.manifest().map(|m| m.version.clone());
+            let Some(have) = have.filter(|_| *catalog == self.source.url) else {
+                continue;
+            };
+            let listed = index.plugins.iter().find(|s| s.key == plugin.key());
+            if !listed.is_some_and(|summary| newer(&summary.version, &have)) {
+                continue;
+            }
+            let (entry, kills) = self.entry(plugin.key(), now)?;
+            // Not the newest listed, but the newest that runs here.
+            let release = match select(&entry, &Host::current(), &kills) {
+                Compatibility::Ok(release) => release,
+                Compatibility::NeedsNewerSocode {
+                    fallback: Some(release),
+                    ..
+                } => release,
+                _ => continue,
+            };
+            if !newer(&release.version, &have) {
+                continue;
+            }
+            let mut new_access: Vec<String> = Vec::new();
+            for step in entry.releases.iter().rev() {
+                if newer(&step.version, &have) && !newer(&step.version, &release.version) {
+                    for line in &step.access_change {
+                        if !new_access.contains(line) {
+                            new_access.push(line.clone());
+                        }
+                    }
+                }
+            }
+            updates.push(Update {
+                key: plugin.key().to_owned(),
+                name: entry.name.clone(),
+                installed: have,
+                release: release.clone(),
+                new_access,
+            });
+        }
+        Ok(updates)
+    }
+
+    /// An icon or a screenshot of the catalog (`images/<key>/<name>`), kept
+    /// on disk: its name is the hash of its bytes, so it never changes.
+    pub fn image(&self, name: &str) -> Result<PathBuf> {
+        let wrong = || Error::invalid(format!("\"{name}\" is not a catalog image"));
+        let parts: Vec<&str> = name.split('/').collect();
+        let ["images", key, file] = parts[..] else {
+            return Err(wrong());
+        };
+        let (stem, extension) = file.split_once('.').ok_or_else(wrong)?;
+        if identity::split_key(key).is_none()
+            || !stem.bytes().all(|b| b.is_ascii_hexdigit())
+            || stem.len() < 16
+            || !matches!(extension, "svg" | "png" | "jpg" | "jpeg" | "webp" | "gif")
+        {
+            return Err(wrong());
+        }
+        let path = self.dir.join("images").join(key).join(file);
+        if path.is_file() {
+            // The oldest used go first when there are too many.
+            if let Ok(open) = std::fs::File::options().append(true).open(&path) {
+                let _ = open.set_modified(std::time::SystemTime::now());
+            }
+            return Ok(path);
+        }
+        let url = format!("{}{name}", self.source.url);
+        let bytes = fetch(&url, MAX_IMAGE_BYTES, Redirects::Refuse)?
+            .ok_or_else(|| Error::new("not_found", format!("{name} is missing")))?;
+        if !hash::sha256_hex(&bytes).starts_with(stem) {
+            return Err(Error::new(
+                "catalog_mismatch",
+                format!("{name} is not the picture the catalog names"),
+            ));
+        }
+        let parent = path.parent().ok_or_else(wrong)?;
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent.display(), e))?;
+        write_atomic(&path, &bytes)?;
+        trim_images(&self.dir.join("images"), MAX_IMAGES_BYTES);
+        Ok(path)
     }
 
     /// Fetches what is due (the kill list hourly, the rest every 6 hours),
@@ -231,17 +393,33 @@ impl Catalog {
             )));
         }
         self.save(&state)?;
+        let path = self.entry_path(key);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent.display(), e))?;
+        }
+        write_atomic(&path, &payload)?;
         Ok((entry, cached_kills(&self.data_dir)))
     }
 
     /// Downloads and checks a release: `version`, or the newest this SOCode
-    /// can run. Slow (network); needs no database.
-    pub fn prepare(&self, key: &str, version: Option<&str>, now: i64) -> Result<Prepared> {
+    /// can run. `installed` tells an install from an update. Slow
+    /// (network); needs no database.
+    pub fn prepare(
+        &self,
+        key: &str,
+        version: Option<&str>,
+        installed: &[Plugin],
+        now: i64,
+    ) -> Result<Prepared> {
         let (entry, kills) = self.entry(key, now)?;
         let release = pick(&entry, &kills, version)?.clone();
         let name = format!("packages/{key}/{}.tar.zst", release.content_hash);
         let package = fetch(
-            &format!("{}{name}", self.source.url),
+            &format!(
+                "{}{name}?reason={}",
+                self.source.url,
+                Reason::of(installed, key, &release.version).as_str()
+            ),
             package::MAX_PACKAGE_BYTES,
             Redirects::Refuse,
         )?
@@ -440,6 +618,60 @@ fn pick<'a>(
         );
     }
     Ok(release)
+}
+
+/// Whether version `a` is newer than `b`; false when either cannot be read.
+fn newer(a: &str, b: &str) -> bool {
+    match (Version::parse(a), Version::parse(b)) {
+        (Ok(a), Ok(b)) => a > b,
+        _ => false,
+    }
+}
+
+/// Deletes the least recently used pictures until the rest fit `limit`.
+fn trim_images(folder: &Path, limit: u64) {
+    let mut files = Vec::new();
+    for key in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(key.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if let Ok(meta) = file.metadata() {
+                files.push((meta.modified().ok(), meta.len(), file.path()));
+            }
+        }
+    }
+    let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
+    files.sort();
+    for (_, size, path) in files {
+        if total <= limit {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total -= size;
+        }
+    }
+}
+
+/// What a prepared release asks for beyond what the user approved: the
+/// lines the update sheet shows. Empty when it needs no review. `None` when
+/// there is nothing approved to compare with (a new install, or one that
+/// still waits for its first review).
+pub fn review(installed: &[Plugin], prepared: &Prepared) -> Option<Vec<String>> {
+    let staged = &prepared.staged;
+    let old = installed.iter().find(|p| {
+        p.key() == staged.key
+            && matches!(
+                &p.discovered.location,
+                Location::Installed { source } if source.identity() == staged.source.identity()
+            )
+    })?;
+    // `state` is Disabled for one the user turned off, approved or not.
+    if old.state != consent::State::Approved {
+        return None;
+    }
+    Some(consent::access_change(old.manifest()?, &staged.manifest))
 }
 
 /// Installs a prepared release. `approved` is the fingerprint the user

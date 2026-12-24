@@ -232,8 +232,8 @@ asking."
 
 ## 7. Development folders
 
-- A folder added with `plugin dev load` or Settings → Plugins → Development
-  folders is trusted once, after a screen that says "Reviewed once. Later
+- A folder added with `plugin dev load` or Plugins → Installed → Add development
+  folder is trusted once, after a screen that says "Reviewed once. Later
   code edits run without asking."
 - Its fingerprint uses `devpath:` instead of `content:` (§4). Adding a
   capability, scope, hook or any other access-growth item in the folder asks

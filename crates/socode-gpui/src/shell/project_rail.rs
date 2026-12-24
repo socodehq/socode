@@ -1241,6 +1241,7 @@ impl Shell {
                                 workspace::AppView::Api => "rail-api",
                                 workspace::AppView::Redis => "rail-redis",
                                 workspace::AppView::Sprint => "rail-sprint",
+                                workspace::AppView::Plugins => "rail-plugins",
                             },
                             view.label(),
                             glyph,

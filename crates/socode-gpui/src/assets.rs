@@ -202,6 +202,17 @@ impl AssetSource for Assets {
    "socode.png"=>include_bytes!("../assets/socode.png"),
    // The onboarding: the app icon and the welcome page's backdrop.
    "app-icon-dark.png"=>include_bytes!("../assets/app-icon-dark.png"),
+   // The Plugins screen's artwork (plugin_store/style.rs).
+   // SOCode as an author: its mark cut to the tile, and the official seal.
+   "store-mark.svg"=>include_bytes!("../assets/store-mark.svg"),
+   "store-light.webp"=>include_bytes!("../assets/store-light.webp"),
+   "store-check.svg"=>include_bytes!("../assets/store-check.svg"),
+   "store-hero-dark.webp"=>include_bytes!("../assets/store-hero-dark.webp"),
+   "store-hero-light.webp"=>include_bytes!("../assets/store-hero-light.webp"),
+   "store-violet.webp"=>include_bytes!("../assets/store-violet.webp"),
+   "store-green.webp"=>include_bytes!("../assets/store-green.webp"),
+   "store-amber.webp"=>include_bytes!("../assets/store-amber.webp"),
+   "store-blue.webp"=>include_bytes!("../assets/store-blue.webp"),
    "onboarding-welcome.jpg"=>include_bytes!("../assets/onboarding-welcome.jpg"),
    "codex.svg"=>include_bytes!("../assets/codex.svg"),
    "codex-glyph.svg"=>include_bytes!("../assets/codex-glyph.svg"),

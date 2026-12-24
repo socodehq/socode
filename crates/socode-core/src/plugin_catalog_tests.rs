@@ -37,7 +37,8 @@ fn serve(www: PathBuf) -> String {
                 line.clear();
             }
             let path = request.split(' ').nth(1).unwrap_or("/").to_owned();
-            let (status, body) = match std::fs::read(www.join(&path[1..])) {
+            let (status, body) = match std::fs::read(www.join(path[1..].split('?').next().unwrap()))
+            {
                 Ok(body) => ("200 OK", body),
                 Err(_) => ("404 Not Found", Vec::new()),
             };
@@ -157,6 +158,14 @@ impl World {
         let www = self.path("www");
         let n = self.builds.get();
         self.builds.set(n + 1);
+        let counts = [(
+            "socode.night".to_owned(),
+            socode_catalog::Counts {
+                installs: 12,
+                installs7d: 3,
+            },
+        )]
+        .into();
         let out = self.path(&format!("build-{n}"));
         let previous = www.exists().then_some(www.as_path());
         build(&Build {
@@ -169,6 +178,7 @@ impl World {
             commit: "4be1c0d2a8f0e6c3b1a9d7e5f3c1b9a7d5e3f1c9",
             reviewer: None,
             verified: &[],
+            counts: &counts,
             now,
         })
         .unwrap();
@@ -181,7 +191,8 @@ impl World {
     }
 
     fn install(&self, key: &str, version: Option<&str>, now: i64) -> Result<Outcome> {
-        let prepared = self.catalog().prepare(key, version, now)?;
+        let installed = plugins::load(&self.store, Verify::Lockfile);
+        let prepared = self.catalog().prepare(key, version, &installed, now)?;
         finish(&self.store, prepared, None)
     }
 
@@ -359,4 +370,144 @@ fn a_rotated_root_is_followed() {
     let catalog = Catalog::new(world.source.clone(), fresh.path());
     catalog.refresh(NOW + DAY, true).unwrap();
     assert_eq!(catalog.state().unwrap().trust.root.serial, 2);
+}
+
+#[test]
+fn the_store_page_works_from_what_was_fetched() {
+    let world = World::new();
+    let catalog = world.catalog();
+    assert!(catalog.checked_at().is_none());
+    assert!(catalog.refresh(NOW, false).unwrap());
+    assert_eq!(catalog.checked_at(), Some(NOW));
+    let summary = catalog.index().unwrap().plugins.remove(0);
+    assert_eq!((summary.installs, summary.installs_7d), (12, 3));
+
+    assert!(catalog.cached_entry("socode.night").is_none());
+    let (entry, _) = catalog.entry("socode.night", NOW).unwrap();
+    assert_eq!(entry.license.as_deref(), Some("MIT"));
+    let added = socode_plugins::catalog::adds(&entry.contributions);
+    assert_eq!(added[0].title, "Night");
+    let icon = entry.icon.clone().unwrap();
+    let picture = catalog.image(&icon).unwrap();
+    assert_eq!(std::fs::read(&picture).unwrap(), b"<svg/>");
+
+    // Offline, both still answer.
+    std::fs::remove_dir_all(world.path("www")).unwrap();
+    assert_eq!(catalog.cached_entry("socode.night").unwrap(), entry);
+    assert_eq!(catalog.image(&icon).unwrap(), picture);
+}
+
+#[test]
+fn only_the_catalogs_own_pictures_are_fetched() {
+    let world = World::new();
+    let catalog = world.catalog();
+    for name in [
+        "../secrets/key.png",
+        "images/socode.night/../../state.json",
+        "images/socode.night/readme.md",
+        "images/not a key/0123456789abcdef.png",
+        "https://example.com/images/socode.night/0123456789abcdef.png",
+    ] {
+        assert_eq!(
+            catalog.image(name).unwrap_err().code,
+            "plugin_invalid",
+            "{name}"
+        );
+    }
+    // Other bytes under a name the catalog gave.
+    let name = "images/socode.night/0123456789abcdef.png";
+    world.write(&format!("www/{name}"), b"not the picture");
+    assert_eq!(catalog.image(name).unwrap_err().code, "catalog_mismatch");
+}
+
+#[test]
+fn old_pictures_go_when_there_are_too_many() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("socode.night");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (ix, name) in ["old", "newer", "newest"].iter().enumerate() {
+        let path = folder.join(name);
+        std::fs::write(&path, [0; 10]).unwrap();
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(1000 + ix as u64);
+        let file = std::fs::File::options().append(true).open(&path).unwrap();
+        file.set_modified(at).unwrap();
+    }
+    trim_images(dir.path(), 20);
+    assert!(!folder.join("old").exists());
+    assert!(folder.join("newer").exists() && folder.join("newest").exists());
+}
+
+#[test]
+fn updates_say_what_they_add_before_they_install() {
+    let world = World::new();
+    let key = "socode.helper";
+    world.command("1.0.0", "script");
+    world.publish(NOW + 1);
+    world.install(key, None, NOW + 1).unwrap();
+    let load = || plugins::load(&world.store, Verify::Lockfile);
+    assert!(!load()[0].reviewed);
+    let fingerprint = world.installed(key).fingerprint().unwrap().to_owned();
+    plugins::approve(&world.store, key, &fingerprint).unwrap();
+    assert!(load()[0].reviewed);
+
+    let catalog = world.catalog();
+    catalog.refresh(NOW + 1, true).unwrap();
+    assert!(catalog.updates(&load(), NOW + 1).unwrap().is_empty());
+
+    world.command("1.0.1", "script");
+    world.publish(NOW + 2);
+    world.command("1.1.0", "native");
+    world.publish(NOW + 3);
+    catalog.refresh(NOW + 3, true).unwrap();
+    let updates = catalog.updates(&load(), NOW + 3).unwrap();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].installed, "1.0.0");
+    assert_eq!(updates[0].release.version, "1.1.0");
+    assert!(!updates[0].new_access.is_empty());
+
+    let quiet = catalog
+        .prepare(key, Some("1.0.1"), &load(), NOW + 3)
+        .unwrap();
+    assert_eq!(review(&load(), &quiet), Some(Vec::new()));
+    let more = catalog.prepare(key, None, &load(), NOW + 3).unwrap();
+    assert!(!review(&load(), &more).unwrap().is_empty());
+    // Allowed on the sheet: on at once.
+    let fingerprint = more.staged.fingerprint.clone();
+    assert!(
+        finish(&world.store, more, Some(&fingerprint))
+            .unwrap()
+            .approved
+    );
+    assert!(world.installed(key).active());
+}
+
+#[test]
+fn a_download_says_why() {
+    let world = World::new();
+    let key = "socode.night";
+    let reason = |version: &str| {
+        let installed = plugins::load(&world.store, Verify::Lockfile);
+        Reason::of(&installed, key, version)
+    };
+    assert_eq!(reason("1.0.0"), Reason::Install);
+    world.install(key, None, NOW).unwrap();
+    assert_eq!(reason("1.0.0"), Reason::Repair);
+    assert_eq!(reason("1.1.0"), Reason::Update);
+}
+
+#[test]
+fn plugins_update_by_themselves_only_when_told_to() {
+    let world = World::new();
+    let store = &world.store;
+    assert!(!plugins::auto_update(store));
+    plugins::set_auto_update(store, true).unwrap();
+    assert!(plugins::auto_update(store));
+    assert_eq!(plugins::plugin_auto_update(store, "socode.night"), None);
+    plugins::set_plugin_auto_update(store, "socode.night", Some(false)).unwrap();
+    assert_eq!(
+        plugins::plugin_auto_update(store, "socode.night"),
+        Some(false)
+    );
+    plugins::uninstall(store, "socode.night").unwrap();
+    assert_eq!(plugins::plugin_auto_update(store, "socode.night"), None);
 }

@@ -62,9 +62,9 @@ socode-gpui plugin validate examples/plugins/dracula-theme
 socode-gpui plugin install examples/plugins/dracula-theme
 ```
 
-Then Settings → Plugins lists it (press Reload if the app was running), and
+Then Plugins → Installed lists it (press Reload plugins if the app was running), and
 Settings → Appearance → Workspace theme offers **Dracula**: app palette,
 editor syntax and terminal colors, in dark and light. A development folder
-(Settings → Plugins → Add development folder…) loads in place and asks to be
+(Plugins → Installed → Add development folder…) loads in place and asks to be
 turned on first. In a development build the CLI uses the development data
 folder; `--data-dir <folder>` picks another.

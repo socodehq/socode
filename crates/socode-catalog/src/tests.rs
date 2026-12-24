@@ -91,6 +91,7 @@ impl Repo {
             commit: "4be1c0d2a8f0e6c3b1a9d7e5f3c1b9a7d5e3f1c9",
             reviewer: None,
             verified: &[],
+            counts: &Default::default(),
             now,
         })
     }

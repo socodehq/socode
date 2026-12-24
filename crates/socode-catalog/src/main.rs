@@ -2,6 +2,7 @@
 //! signed catalog. Used by the store repositories' CI and by the people who
 //! hold root keys; the app does not ship it.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ const USAGE: &str = "usage: socode-catalog <command>
   lint <plugins dir> --shelf official|community
                                     check every plugin; prints all problems
   build <plugins dir> --shelf official|community --catalog <dir> --out <dir> --commit <sha>
-       [--previous <dir>] [--reviewer <login>]
+       [--previous <dir>] [--reviewer <login>] [--counts <counts.json>]
                                     build and sign the catalog; the catalog key (what keygen wrote)
                                     comes from the environment variable SOCODE_CATALOG_KEY";
 
@@ -149,6 +150,7 @@ fn run(args: &[String]) -> Result<Value> {
                 "--commit",
                 "--previous",
                 "--reviewer",
+                "--counts",
             ],
         )?),
         other => Err(usage(&format!("unknown command \"{other}\""))),
@@ -252,6 +254,16 @@ fn build(args: &Args<'_>) -> Result<Value> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(Error::io(verified_file.display(), e)),
     };
+    let counts: BTreeMap<String, catalog::Counts> = match args.one("--counts") {
+        Some(path) => {
+            let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+            let mut file: Value = serde_json::from_slice(&bytes)
+                .map_err(|e| Error::invalid(format!("{path}: {e}")))?;
+            serde_json::from_value(file["plugins"].take())
+                .map_err(|e| Error::invalid(format!("{path}: {e}")))?
+        }
+        None => BTreeMap::new(),
+    };
     let report = catalog::build(&catalog::Build {
         plugins: Path::new(args.first()?),
         shelf: args.shelf()?,
@@ -262,6 +274,7 @@ fn build(args: &Args<'_>) -> Result<Value> {
         commit: args.need("--commit")?,
         reviewer: args.one("--reviewer"),
         verified: &verified,
+        counts: &counts,
         now: now(),
     })?;
     serde_json::to_value(report).map_err(|e| Error::new("io", e.to_string()))

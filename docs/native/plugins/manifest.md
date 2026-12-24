@@ -287,7 +287,7 @@ the host does for the plugin, so both worker tiers may list it.
 
 A plugin that builds on another (calls its services, extends its views)
 names it in `requires`. It runs only while every plugin it requires is on:
-until then it stays off, and its card in Settings → Plugins says "Needs
+until then it stays off, and its row in Plugins → Installed says "Needs
 Base; turn it on first." (the required plugin's name, or its key when it is
 not installed). Turning a required plugin off turns its dependents off with
 it, and turning it back on brings them back. Chains resolve (C requires B

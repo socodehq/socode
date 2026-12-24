@@ -204,6 +204,10 @@ impl Shell {
                         this.open_sprint_board(window, cx);
                     }
                 }
+                SettingsEvent::OpenPlugins => {
+                    this.close_settings(window, cx);
+                    this.open_installed_plugins(window, cx);
+                }
                 SettingsEvent::CheckHarnessUpdates => {
                     let hidden = this.workspace.preferences.hidden_providers.clone();
                     this.notification_state

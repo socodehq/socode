@@ -2,7 +2,7 @@
 //! the native adapters and the desktop app's existing credential files.
 mod avatar;
 mod diff;
-mod document;
+pub(crate) mod document;
 mod pr_meta;
 mod ui;
 pub(crate) use avatar::image as avatar_image;

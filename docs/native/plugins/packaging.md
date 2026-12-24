@@ -184,14 +184,14 @@ A plugin's state is `disabled` if its key is in `plugins.disabled`, else
 
 ### Local folder (install)
 
-`socode-gpui plugin install <dir>` or Settings → Plugins → Add → From a
+`socode-gpui plugin install <dir>` or Plugins → Installed → Install from a
 folder. The folder is copied through the pipeline; later edits to the folder
 do nothing until it is installed again. Publisher `local`.
 
 ### Development folder
 
-`socode-gpui plugin dev load <dir>` or Settings → Plugins → Development
-folders. Nothing is copied; the plugin runs from the folder, a file watcher
+`socode-gpui plugin dev load <dir>` or Plugins → Installed → Add development
+folder. Nothing is copied; the plugin runs from the folder, a file watcher
 (`fs_watch`) reloads it on save, and a development plugin overrides an
 installed one with the same key while loaded. Consent is asked once per
 folder: the fingerprint includes the folder's real path and leaves out the
@@ -253,10 +253,10 @@ plugins) or are release assets:
 
 ## 8. Rollback
 
-The previous version folder is kept. Settings → Plugins → ⋯ → "Roll back to
-x.y.z" moves `current` back after the consent check (rolling back to a
-version with less access never asks; to one with more, it does) and records
-the rollback in the lockfile. Only one step back is possible.
+Plugins → Installed → ⋯ → "Install another version…" goes back to any older
+release the catalog still lists and this SOCode can run. It passes the
+consent check like an update: a version with less access never asks, one with
+more does.
 
 ## 9. Uninstall
 

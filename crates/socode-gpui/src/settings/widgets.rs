@@ -375,6 +375,7 @@ impl SettingsView {
                     | "composer-mascot"
                     | "empty-session-games"
                     | "show-remaining-usage"
+                    | "plugins-footer"
                     | "mask-emails"
                     | "claude-hooks"
                     | "claude-chrome"

@@ -1,0 +1,549 @@
+use std::sync::{Arc, Mutex};
+
+use gpui::{
+    AppContext, Bounds, TestAppContext, VisualTestContext, WindowBounds, WindowHandle,
+    WindowOptions, point, px, size,
+};
+use serde_json::json;
+use socode_core::plugin_catalog::Update;
+use socode_core::plugins::socode_plugins::catalog::types::Release;
+use socode_core::plugins::socode_plugins::catalog::{PluginEntry, Summary};
+use socode_core::store::Store as Database;
+
+use super::discover::{Sort, found};
+use super::installed::what_is_new;
+use super::page::page_text;
+use super::state::{self, Standing, Store};
+use super::{Place, PluginsView, Sheet};
+use crate::settings::{Preferences, palette, theme_options};
+
+const DRACULA: &str = "plugin:local.dracula-theme/dracula";
+
+fn example() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/dracula-theme")
+}
+
+/// An app database whose data folder lists the Dracula example as a
+/// development folder (not yet approved).
+fn store(dir: &std::path::Path) -> crate::runtime::Database {
+    let store = Database::open_monocode(&dir.join("monocode.db")).unwrap();
+    socode_core::plugins::add_dev_folder(&store, &example()).unwrap();
+    Arc::new(Mutex::new(store))
+}
+
+fn window(store: crate::runtime::Database, cx: &mut TestAppContext) -> WindowHandle<PluginsView> {
+    cx.update(|cx| {
+        cx.set_global(Preferences::default());
+        crate::plugins::init(store, cx);
+    });
+    let window = cx.update(|cx| {
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1200.), px(2000.)),
+                ))),
+                ..Default::default()
+            },
+            |_, cx| cx.new(PluginsView::new),
+        )
+        .unwrap()
+    });
+    cx.run_until_parked();
+    window
+}
+
+fn click(visual: &mut VisualTestContext, selector: &'static str) {
+    let at = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"))
+        .center();
+    visual.simulate_click(at, Default::default());
+    visual.run_until_parked();
+}
+
+fn offered() -> bool {
+    theme_options().iter().any(|(id, ..)| id == DRACULA)
+}
+
+fn summary(key: &str, name: &str, risk: &str, category: &str, installs: u64) -> Summary {
+    let (login, author) = match key.starts_with("socode.") {
+        true => ("socode", "SOCode"),
+        false => ("acme", "Acme"),
+    };
+    serde_json::from_value(json!({
+        "key": key, "name": name, "tagline": format!("{name} for tests."),
+        "publisher": {"login": login, "name": author},
+        "shelf": if key.starts_with("socode.") { "official" } else { "community" },
+        "version": "1.2.0", "updatedAt": "2026-12-20T10:00:00Z", "execution": "script",
+        "risk": risk, "categories": [category], "minimumSocode": "0.1.0",
+        "size": {"download": 2048, "installed": 4096}, "installs": installs,
+    }))
+    .unwrap()
+}
+
+fn release(version: &str, minimum: &str) -> Release {
+    serde_json::from_value(json!({
+        "version": version, "contentHash": "a".repeat(64), "execution": "script",
+        "capabilities": [{"kind": "net", "hosts": ["api.acme.dev"], "reason": "Reads your issues."}],
+        "fingerprint": "spf1-test", "minimumSocode": minimum,
+        "publishedAt": "2026-12-20T10:00:00Z",
+        "commit": "a5b040936ba90c723330eb162aa2cd6488fc6fa0",
+    }))
+    .unwrap()
+}
+
+fn entry(s: &Summary) -> PluginEntry {
+    PluginEntry {
+        serial: 1,
+        expires: "2027-01-01T00:00:00Z".into(),
+        key: s.key.clone(),
+        name: s.name.clone(),
+        tagline: s.tagline.clone(),
+        publisher: s.publisher.clone(),
+        shelf: s.shelf,
+        categories: s.categories.clone(),
+        keywords: Vec::new(),
+        icon: None,
+        homepage: None,
+        repository: None,
+        license: Some("MIT".into()),
+        contributions: json!({"commands": [{"id": "open", "title": "Open issue"}]}),
+        releases: vec![release(&s.version, &s.minimum_socode)],
+        readme: "# Title\n\nWords.".into(),
+        changelog: "## 1.2.0\n\n- Faster.".into(),
+        images: Vec::new(),
+    }
+}
+
+fn index() -> Vec<Summary> {
+    vec![
+        summary("acme.issues", "Issues", "network", "productivity", 40),
+        summary("socode.night", "Night", "colors-only", "themes", 90),
+        summary("acme.deploy", "Deploy", "full-access", "cloud", 70),
+    ]
+}
+
+#[gpui::test]
+fn turning_a_theme_plugin_on_offers_its_theme_and_off_removes_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = window(store(dir.path()), cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    click(visual, "plugins-section-installed");
+
+    // Found, waiting for the user: nothing it contributes is live yet.
+    cx.update(|cx| {
+        let plugins = cx.global::<crate::plugins::Plugins>();
+        assert_eq!(plugins.list.len(), 1);
+        assert_eq!(plugins.list[0].key(), "local.dracula-theme");
+        assert!(!plugins.list[0].active());
+    });
+    assert!(!offered());
+
+    // It runs no code, so one click turns it on.
+    click(visual, "plugin-review-local.dracula-theme");
+    assert!(offered());
+    assert!(
+        visual
+            .debug_bounds("plugin-row-local.dracula-theme")
+            .is_some()
+    );
+    click(visual, "plugin-settings-local.dracula-theme");
+    click(visual, "plugin-theme-local.dracula-theme-dracula");
+    cx.update(|cx| assert_eq!(cx.global::<Preferences>().workspace_theme, DRACULA));
+    assert_eq!(palette(DRACULA, false).surface, 0x282a36);
+    assert_eq!(palette(DRACULA, true).surface, 0xfffbeb);
+    assert_eq!(
+        crate::settings::palettes::plugin_ansi(DRACULA, false).unwrap()[1],
+        0xff5555
+    );
+    assert!(visual.debug_bounds("plugins-toast").is_some());
+
+    click(visual, "plugin-switch-local.dracula-theme");
+    assert!(!offered());
+    // An unknown theme id falls back to the default palette.
+    assert_eq!(
+        palette(DRACULA, false).surface,
+        palette("default", false).surface
+    );
+
+    window
+        .update(visual, |view, window, cx| {
+            view.more_action("local.dracula-theme".into(), "forget", window, cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    cx.update(|cx| assert!(cx.global::<crate::plugins::Plugins>().list.is_empty()));
+}
+
+#[gpui::test]
+fn code_is_turned_on_only_after_its_access_was_shown(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = tempfile::tempdir().unwrap();
+    std::fs::write(
+        plugin.path().join("socode-plugin.json"),
+        r#"{"manifestVersion":1,"id":"ops","name":"Ops","version":"1.0.0",
+            "engines":{"socode":">=0.1.0"},"execution":"native","pluginApi":1,
+            "main":"main.py","runtime":"python3",
+            "contributes":{"commands":[{"id":"deploy","title":"Ops: Deploy"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(plugin.path().join("main.py"), "").unwrap();
+    let database = Database::open_monocode(&dir.path().join("monocode.db")).unwrap();
+    socode_core::plugins::add_dev_folder(&database, plugin.path()).unwrap();
+    let window = window(Arc::new(Mutex::new(database)), cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let active = |cx: &mut TestAppContext| {
+        cx.update(|cx| cx.global::<crate::plugins::Plugins>().list[0].active())
+    };
+    click(visual, "plugins-section-installed");
+
+    click(visual, "plugin-review-local.ops");
+    assert!(visual.debug_bounds("plugin-sheet").is_some());
+    assert!(!active(cx), "the sheet only asks");
+    click(visual, "plugin-sheet-cancel");
+    assert!(visual.debug_bounds("plugin-sheet").is_none());
+    assert!(!active(cx));
+
+    click(visual, "plugin-review-local.ops");
+    click(visual, "plugin-sheet-confirm");
+    assert!(active(cx));
+
+    // Off and on again: what was approved has not changed.
+    click(visual, "plugin-switch-local.ops");
+    assert!(!active(cx));
+    click(visual, "plugin-switch-local.ops");
+    assert!(visual.debug_bounds("plugin-sheet").is_none());
+    assert!(active(cx));
+}
+
+#[gpui::test]
+fn discover_leads_to_a_page_and_code_asks_before_it_installs(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = window(store(dir.path()), cx);
+    cx.update(|cx| {
+        let store = cx.global_mut::<Store>();
+        store.index = index();
+        store.checked_at = Some(1);
+        for s in index() {
+            store.entries.insert(s.key.clone(), entry(&s).into());
+        }
+    });
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("plugin-cover-socode.night").is_some());
+
+    // SOCode's own plugins and the community's stand apart.
+    let inside = |visual: &mut VisualTestContext, shelf, card| {
+        let shelf = visual.debug_bounds(shelf).unwrap();
+        shelf.contains(&visual.debug_bounds(card).unwrap().center())
+    };
+    assert!(inside(
+        visual,
+        "plugins-official",
+        "plugin-card-socode.night"
+    ));
+    assert!(inside(
+        visual,
+        "plugins-community",
+        "plugin-card-acme.issues"
+    ));
+    assert!(visual.debug_bounds("plugins-community-empty").is_none());
+
+    // The button on a card asks; it does not open the page under it.
+    click(visual, "plugin-action-acme.issues");
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.place, Place::Discover);
+            assert_eq!(
+                view.sheet,
+                Some(Sheet::Install {
+                    key: "acme.issues".into(),
+                    version: None
+                })
+            );
+        })
+        .unwrap();
+    assert!(visual.debug_bounds("plugin-sheet-confirm").is_some());
+    // What the app's window binds Escape to.
+    visual.dispatch_action(crate::shell::DismissMenu);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("plugin-sheet").is_none());
+
+    click(visual, "plugin-card-acme.issues");
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.place, Place::Plugin("acme.issues".into()))
+        })
+        .unwrap();
+    for tab in [
+        "plugin-tab-adds",
+        "plugin-tab-access",
+        "plugin-tab-changelog",
+    ] {
+        click(visual, tab);
+    }
+    // Its author's card leads to the rest of their plugins.
+    click(visual, "plugin-author-more");
+    assert!(visual.debug_bounds("plugin-card-acme.deploy").is_some());
+    assert!(visual.debug_bounds("plugins-official").is_none());
+    window
+        .update(visual, |view, _, cx| {
+            view.clear_search(cx);
+            view.go(Place::Plugin("acme.issues".into()), cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let (who, facts) = (
+        visual.debug_bounds("plugin-author").unwrap(),
+        visual.debug_bounds("plugin-facts").unwrap(),
+    );
+    assert!(
+        who.bottom() < facts.top(),
+        "the author stands above the facts"
+    );
+    click(visual, "plugins-back");
+    window
+        .update(visual, |view, _, cx| {
+            assert_eq!(view.place, Place::Discover);
+            view.follow(
+                super::links::parse("socode://plugins/acme/issues@1.0.0").unwrap(),
+                cx,
+            );
+            assert_eq!(view.place, Place::Plugin("acme.issues".into()));
+            // An older version is a choice, never an install.
+            assert_eq!(view.sheet, Some(Sheet::Versions("acme.issues".into())));
+        })
+        .unwrap();
+}
+
+#[test]
+fn search_filters_and_orders() {
+    let index = index();
+    let names = |query: &str, category, filter, sort| -> Vec<String> {
+        found(&index, query, category, filter, sort)
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    };
+    let any = None;
+    assert_eq!(
+        names("", None, any, Sort::Installs),
+        ["Night", "Deploy", "Issues"]
+    );
+    assert_eq!(
+        names("", None, any, Sort::Name),
+        ["Deploy", "Issues", "Night"]
+    );
+    assert_eq!(names("acme iss", None, any, Sort::Installs), ["Issues"]);
+    assert_eq!(names("", Some("themes"), any, Sort::Installs), ["Night"]);
+    assert_eq!(
+        names("", None, Some("acme"), Sort::Name),
+        ["Deploy", "Issues"]
+    );
+    assert_eq!(names("", None, Some("socode"), Sort::Name), ["Night"]);
+    assert!(names("fortran", None, any, Sort::Name).is_empty());
+}
+
+#[test]
+fn a_button_says_what_is_possible() {
+    let mut store = Store {
+        index: index(),
+        ..Default::default()
+    };
+    store.index[0].minimum_socode = "99.0.0".into();
+    store.index[2].targets = vec!["plan9-mips".into()];
+    assert_eq!(
+        store.standing("acme.issues", None),
+        Standing::NeedsSocode("99.0.0".into())
+    );
+    assert_eq!(store.standing("acme.deploy", None), Standing::NotForThisMac);
+    assert_eq!(store.standing("socode.night", None), Standing::Available);
+}
+
+#[test]
+fn only_updates_without_new_access_go_on_their_own() {
+    let update = |key: &str, new_access: &[&str]| Update {
+        key: key.into(),
+        name: key.into(),
+        installed: "1.0.0".into(),
+        release: release("1.2.0", "0.1.0"),
+        new_access: new_access.iter().map(|s| s.to_string()).collect(),
+    };
+    let mut store = Store {
+        updates: vec![
+            update("acme.quiet", &[]),
+            update("acme.asks", &["Connect to the hosts listed"]),
+            update("acme.manual", &[]),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        state::quiet_updates(&store, |_| true),
+        ["acme.quiet", "acme.manual"]
+    );
+    // Off until the user turns it on, for all or for one plugin.
+    assert!(state::quiet_updates(&store, |k| store.updates_itself(k)).is_empty());
+    store.auto_update = true;
+    store.own_auto_update.insert("acme.manual".into(), false);
+    assert_eq!(
+        state::quiet_updates(&store, |k| store.updates_itself(k)),
+        ["acme.quiet"]
+    );
+}
+
+#[test]
+fn a_readme_loads_no_pictures_and_repeats_no_title() {
+    assert_eq!(
+        page_text("# Excalidraw\n\nDraw ![a cat](https://evil.example/cat.png) here.\n"),
+        "Draw a cat here.\n"
+    );
+    // Code that only looks like a picture stays.
+    let code = "Use `#![allow(x)]`.\n\n```\n![no](picture)\n```\n";
+    assert_eq!(page_text(code), code);
+    assert_eq!(page_text("Text\n\n# Later\n"), "Text\n\n# Later\n");
+}
+
+#[test]
+fn an_update_quotes_its_own_changelog() {
+    let log = "# Changelog\n\n## 1.2.0\n\n- `Faster` lists.\n- Fixes.\n\n## 1.2.0-beta\n\nOld.\n";
+    assert_eq!(
+        what_is_new(log, "1.2.0").as_deref(),
+        Some("Faster lists. Fixes.")
+    );
+    assert_eq!(what_is_new(log, "1.2.0-beta").as_deref(), Some("Old."));
+    assert_eq!(what_is_new(log, "1.2"), None);
+}
+
+#[test]
+fn the_source_is_the_reviewed_commit() {
+    let night = entry(&summary(
+        "socode.night",
+        "Night",
+        "colors-only",
+        "themes",
+        0,
+    ));
+    assert_eq!(
+        state::source_url(&night).unwrap(),
+        "https://github.com/socodehq/official-plugins/tree/a5b040936ba90c723330eb162aa2cd6488fc6fa0/plugins/night"
+    );
+    let mut bad = night;
+    bad.releases[0].commit = "../../evil".into();
+    assert_eq!(state::source_url(&bad), None);
+}
+
+/// A content-only plugin with a shortcut and a palette alias for Settings,
+/// plus a shortcut on a key the app already uses.
+fn shortcut_plugin() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("socode-plugin.json"),
+        r#"{"manifestVersion":1,"id":"settings-keys","name":"Settings keys","version":"1.0.0",
+            "engines":{"socode":">=0.1.0"},"execution":"data",
+            "contributes":{
+              "keybindings":[
+                {"key":"cmd-alt-shift-y","action":"App: Settings"},
+                {"key":"cmd-,","action":"App: Search"}
+              ],
+              "commands":[{"id":"open-settings","title":"Open SOCode settings","action":"App: Settings"}]
+            }}"#,
+    )
+    .unwrap();
+    dir
+}
+
+fn binding_for(keys: &str, cx: &gpui::App) -> Option<&'static str> {
+    // GPUI prints modifiers in its own order (alt-cmd-shift-y).
+    let keys = keys
+        .split(' ')
+        .map(|k| gpui::Keystroke::parse(k).unwrap().unparse())
+        .collect::<Vec<_>>()
+        .join(" ");
+    cx.key_bindings()
+        .borrow()
+        .bindings()
+        .find(|b| {
+            b.keystrokes()
+                .iter()
+                .map(|k| k.unparse())
+                .collect::<Vec<_>>()
+                .join(" ")
+                == keys
+        })
+        .map(|b| b.action().name())
+}
+
+#[gpui::test]
+fn plugin_shortcuts_add_free_keys_and_aliases_reach_builtin_actions(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = shortcut_plugin();
+    let store = Database::open_monocode(&dir.path().join("monocode.db")).unwrap();
+    // Content-only: approved with the fingerprint discovery computes.
+    socode_core::plugins::add_dev_folder(&store, plugin.path()).unwrap();
+    let found = socode_core::plugins::load(
+        &store,
+        socode_core::plugins::socode_plugins::discovery::Verify::Lockfile,
+    );
+    socode_core::plugins::approve(&store, found[0].key(), found[0].fingerprint().unwrap()).unwrap();
+    let store = Arc::new(Mutex::new(store));
+
+    cx.update(|cx| {
+        crate::shell::bind_keys(cx);
+        crate::settings::apply_keybindings(&Preferences::default(), cx);
+        crate::plugins::init(store, cx);
+    });
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        assert_eq!(
+            binding_for("cmd-alt-shift-y", cx),
+            Some("workspace::OpenSettings")
+        );
+        // The app keeps its own key: the plugin's second shortcut is skipped.
+        assert_eq!(binding_for("cmd-,", cx), Some("workspace::OpenSettings"));
+        let aliases = cx.global::<crate::plugins::Plugins>().aliases();
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].title, "Open SOCode settings");
+        let action = crate::settings::builtin_action(&aliases[0].action, cx).unwrap();
+        assert_eq!(action.name(), "workspace::OpenSettings");
+    });
+
+    // Turned off, its shortcut goes away.
+    cx.update(|cx| crate::plugins::disable("local.settings-keys".into(), cx));
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(binding_for("cmd-alt-shift-y", cx), None));
+}
+
+#[gpui::test]
+fn a_native_plugin_offers_its_commands_and_its_worker_waits_for_use(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = tempfile::tempdir().unwrap();
+    std::fs::write(
+        plugin.path().join("socode-plugin.json"),
+        r#"{"manifestVersion":1,"id":"ops","name":"Ops","version":"1.0.0",
+            "engines":{"socode":">=0.1.0"},"execution":"native","pluginApi":1,
+            "main":"main.py","runtime":"python3",
+            "contributes":{"commands":[{"id":"deploy","title":"Ops: Deploy"},
+                                       {"id":"palette","title":"Palette","action":"App: Command Palette"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(plugin.path().join("main.py"), "").unwrap();
+    let store = Database::open_monocode(&dir.path().join("monocode.db")).unwrap();
+    socode_core::plugins::add_dev_folder(&store, plugin.path()).unwrap();
+    let found = socode_core::plugins::load(
+        &store,
+        socode_core::plugins::socode_plugins::discovery::Verify::Lockfile,
+    );
+    socode_core::plugins::approve(&store, found[0].key(), found[0].fingerprint().unwrap()).unwrap();
+    cx.update(|cx| crate::plugins::init(Arc::new(Mutex::new(store)), cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let commands = cx.global::<crate::plugins::Plugins>().handler_commands();
+        assert_eq!(commands.len(), 1, "aliases are not worker commands");
+        assert_eq!(commands[0].title, "Ops: Deploy");
+        // No status items: nothing starts until a command runs.
+        assert!(!crate::plugin_workers::running("local.ops", cx));
+        assert!(cx.has_global::<crate::plugin_workers::Workers>());
+    });
+}

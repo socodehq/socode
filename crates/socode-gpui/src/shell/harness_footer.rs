@@ -1,19 +1,22 @@
 //! The footer's updates chip: a quiet warning while a newer SOCode, Claude
-//! Code, Codex, … waits, in place of a notification card. Its menu updates
-//! SOCode (download, then restart), one harness or all of them, or dismisses
-//! the lot. SOCode's own card (`app_update`) still asks first; the chip keeps
+//! Code, Codex, … or plugin waits, in place of a notification card. Its menu
+//! updates SOCode (download, then restart), one harness or plugin or all of
+//! them, or dismisses the lot. A plugin update that asks for more access is
+//! never installed from here: it opens its review. SOCode's own card (`app_update`) still asks first; the chip keeps
 //! the offer after its Later.
 use super::*;
 use crate::app_update::{FooterRow, FooterState};
 use crate::notifications::harness_updates::RowView;
+use plugins_footer::PluginState;
 
 const WARNING: u32 = 0xfbbf24;
 
 impl Shell {
     /// Redraws the chip and, when it is open, the menu.
     pub(super) fn harness_updates_changed(&mut self, cx: &mut Context<Self>) {
-        let visible =
-            self.notification_state.harness.read(cx).is_visible() || app_update_row(cx).is_some();
+        let visible = self.notification_state.harness.read(cx).is_visible()
+            || app_update_row(cx).is_some()
+            || !self.plugin_update_rows(cx).is_empty();
         if let Some(open) = self
             .menu
             .as_ref()
@@ -31,20 +34,25 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn harness_updates_menu(&self, cx: &App) -> Vec<MenuItem> {
+    pub(super) fn harness_updates_menu(&self, cx: &mut App) -> Vec<MenuItem> {
         let notice = self.notification_state.harness.read(cx);
         let rows = if notice.is_visible() {
             notice.rows()
         } else {
             Vec::new()
         };
+        let pending = notice.pending_count();
+        let harness_busy = notice.is_busy();
         let app = app_update_row(cx);
+        let plugins = self.plugin_update_rows(cx);
         let updated = rows.iter().any(|(_, r)| matches!(r, RowView::Updated(_)));
-        let heading = match (app.is_some(), rows.len()) {
-            (true, 0) => "SOCode update available",
-            (true, _) => "Updates available",
-            (false, 1) => "Harness update available",
-            (false, _) => "Harness updates available",
+        let heading = match (app.is_some(), rows.len(), plugins.len()) {
+            (true, 0, 0) => "SOCode update available",
+            (false, 1, 0) => "Harness update available",
+            (false, _, 0) => "Harness updates available",
+            (false, 0, 1) => "Plugin update available",
+            (false, 0, _) => "Plugin updates available",
+            _ => "Updates available",
         };
         let mut items = vec![
             MenuItem::Heading(heading.into(), "".into()),
@@ -86,11 +94,39 @@ impl Shell {
                 .into(),
             );
         }
-        let busy = notice.is_busy();
-        if notice.pending_count() > 1 || !busy {
+        for row in &plugins {
+            let mut action =
+                MenuAction::new(format!("plugin:{}", row.key), row.name.clone()).icon("package");
+            if let Some(file) = crate::plugin_store::state::icon_file(&row.key, cx) {
+                action = action.icon_file(file);
+            }
+            let versions = format!("{} → {}", row.installed, row.version);
+            items.push(
+                match &row.state {
+                    PluginState::Pending => action.value(versions).description("Update"),
+                    PluginState::Review => action
+                        .value(versions)
+                        .description("Asks for more access · Review"),
+                    PluginState::Updating => action
+                        .value(versions)
+                        .description("Updating…")
+                        .disabled(true),
+                    PluginState::Updated => action
+                        .description(format!("✓ Updated to {}", row.version))
+                        .disabled(true),
+                    PluginState::Failed(error) => action
+                        .value(versions)
+                        .description(format!("Failed: {error} · Click to retry")),
+                }
+                .into(),
+            );
+        }
+        let pending = pending + plugins.iter().filter(|p| p.state.installs()).count();
+        let busy = harness_busy || plugins.iter().any(|p| p.state == PluginState::Updating);
+        if pending > 1 || !busy {
             items.push(MenuItem::Separator);
         }
-        if notice.pending_count() > 1 {
+        if pending > 1 {
             items.push(
                 MenuAction::new("update-all", "Update all")
                     .icon("refresh-cw")
@@ -114,7 +150,12 @@ impl Shell {
         items
     }
 
-    pub(super) fn run_harness_updates_menu(&mut self, action: &str, cx: &mut Context<Self>) {
+    pub(super) fn run_harness_updates_menu(
+        &mut self,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let harness = self.notification_state.harness.clone();
         if action == "app-update" {
             if let Some(update) = crate::app_update::entity(cx) {
@@ -122,13 +163,17 @@ impl Shell {
             }
         } else if let Some(id) = action.strip_prefix("update:") {
             harness.update(cx, |notice, cx| notice.update_one(id, cx));
+        } else if let Some(key) = action.strip_prefix("plugin:") {
+            self.update_plugin(key, window, cx);
         } else if action == "update-all" {
             harness.update(cx, |notice, cx| notice.update_all(cx));
+            self.update_plugins(cx);
         } else if action == "dismiss" {
             if let Some(update) = crate::app_update::entity(cx) {
                 update.update(cx, |update, cx| update.dismiss_footer(cx));
             }
             harness.update(cx, |notice, cx| notice.dismiss(cx));
+            self.dismiss_plugin_updates(cx);
         }
     }
 
@@ -136,7 +181,8 @@ impl Shell {
     pub(super) fn harness_updates_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let notice = self.notification_state.harness.read(cx);
         let app = app_update_row(cx);
-        if !notice.is_visible() && app.is_none() {
+        let plugins = self.plugin_update_rows(cx);
+        if !notice.is_visible() && app.is_none() && plugins.is_empty() {
             return None;
         }
         let rows = if notice.is_visible() {
@@ -147,12 +193,16 @@ impl Shell {
         let app_busy = app
             .as_ref()
             .is_some_and(|a| matches!(a.state, FooterState::Downloading | FooterState::Installing));
-        let busy = notice.is_busy() || app_busy;
-        let failed = rows.iter().any(|(_, r)| matches!(r, RowView::Failed(_)));
+        let busy = notice.is_busy()
+            || app_busy
+            || plugins.iter().any(|p| p.state == PluginState::Updating);
+        let failed = rows.iter().any(|(_, r)| matches!(r, RowView::Failed(_)))
+            || (plugins.iter()).any(|p| matches!(p.state, PluginState::Failed(_)));
         let waiting = rows
             .iter()
             .filter(|(_, r)| matches!(r, RowView::Pending | RowView::Failed(_)))
             .count()
+            + plugins.iter().filter(|p| p.state.waits()).count()
             + usize::from(app.is_some() && !app_busy);
         let label: SharedString = if busy {
             "Updating…".into()
@@ -169,6 +219,11 @@ impl Shell {
             .chain(
                 rows.iter()
                     .map(|(u, _)| format!("{} {} → {}", u.harness.label(), u.installed, u.latest)),
+            )
+            .chain(
+                plugins
+                    .iter()
+                    .map(|p| format!("{} {} → {}", p.name, p.installed, p.version)),
             )
             .collect::<Vec<_>>()
             .join(", ")

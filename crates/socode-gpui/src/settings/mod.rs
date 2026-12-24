@@ -154,6 +154,8 @@ pub(crate) enum SettingsEvent {
     /// Settings → Integrations "Show Sprint" / "Open Sprint board": the
     /// project in front's sprint, on the mode bar.
     OpenSprint,
+    /// Settings → Plugins: the installed plugins, on the Plugins screen.
+    OpenPlugins,
     Changed(Box<Preferences>),
     Section(Section),
     ChooseBackground,
@@ -337,7 +339,6 @@ pub(crate) struct SettingsView {
     browser_users: pages::UsersState,
     extensions: pages::ExtensionsState,
     /// The plugin whose removal waits for a second click.
-    plugin_confirm_remove: Option<String>,
     /// What "Copy endpoint" last said: copied, or why not.
     browser_endpoint: Option<Result<(), String>>,
     /// "Import from another browser".
@@ -498,7 +499,6 @@ impl SettingsView {
             link_draft: pages::LinkDraft::default(),
             browser_users: pages::UsersState::default(),
             extensions: pages::ExtensionsState::default(),
-            plugin_confirm_remove: None,
             browser_endpoint: None,
             browser_import: pages::ImportPanel::default(),
             _subscriptions: subscriptions,

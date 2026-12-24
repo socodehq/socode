@@ -272,9 +272,9 @@ impl Shell {
     }
 
     /// In Classic with the tree rail, Inbox, Notes and Database open as tabs
-    /// of the current project. Automations stays one global surface.
+    /// of the current project. Automations and Plugins stay global surfaces.
     pub(super) fn project_app_scope(&self, view: AppView) -> bool {
-        self.project_rail_tree_on() && view != AppView::Automations
+        self.project_rail_tree_on() && !matches!(view, AppView::Automations | AppView::Plugins)
     }
 
     /// Opens one of a project's apps, switching to the project first.

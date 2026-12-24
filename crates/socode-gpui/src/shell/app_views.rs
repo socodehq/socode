@@ -91,6 +91,7 @@ impl Shell {
             AppView::Api => self.open_api(window, cx),
             AppView::Redis => self.open_redis(window, cx),
             AppView::Sprint => self.open_sprint_tab(window, cx),
+            AppView::Plugins => self.open_plugins(window, cx),
         }
     }
 
@@ -132,6 +133,9 @@ impl Shell {
             AppView::Sprint => {
                 self.ensure_sprint_board(window, cx);
             }
+            AppView::Plugins => {
+                self.ensure_plugins(cx);
+            }
         }
         true
     }
@@ -161,6 +165,8 @@ impl Shell {
             AppView::Sprint => {
                 self.sync_sprint_board(window, cx);
             }
+            // It follows the store by itself.
+            AppView::Plugins => {}
         }
     }
 
@@ -176,6 +182,7 @@ impl Shell {
             AppView::Sprint => {
                 (self.sprint_board.as_ref()).map(|mode| mode.view.clone().into_any_element())
             }
+            AppView::Plugins => self.plugins.clone().map(IntoElement::into_any_element),
         }
     }
 
@@ -189,6 +196,7 @@ impl Shell {
             AppView::Api => self.api.clone().map(Into::into),
             AppView::Redis => self.redis.clone().map(Into::into),
             AppView::Sprint => (self.sprint_board.as_ref()).map(|mode| mode.view.clone().into()),
+            AppView::Plugins => self.plugins.clone().map(Into::into),
         }
     }
 
@@ -215,12 +223,48 @@ impl Shell {
             Some(AppView::Sprint) => {
                 (self.sprint_board.as_ref()).map(|mode| mode.view.focus_handle(cx))
             }
+            Some(AppView::Plugins) => self.plugins.as_ref().map(|view| view.focus_handle(cx)),
             None => return false,
         };
         if let Some(focus) = focus {
             window.focus(&focus, cx);
         }
         true
+    }
+
+    /// The Plugins screen, made if need be, without showing it.
+    pub(super) fn ensure_plugins(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::plugin_store::PluginsView> {
+        (self.plugins)
+            .get_or_insert_with(|| cx.new(crate::plugin_store::PluginsView::new))
+            .clone()
+    }
+
+    pub(super) fn open_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_app_view(window, cx);
+        self.ensure_plugins(cx);
+        self.show_app_view(AppView::Plugins, window, cx);
+    }
+
+    /// Opens the plugins on this Mac, as Settings → Plugins does.
+    pub(super) fn open_installed_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_plugins(window, cx);
+        self.ensure_plugins(cx)
+            .update(cx, |view, cx| view.show_installed(cx));
+    }
+
+    /// Opens the page a `socode://plugins/…` link names.
+    pub(super) fn follow_plugin_link(
+        &mut self,
+        link: crate::plugin_store::links::Link,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_plugins(window, cx);
+        self.ensure_plugins(cx)
+            .update(cx, |view, cx| view.follow(link, cx));
     }
 
     fn make_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {

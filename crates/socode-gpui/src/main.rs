@@ -102,6 +102,7 @@ mod plugin_buttons;
 mod plugin_dev;
 mod plugin_editors;
 mod plugin_providers;
+mod plugin_store;
 mod plugin_tools;
 mod plugin_views;
 mod plugin_workers;

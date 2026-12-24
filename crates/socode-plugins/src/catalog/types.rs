@@ -202,6 +202,10 @@ pub struct PluginEntry {
     pub icon: Option<String>,
     pub homepage: Option<String>,
     pub repository: Option<String>,
+    pub license: Option<String>,
+    /// The newest version's `contributes`, for [`super::adds`]. Left as
+    /// JSON: a contribution this build does not know must not hide the page.
+    pub contributions: Value,
     pub releases: Vec<Release>,
     pub readme: String,
     pub changelog: String,
@@ -403,6 +407,10 @@ struct RawEntry {
     #[serde(default)]
     repository: Option<String>,
     #[serde(default)]
+    license: Option<String>,
+    #[serde(default)]
+    contributions: Value,
+    #[serde(default)]
     readme: String,
     #[serde(default)]
     changelog: String,
@@ -485,6 +493,8 @@ impl PluginEntry {
                 icon: raw.icon,
                 homepage: raw.homepage,
                 repository: raw.repository,
+                license: raw.license,
+                contributions: raw.contributions,
                 releases: releases.into_iter().map(|(_, r)| r).collect(),
                 readme: raw.readme,
                 changelog: raw.changelog,

@@ -149,7 +149,7 @@ impl Section {
             }
             Section::Monos => "The resident agent beside your tabs, and which projects have one.",
             Section::Plugins => {
-                "Themes and other additions from plugins: what each may do, turning them on and off, and installing them."
+                "Plugins have a screen of their own: the store, what each plugin may do, its settings and its updates."
             }
             Section::Inbox => "Notification preferences for each project's Inbox.",
             Section::Worktrees => "Manage additional worktrees for each project.",
@@ -187,7 +187,7 @@ impl Section {
             Section::Skills => "skill instructions prompt",
             Section::Monos => "mono resident agent mascot claim project title bar",
             Section::Plugins => {
-                "plugin extension addon theme install development folder dracula excalidraw approve enable disable"
+                "plugin extension addon theme store install update development folder dracula excalidraw approve enable disable"
             }
             Section::Inbox => "notifications mute resume sounds banners reminders",
             Section::Worktrees => "git branch worktree working copy project create delete",
@@ -650,6 +650,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Providers,
         "Provider accounts",
         "account sign in login rename remove delete credentials profile usage limit quota exhausted",
+    ),
+    (
+        "plugins-footer",
+        Section::Plugins,
+        "Show Plugins in the footer",
+        "plugin button status bar hide remove bring back",
     ),
     (
         "show-remaining-usage",

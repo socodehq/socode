@@ -884,15 +884,25 @@ impl Shell {
             })
             .flex()
             .items_center()
+            // In a narrow window the usage is cut off, never under the buttons.
             .child(
-                self.usage_footer
-                    .clone()
-                    .cached(StyleRefinement::default().flex_1().min_w_0().h(px(height))),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(height))
+                    .overflow_hidden()
+                    .child(
+                        self.usage_footer
+                            .clone()
+                            .cached(StyleRefinement::default().w_full().h(px(height))),
+                    ),
             )
             .map(|d| {
                 let harness = self.harness_updates_button(cx);
                 let keep_awake = self.keep_awake_button(cx);
                 let memory = self.memory_item();
+                let plugins =
+                    (self.workspace.preferences.footer_plugins).then(|| self.plugins_button(cx));
                 let databases = self.databases_button(cx);
                 let branch = self.git_branch_button(cx);
                 let chips = self.code_chips(cx);
@@ -901,6 +911,7 @@ impl Shell {
                 d.children(harness)
                     .child(keep_awake)
                     .child(memory)
+                    .children(plugins)
                     .children(databases)
                     .children(branch)
                     .children(chips)
@@ -914,7 +925,7 @@ impl Shell {
                     .children(terminal)
             })
     }
-    /// The Memory item, between Keep awake and Databases.
+    /// The Memory item, between Keep awake and Plugins.
     fn memory_item(&self) -> AnyElement {
         div()
             .flex_shrink_0()

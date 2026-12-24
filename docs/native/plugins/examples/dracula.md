@@ -158,8 +158,8 @@ socode-gpui plugin validate ~/Dev/socode-dracula
 socode-gpui plugin dev load ~/Dev/socode-dracula
 ```
 
-`dev load` adds the folder to Settings → Plugins → Development folders (the
-same can be done from that page with "Add folder…"). A `data` plugin needs no
+`dev load` adds the folder to Plugins → Installed (the
+same can be done from that page with "Add development folder…"). A `data` plugin needs no
 review: it is enabled at once. Saving `dracula.json` while the folder is
 loaded reloads the theme in place; an invalid save keeps the last good theme
 and puts the error, with its line and column, on the plugin's card and in

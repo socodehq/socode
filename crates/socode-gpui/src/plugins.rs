@@ -1,6 +1,6 @@
 //! The plugin service's app half: loads plugins off the main thread, turns
 //! what active plugins contribute into the app's registries (P0: themes), and
-//! runs the user's plugin actions from Settings → Plugins. The UI-free half
+//! runs the user's plugin actions from the Plugins screen (`plugin_store`). The UI-free half
 //! is `socode_core::plugins`; the contract is
 //! `docs/native/plugins/design.md`.
 
@@ -9,7 +9,6 @@ use std::path::PathBuf;
 
 use gpui::{App, Global};
 use serde_json::Value;
-use socode_core::plugin_catalog;
 use socode_core::plugins::{
     self, LoadedTheme, Plugin, SettingValues,
     socode_plugins::{
@@ -490,45 +489,7 @@ pub(crate) fn init(store: Database, cx: &mut App) {
     });
     reload_with(Verify::Lockfile, cx);
     reload_with(Verify::Rehash, cx);
-    follow_catalog(cx);
-}
-
-/// Keeps the store's catalog and kill list current while the app runs, and
-/// reloads plugins after a fetch so a stopped one stops now. Does nothing in
-/// a build without the store's keys, and in tests, which stay offline.
-fn follow_catalog(cx: &mut App) {
-    if cfg!(test) {
-        return;
-    }
-    let (Some(source), Some(this)) = (plugin_catalog::official(), cx.try_global::<Plugins>())
-    else {
-        return;
-    };
-    let store = this.store.clone();
-    cx.spawn(async move |cx| {
-        loop {
-            let (source, store) = (source.clone(), store.clone());
-            let fetched = cx
-                .background_executor()
-                .spawn(async move {
-                    let data_dir = locked(&store)?
-                        .data_dir()
-                        .map(|d| d.to_owned())
-                        .ok_or("the app has no data folder")?;
-                    plugin_catalog::Catalog::new(source, &data_dir)
-                        .refresh(chrono::Utc::now().timestamp(), false)
-                        .map_err(|e| e.message)
-                })
-                .await;
-            match fetched {
-                Ok(true) => cx.update(reload),
-                Ok(false) => {}
-                Err(error) => eprintln!("plugins: the store's catalog: {error}"),
-            }
-            cx.background_executor().timer(plugin_catalog::TICK).await;
-        }
-    })
-    .detach();
+    crate::plugin_store::init(cx);
 }
 
 pub(crate) fn reload(cx: &mut App) {
@@ -692,7 +653,7 @@ fn plugin_theme(theme: LoadedTheme) -> PluginTheme {
 }
 
 /// Runs a change against the database off the main thread, then reloads.
-fn change(
+pub(crate) fn change(
     cx: &mut App,
     work: impl FnOnce(&socode_core::store::Store) -> Result<(), String> + Send + 'static,
 ) {

@@ -33,9 +33,19 @@ app's send nothing.
 
 While SOCode runs it downloads the plugin store's list and the list of
 stopped plugins from `plugins.socode.dev`, and a plugin's files when you
-install it. These are plain downloads: the request names the file and the
-SOCode version, with no install ID and nothing about the plugins you have.
-The server keeps no request logs. Development builds download them too.
+install it. Opening a plugin's page downloads that page and its pictures,
+and checking for updates downloads the pages of plugins that have one. These
+are plain downloads: the request names the file and the SOCode version, with
+no install ID and no list of the plugins you have. The server keeps no
+request logs. Development builds download them too.
+
+A plugin's download also says whether it is an install, an update or a
+repair, so the store can show how often a plugin was installed. The server
+keeps totals per plugin and day. To count a plugin once per person and day,
+it holds a scrambled form of the network address (a hash with a random value
+made for that day) and deletes both at midnight UTC. The address itself is
+never stored. Cloudflare, which runs the server, can restore deleted data of
+this kind for 30 days.
 
 ## Turning it off
 

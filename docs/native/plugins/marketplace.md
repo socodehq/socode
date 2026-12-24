@@ -1,7 +1,7 @@
 # Plugins: the store (marketplace)
 
-Status: design decided 2026-12-20 (§16).
-Nothing here is built. It is phase P5 of
+Status: design decided 2026-12-20 (§16). M1 and M2 are built; §15 says what
+each step delivers and what M2 left for later. It is phase P5 of
 [design.md](design.md) §15 and follows its rule: **the marketplace adds a
 source, not a format.** Manifest, content hash, consent fingerprint, access
 growth, lockfile and the install pipeline stay as they are; this page adds a
@@ -338,6 +338,11 @@ Wire format (`socode_plugins::catalog::{signed, trust}`):
   "publisher" }`; its identity for the access-growth rule is
   `catalog:<url>#<publisher>` (the serial is left out, so an update from the
   same catalog is not a moved source).
+- Icons and screenshots come from the catalog's immutable addresses, named
+  by their hash and checked against it, into
+  `<data>/Plugins/catalog/images/` (at most 200 MiB, the least recently used
+  go first). Plugin pages that were opened are kept in
+  `<data>/Plugins/catalog/plugins/` and shown when there is no network.
 - Several catalogs: the official one is built in; `plugins.catalogs` lists
   others as `{ url, rootKey }` (a company's private store, §10.3).
 
@@ -616,6 +621,13 @@ Within what [privacy.md](../privacy.md) promises:
   sequence (catalog entry fetched, then the package) and bursts far above a
   plugin's usual rate are counted apart and left out of "Installs" and
   "Trending" until a reviewer clears them.
+- As built (2026-12-24): an IPv6 address counts as its /64 network; a burst
+  is more than 100 downloads an hour that are also more than 10 times the
+  plugin's usual hour; the check of the app's normal sequence is not built.
+  The Worker publishes the sums at `/v1/counts.json`; the publish job signs
+  them into the index (`socode-catalog build --counts`), and apps and the
+  website read them only there. Apps send `reason` since 0.1.22, so older
+  ones are not counted.
 
 ## 9. The store screen
 
@@ -648,17 +660,24 @@ changes to either.
 
 - Search across name, tagline, keywords, publisher, command and tool titles
   (client side over `index.json`, typo tolerant).
-- Shelves: Featured (collections from `featured.json`), Official, then
-  categories (themes, editors, languages, agents, cloud, data,
-  productivity, other).
+- Featured (collections from `featured.json`) and themes come first, then two
+  shelves that never mix: **Official**, SOCode's own plugins on a panel with
+  the light of socode.dev's first screen, and **Community**, everyone
+  else's. Search, a category and an author's list use the same two shelves.
+- Categories: themes, editors, languages, agents, cloud, data, productivity,
+  other.
 - Sort: popular (installs), trending (7 days), top rated, newest,
   recently updated.
-- Filters: shelf (official, verified, community), risk level ("no
-  network", "no full access"), works on this Mac (target and
-  `minimumSocode`), installed, has updates.
-- Card: icon, name, publisher with badge, tagline, installs, rating, risk
-  badge, and one button whose state is `Install`, `Installed`, `Update`,
-  `Review update`, `Needs SOCode x.y`, `Not for this Mac`.
+- Card: icon, name, author, tagline, installs, rating, and one button whose
+  state is `Install`, `Installed`, `Update`, `Review update`,
+  `Needs SOCode x.y`, `Not for this Mac`. Cards do not tell the access
+  (decided 2026-12-24): the plugin's page does, and the sheet before
+  installing always does.
+- Lists tell the author in words: "Author: SOCode" with a yellow check, or
+  "Author: Acme". SOCode's card on a plugin's page has its bare mark, the
+  check and the same light. Only the official shelf gets
+  them, never a name: a community author
+  who calls themselves "SOCode" is drawn like anyone else.
 
 ### 9.3 Plugin page
 
@@ -678,7 +697,10 @@ Body, in tabs or sections:
 - **Access** (§7.3).
 - **Ratings & reviews**.
 - **Changelog**: CHANGELOG.md per version, each with its access change.
-- **Details** (side column): version, updated, first published, download
+- **Author** (side column, first): picture, name, official, verified or
+  community, how many plugins and installs they have, their pages and "All
+  plugins by" them.
+- **Details** (side column, under it): version, updated, first published, download
   size and installed size for this Mac's target, tier, platforms, minimum
   SOCode, licence, source (the folder in the monorepo at the release's
   commit), homepage, support link, maintainers, categories, keywords, key.
@@ -687,15 +709,33 @@ Body, in tabs or sections:
 
 ### 9.4 Where it lives in SOCode
 
-A title tab named **Plugins**, opened from the command palette ("Plugins:
-Browse"), Everywhere, the mode bar's `+` menu, Settings → Plugins (which
-becomes the store's Installed tab plus the global options: update policy,
-catalogs, the master switch) and deep links. Three tabs:
+A title tab named **Plugins** (`plugin_store` in `socode-gpui`), opened from
+the command palette and Everywhere ("Open Plugins"), the View menu, the
+footer ("Plugins", whose menu lists the installed plugins and leads to the
+screen; a right click takes the button off the footer and Settings → Plugins
+brings it back),
+Settings → Plugins (which only leads here) and deep links. It is not
+restored after a restart. Three tabs, in a bar that stays over every page (a
+plugin's page has its way back there):
 
 - **Discover**: §9.2 and §9.3.
 - **Installed**: every plugin from every source with its badges, switches
   and the monitor (§11).
 - **Updates**: pending updates, "Review update" sheets, "Update all".
+
+Waiting updates are told in one place outside the screen: the footer's
+updates chip, together with SOCode's and the harnesses'. It installs them,
+sends those that ask for more access to their review, and Dismiss hides a
+plugin's update until a newer version is out or SOCode restarts.
+
+Its look was approved as a mockup on 2026-12-24: artwork behind the title in
+SOCode's own neutral theme, and the theme's own colors without artwork in
+any other. A plugin's pictures stand on a backdrop chosen by what it
+contributes. The top row is the first collection of `featured.json`, or up
+to three official plugins when there is none.
+
+README pictures are not loaded: a README must not make the app contact
+another server. Their text stays.
 
 Images (icons, screenshots) are fetched from the catalog's immutable URLs
 into a disk cache (`<data>/Plugins/catalog/images/`, at most 200 MiB, least
@@ -742,7 +782,7 @@ home for internal plugins such as the Launchpad GUI.
 
 ## 11. Installed plugins: state, performance, control
 
-Settings → Plugins (native) is the place for everything installed. It
+Plugins → Installed is the place for everything installed. It
 grows into:
 
 ### 11.1 Each plugin
@@ -791,8 +831,8 @@ Mac; they are never sent anywhere.
   does not grow access installs quietly when the plugin is idle; one that
   grows access waits as "Review update" with only the new lines on its
   sheet (Chrome holds such updates the same way).
-- `plugins.updatePolicy`: `auto` (default once the store ships) or
-  `manual`; per plugin override.
+- `plugins.updatePolicy`: `manual` (the default in the first release) or
+  `auto`; `plugins.updatePolicy.<key>` overrides it for one plugin.
 - The store's Updates tab and a badge on the Plugins tab show pending
   updates; "Update all" updates those that do not grow access.
 - An app too old for a plugin's newest release keeps the newest release it
@@ -899,8 +939,8 @@ Not built now. What the design keeps open:
 
 | Step | Delivers | Proven by |
 |---|---|---|
-| M1 Catalog | `socode-plugins` (done 2026-12-20): catalog and kill list types, signature chain, release selection, risk level, `reason`, `store.json` and the store lint, real `since` tables and the SOCode floor check (`compat`). Done 2026-12-23: packages and pinned native binaries, the client (`plugin_catalog`) with kill list, `plugin search`, `plugin install <publisher.id>`, `plugin validate --store`, and the publishing tool (`socode-catalog`, §5.3). 2026-12-24: the first root key, `socodehq/official-plugins`, and the Worker at `plugins.socode.dev`. Still to do: the signed `roots/1.json`, the first publish, a release | Dracula, Excalidraw and agent-guard installed from the catalog in a release build |
-| M2 Store | the native store (§9), the website at `socode.dev/plugins`, deep links, download counts, update checks and auto-update | install from the website button |
+| M1 Catalog | `socode-plugins` (done 2026-12-20): catalog and kill list types, signature chain, release selection, risk level, `reason`, `store.json` and the store lint, real `since` tables and the SOCode floor check (`compat`). Done 2026-12-23: packages and pinned native binaries, the client (`plugin_catalog`) with kill list, `plugin search`, `plugin install <publisher.id>`, `plugin validate --store`, and the publishing tool (`socode-catalog`, §5.3). 2026-12-24: the first root key, `socodehq/official-plugins`, the Worker at `plugins.socode.dev` and the first publish | Dracula, Excalidraw and agent-guard installed from the catalog in a release build |
+| M2 Store | built 2026-12-24 for the release after 0.1.22: the native store (§9), the website at `socode.dev/plugins`, deep links, download counts, update checks and auto-update (off by default). Left for later: search over command and tool titles, video, "more from" an author, install disabled, install buttons for `requires`, updates that wait for a newer SOCode in the Updates tab | install from the website button |
 | M3 Community | `socodehq/community-plugins`, store lint, reproducible builds, smoke test runner, AI review note, `plugin publish`, reviewer guide, report button, kill list in use | a first outside author's plugin, reviewed and listed |
 | M4 Accounts | GitHub sign-in, ratings and reviews, verified authors, author page with install charts | — |
 | M5 Control | plugin monitor, per-project switches, safe start, culprit finder, active install counts | — |
@@ -926,3 +966,11 @@ Decided 2026-12-20:
 | Names | **plugin** for the item, **Plugins** for the place (the tab, "SOCode Plugins"); "extension" is left to the browser's Chrome extensions, "store" stays inside the code, "marketplace" waits for paid plugins |
 | Official plugins at launch | Dracula, Excalidraw and agent-guard |
 | Order | M1–M5 as in §15; private catalogs later |
+
+Decided 2026-12-24:
+
+| Question | Decision |
+|---|---|
+| Look of the store | the approved mockup (§9.4) |
+| Automatic updates | off by default in the first release; an update that asks for more access always waits for a review (§12) |
+| Settings → Plugins | everything moved to the Plugins screen; settings keep a link |

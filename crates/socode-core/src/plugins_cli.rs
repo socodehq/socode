@@ -168,8 +168,9 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
             let from_store = store_target(folder);
             let result = match from_store {
                 Some((key, version)) => {
+                    let installed = plugins::load(&open()?, Verify::Lockfile);
                     let prepared = store_catalog(database)?
-                        .prepare(key, version, now())
+                        .prepare(key, version, &installed, now())
                         .map_err(from_plugin)?;
                     let store = open()?;
                     let outcome = plugin_catalog::finish(&store, prepared, flag("--approve"))

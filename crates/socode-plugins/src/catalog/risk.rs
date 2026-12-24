@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::capabilities::Kind;
+use crate::capabilities::{Capability, Kind};
 use crate::{Manifest, Tier};
 
 /// Ordered from least to most access.
@@ -47,20 +47,27 @@ pub const SENSITIVE: &[Kind] = &[
 
 impl Risk {
     pub fn of(manifest: &Manifest) -> Self {
-        if manifest.execution == Tier::Native
-            || !manifest.contributes.mcp_servers.is_empty()
+        if !manifest.contributes.mcp_servers.is_empty()
             || !manifest.contributes.language_servers.is_empty()
         {
             return Risk::FullAccess;
         }
-        match manifest.execution {
+        Self::of_access(manifest.execution, &manifest.capabilities)
+    }
+
+    /// The badge from what a catalog release lists. Programs a plugin adds
+    /// (MCP and language servers) are not in there: only [`Self::of`] and
+    /// the catalog's own badge count them.
+    pub fn of_access(execution: Tier, capabilities: &[Capability]) -> Self {
+        let has = |kind: Kind| capabilities.iter().any(|c| c.kind == kind);
+        match execution {
             Tier::Data => Risk::ColorsOnly,
             Tier::Web => Risk::Sealed,
             Tier::Native => Risk::FullAccess,
             Tier::Script => {
-                if SENSITIVE.iter().any(|kind| manifest.has(*kind)) {
+                if SENSITIVE.iter().any(|kind| has(*kind)) {
                     Risk::Sensitive
-                } else if manifest.has(Kind::Net) {
+                } else if has(Kind::Net) {
                     Risk::Network
                 } else {
                     Risk::Limited

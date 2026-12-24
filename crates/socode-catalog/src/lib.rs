@@ -53,7 +53,19 @@ pub struct Build<'a> {
     pub reviewer: Option<&'a str>,
     /// GitHub logins with the Verified badge.
     pub verified: &'a [String],
+    /// Installs by plugin key, as the store's Worker counted them
+    /// (marketplace.md §8.3); a plugin without an entry shows none.
+    pub counts: &'a BTreeMap<String, Counts>,
     pub now: i64,
+}
+
+/// `GET /v1/counts.json`'s numbers for one plugin.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub struct Counts {
+    #[serde(default)]
+    pub installs: u64,
+    #[serde(default)]
+    pub installs7d: u64,
 }
 
 /// What a build did, printed by the command.
@@ -134,7 +146,13 @@ pub fn build(build: &Build<'_>) -> Result<Report> {
         let summary = entry
             .remove("summary")
             .ok_or_else(|| Error::invalid(format!("{key} has no summary")))?;
-        summaries.insert(key.clone(), summary.clone());
+        // Only the index carries numbers: they change without a release.
+        let mut listed = summary.clone();
+        if let Some(counts) = build.counts.get(key) {
+            listed["installs"] = json!(counts.installs);
+            listed["installs7d"] = json!(counts.installs7d);
+        }
+        summaries.insert(key.clone(), listed);
         let mut value = head(FileType::Plugin, Value::Object(entry.clone()));
         // Kept in the file so the next build lists plugins it does not have
         // the sources of; the app ignores it.

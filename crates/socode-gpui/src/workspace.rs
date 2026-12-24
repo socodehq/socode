@@ -21,6 +21,9 @@ pub(crate) enum AppView {
     /// The project's monday.com sprint board, as a tab when Sprint mode is
     /// not on the mode bar (docs/native/sprint-board.md).
     Sprint,
+    /// The plugin store and the installed plugins (`plugin_store`). Never
+    /// saved: older builds would fail to read the whole file.
+    Plugins,
 }
 impl AppView {
     pub fn label(self) -> &'static str {
@@ -32,6 +35,7 @@ impl AppView {
             Self::Api => "API",
             Self::Redis => "Redis",
             Self::Sprint => "Sprint board",
+            Self::Plugins => "Plugins",
         }
     }
     /// The app's id in `Preferences::sidebar_apps`.
@@ -55,6 +59,7 @@ impl AppView {
             Self::Api => "api",
             Self::Redis => "redis",
             Self::Sprint => "kanban",
+            Self::Plugins => "package",
         }
     }
 }
@@ -1271,10 +1276,17 @@ impl Workspace {
         self.scope_focus.retain(|_, tab| !project_app(tab));
         self.project_apps = apps;
         let plugin_tabs = crate::plugin_views::surfaces::stash_tabs(self);
-        // The What's New tab is not restored: its pane leaves the file, and
-        // loading drops the layout leaf nothing describes.
+        // The What's New and Plugins tabs are not restored: their panes leave
+        // the file, and loading drops the layout leaf nothing describes.
+        let passing =
+            |tab: &TitleTab| matches!(tab, TitleTab::WhatsNew | TitleTab::App(AppView::Plugins));
+        let focus: Vec<(String, TitleTab)> = (self.scope_focus.iter())
+            .filter(|(_, tab)| passing(tab))
+            .map(|(scope, tab)| (scope.clone(), tab.clone()))
+            .collect();
+        self.scope_focus.retain(|_, tab| !passing(tab));
         let whats_new: Vec<(i64, TitleTab)> = (self.view_panes.iter())
-            .filter(|(_, tab)| **tab == TitleTab::WhatsNew)
+            .filter(|(_, tab)| passing(tab))
             .map(|(pane, tab)| (*pane, tab.clone()))
             .collect();
         for (pane, _) in &whats_new {
@@ -1282,6 +1294,7 @@ impl Workspace {
         }
         let json = serde_json::to_string(self).unwrap();
         self.view_panes.extend(whats_new);
+        self.scope_focus.extend(focus);
         crate::plugin_views::surfaces::unstash_tabs(self, plugin_tabs);
         self.restore_project_apps();
         json
@@ -2954,6 +2967,12 @@ mod tests {
         s.view_panes.insert(-3, TitleTab::Search);
         let json = s.saved_json();
         assert!(!json.contains("WhatsNew"));
+        s.view_panes.insert(-3, TitleTab::App(AppView::Plugins));
+        s.scope_focus
+            .insert("here".into(), TitleTab::App(AppView::Plugins));
+        assert!(!s.saved_json().contains("Plugins"));
+        assert_eq!(s.view_panes[&-3], TitleTab::App(AppView::Plugins));
+        assert!(s.scope_focus.contains_key("here"), "kept while running");
         assert_eq!(s.view_panes[&-2], TitleTab::WhatsNew, "kept while running");
         let sessions: Vec<_> = (1..=5).map(|id| (id, "/w".into())).collect();
         let r = Workspace::restore(Some(&json), &sessions, "/w");

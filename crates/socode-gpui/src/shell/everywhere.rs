@@ -304,6 +304,7 @@ impl Shell {
         add("App", "Settings", "sliders", || Box::new(OpenSettings));
         add("App", "Open Inbox", "inbox-hi", || Box::new(OpenInbox));
         add("App", "Open Notes", "sticky-note", || Box::new(OpenNotes));
+        add("App", "Open Plugins", "package", || Box::new(OpenPlugins));
         add("Sprint", "Open Board", "kanban", || {
             Box::new(OpenSprintBoard)
         });

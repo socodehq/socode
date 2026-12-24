@@ -11,7 +11,7 @@ agree with it.
 |---|---|---|
 | `socode-plugins` | `crates/socode-plugins` (lib `socode_plugins`) | Pure logic with no GPUI, CEF or SQLite: manifest types and strict parsing, the contribution table, tier rules, content hashing, consent fingerprint and access growth, lockfile, install staging, protocol types (envelope, error codes, framing), the host API spec table. Unit-tested on its own. |
 | `PluginService` | `socode-core` (`plugins` module) | UI-free service and single owner of plugin state: discovery, consent state, the reconciled set of approved contributions, worker supervision, routing of protocol messages, the host API gate and handlers, audit log. |
-| GPUI side | `socode-gpui` (`plugins` module, plus thin hooks) | Settings → Plugins, consent and review screens, the declarative tree renderer, streams drawn as `LogView`/`Terminal`, applying `data` contributions (palettes, keymap), registering into `code_shell` registries. |
+| GPUI side | `socode-gpui` (`plugins` module, plus thin hooks) | the Plugins screen, consent and review screens, the declarative tree renderer, streams drawn as `LogView`/`Terminal`, applying `data` contributions (palettes, keymap), registering into `code_shell` registries. |
 | `plugin-host` | `socode-gpui plugin-host` subcommand, dispatched in `main.rs` like `code-mcp` | One process that runs every `script` plugin: one thread and one `rquickjs` runtime per plugin, speaking the protocol to `PluginService` over stdio. |
 | Native runner | `PluginService`, using `socode_core::process` | Starts a `native` plugin's executable with `posix_spawn` (never `fork`, the process hosts Chromium), environment allowlist, stdio protocol. |
 | Web tier | `socode-cef` + GPUI file pane | One CEF page per open custom editor on `socode-plugin://<key>/`, own request context per plugin, network blocked, document bridge. |
@@ -220,6 +220,6 @@ contributions stay.
 | UI tree size | 5 000 nodes, depth 64, 512 KiB | A tree is for structure. Anything larger belongs in a `Table`, `LogView` or `Tree` data source, which the host virtualizes. |
 | QuickJS call slice | 250 ms CPU | A plugin computing that long without awaiting is a bug or a loop; the interrupt keeps the plugin's thread available for its other calls. |
 
-Each plugin's card in Settings → Plugins shows its memory (process RSS for
+A plugin's settings in Plugins → Installed show its memory (process RSS for
 `native`, runtime heap for `script`), average and slowest response time, and
 the number of missed hook deadlines, so a slow plugin is identified by name.

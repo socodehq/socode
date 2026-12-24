@@ -1,4 +1,4 @@
-//! A plugin's modes on its card in Settings → Plugins: each mode's place on
+//! A plugin's modes under its row in Plugins → Installed: each mode's place on
 //! the mode bar with Pin / Unpin, and whether its program keeps running
 //! once a mode was opened or stops while its modes are hidden.
 

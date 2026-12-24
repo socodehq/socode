@@ -625,6 +625,7 @@ impl Shell {
             crate::workspace::AppView::Api => self.open_api(window, cx),
             crate::workspace::AppView::Redis => self.open_redis(window, cx),
             crate::workspace::AppView::Sprint => self.open_sprint_board(window, cx),
+            crate::workspace::AppView::Plugins => self.open_plugins(window, cx),
         }
     }
 

@@ -123,6 +123,7 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
             MenuItem::action("Toggle Session Sidebar", ToggleRightPanel),
             MenuItem::action("Inbox", OpenInbox),
             MenuItem::action("Notes", OpenNotes),
+            MenuItem::action("Plugins", OpenPlugins),
             MenuItem::action("Sprint Board", OpenSprintBoard),
             MenuItem::action("My Sprint", ToggleMySprint),
             MenuItem::action("Toggle Terminal", ToggleTerminal),

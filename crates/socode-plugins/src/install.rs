@@ -224,10 +224,14 @@ impl Staged {
         let plugin_dir = self.plugins_root.join(&self.key);
         std::fs::create_dir_all(&plugin_dir).map_err(|e| Error::io(plugin_dir.display(), e))?;
         let target = plugin_dir.join(&self.content_hash);
-        if target.exists() {
+        let intact = target.exists()
+            && hash::plugin_hash(&target, &self.manifest).is_ok_and(|h| h == self.content_hash);
+        if intact {
             // Same bytes already installed (reinstall or rollforward).
             remove_tree(&self.staging)?;
         } else {
+            // Files changed after the install are what a reinstall repairs.
+            remove_tree(&target)?;
             std::fs::rename(&self.staging, &target).map_err(|e| Error::io(target.display(), e))?;
             set_read_only(&target, true)?;
         }
@@ -564,6 +568,27 @@ mod tests {
         uninstall(root.path(), "local.dracula-theme").unwrap();
         assert!(!root.path().join("local.dracula-theme").exists());
         assert!(Lockfile::read(root.path()).unwrap().plugins.is_empty());
+    }
+
+    #[test]
+    fn a_reinstall_repairs_changed_files() {
+        let root = tempfile::tempdir().unwrap();
+        let source = theme_plugin("#282a36");
+        let install = || {
+            let staged = stage_folder(root.path(), source.path(), &host()).unwrap();
+            let fingerprint = staged.fingerprint.clone();
+            staged.commit(&fingerprint).unwrap()
+        };
+        let first = install();
+        let theme = first.root.join("themes/dracula.json");
+        let good = std::fs::read(&theme).unwrap();
+        set_read_only(&first.root, false).unwrap();
+        std::fs::write(&theme, "broken").unwrap();
+
+        let again = install();
+        assert_eq!(again.root, first.root);
+        assert_eq!(std::fs::read(&theme).unwrap(), good);
+        assert!(std::fs::write(&theme, "x").is_err(), "read-only again");
     }
 
     #[test]

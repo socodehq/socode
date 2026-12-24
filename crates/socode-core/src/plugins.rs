@@ -41,6 +41,11 @@ pub fn host_version() -> Version {
 const DISABLED: &str = "plugins.disabled";
 const DEV_FOLDERS: &str = "plugins.devFolders";
 const CONSENT_PREFIX: &str = "plugins.consent.";
+/// `auto` or `manual`; `manual` until the user says otherwise
+/// (marketplace.md §12).
+const UPDATE_POLICY: &str = "plugins.updatePolicy";
+/// A plugin's own `auto` or `manual`.
+const UPDATE_PREFIX: &str = "plugins.updatePolicy.";
 
 fn read_list(store: &Store, key: &str) -> Vec<String> {
     store
@@ -93,6 +98,31 @@ pub fn clear_consent(store: &Store, key: &str) -> Result<(), String> {
     store.delete_setting(&format!("{CONSENT_PREFIX}{key}"))
 }
 
+/// Whether plugins update by themselves, unless one says otherwise.
+pub fn auto_update(store: &Store) -> bool {
+    matches!(store.setting(UPDATE_POLICY), Ok(Some(v)) if v == "auto")
+}
+
+pub fn set_auto_update(store: &Store, auto: bool) -> Result<(), String> {
+    store.save_setting(UPDATE_POLICY, if auto { "auto" } else { "manual" })
+}
+
+/// `key`'s own choice; `None` follows [`auto_update`].
+pub fn plugin_auto_update(store: &Store, key: &str) -> Option<bool> {
+    match store.setting(&format!("{UPDATE_PREFIX}{key}")) {
+        Ok(Some(value)) => Some(value == "auto"),
+        _ => None,
+    }
+}
+
+pub fn set_plugin_auto_update(store: &Store, key: &str, auto: Option<bool>) -> Result<(), String> {
+    let name = format!("{UPDATE_PREFIX}{key}");
+    match auto {
+        Some(auto) => store.save_setting(&name, if auto { "auto" } else { "manual" }),
+        None => store.delete_setting(&name),
+    }
+}
+
 pub fn dev_folders(store: &Store) -> Vec<PathBuf> {
     read_list(store, DEV_FOLDERS)
         .into_iter()
@@ -127,6 +157,9 @@ pub struct Plugin {
     /// Why it stays off although the user turned it on: a plugin its
     /// manifest `requires` is not running ("Needs Base; turn it on first.").
     pub waiting: Option<String>,
+    /// The user approved exactly this access, also when it is off now: it
+    /// can be turned on again without another review.
+    pub reviewed: bool,
 }
 
 impl Plugin {
@@ -215,7 +248,11 @@ pub fn load_stored(stored: &Stored, verify: Verify) -> Vec<Plugin> {
                 Err(_) if disabled => State::Disabled,
                 Err(_) => State::Pending,
             };
+            let reviewed = discovered.loaded.as_ref().is_ok_and(|loaded| {
+                stored.consents.get(&discovered.key) == Some(&loaded.fingerprint)
+            });
             Plugin {
+                reviewed,
                 discovered,
                 state,
                 waiting: None,
@@ -651,6 +688,7 @@ pub fn uninstall(store: &Store, key: &str) -> Result<(), String> {
     clear_consent(store, key)?;
     set_disabled(store, key, false)?;
     clear_setting_values(store, key)?;
+    set_plugin_auto_update(store, key, None)?;
     install::uninstall(&plugins_root(data_dir), key).map_err(|e| e.message)?;
     let data = plugin_data_dir(data_dir, key);
     // Its keychain items go with it.
