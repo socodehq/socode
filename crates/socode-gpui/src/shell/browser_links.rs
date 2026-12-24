@@ -384,10 +384,14 @@ pub(crate) fn same_file(a: &str, b: &str) -> bool {
 }
 
 /// Links another app handed to SOCode (it is their browser): each opens
-/// where the rules say, else in the Little window. Other schemes are not
-/// ours to open.
+/// where the rules say, else in the Little window. A `socode://prompt` link
+/// starts a session with its text unsent. Other schemes are not ours to open.
 pub(crate) fn open_external(urls: Vec<String>, cx: &mut App) {
     for url in urls {
+        if let Some(prompt) = super::prompt_links::parse(&url) {
+            super::prompt_links::queue(prompt, cx);
+            continue;
+        }
         if web_host(&url).is_none() {
             continue;
         }

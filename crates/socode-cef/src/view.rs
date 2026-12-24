@@ -53,6 +53,9 @@ pub enum BrowserEvent {
     /// ([`BrowserView::set_peek_host`]) to another site: the navigation was
     /// stopped, and the host shows `url` in Peek instead.
     PeekRequested(String),
+    /// A click in the main frame on a `socode://` link, which is the host's
+    /// to follow: the navigation was stopped.
+    AppLink(String),
     /// The page asked for a new window without an opener to keep (a middle
     /// or ⌘-click). No window was created; the host opens the URL as a new
     /// page, and shows it at once when `foreground` (crate::popup).

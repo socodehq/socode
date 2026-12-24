@@ -172,6 +172,10 @@ $native_icon_plist
 <key>CFBundleURLName</key><string>Web site URL</string>
 <key>CFBundleTypeRole</key><string>Viewer</string>
 <key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array>
+</dict><dict>
+<key>CFBundleURLName</key><string>SOCode link</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>CFBundleURLSchemes</key><array><string>socode</string></array>
 </dict></array>
 $native_update_plist
 </dict></plist>

@@ -2963,6 +2963,7 @@ impl BrowserPage {
             }),
             BrowserEvent::CloseRequested => cx.emit(PageRequest::Close),
             BrowserEvent::PeekRequested(url) => cx.emit(PageRequest::Peek(url)),
+            BrowserEvent::AppLink(url) => crate::shell::browser_links::open_external(vec![url], cx),
             BrowserEvent::Download(download) => {
                 // The toolbar's indicator shows it; opening the list on its
                 // own would hide the page, which no overlay may cover.
@@ -4635,6 +4636,7 @@ mod socode_cef {
     pub enum BrowserEvent {
         Address(String),
         PeekRequested(String),
+        AppLink(String),
         Title(String),
         Favicon(Vec<String>),
         Loading {
