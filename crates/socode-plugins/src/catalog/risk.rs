@@ -90,7 +90,7 @@ impl Risk {
     /// The badge text.
     pub fn label(self) -> &'static str {
         match self {
-            Risk::ColorsOnly => "Colors only",
+            Risk::ColorsOnly => "No code",
             Risk::Sealed => "Sealed",
             Risk::Limited => "Limited",
             Risk::Network => "Network",

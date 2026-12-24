@@ -128,7 +128,7 @@ pub(super) struct Level {
 pub(super) fn level(risk: Risk, ink: &Ink) -> Level {
     let (label, icon, color, text) = match risk {
         Risk::ColorsOnly => (
-            "Colors only",
+            "No code",
             "palette",
             ink.muted,
             "Holds colors, shortcuts or templates only and runs no code.",

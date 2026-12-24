@@ -76,7 +76,7 @@ store page and its consent screen:
   (packaging.md §3 step 3). Installing `acme.foo` from the catalog when a Git
   `acme.foo` is installed asks the user to remove the Git one first.
 - A tier risk badge sits beside the source badge (§7.2), so "Official, Full
-  access" and "Community, Colors only" both read at a glance.
+  access" and "Community, No code" both read at a glance.
 
 ## 4. Repositories and data flow
 
@@ -522,7 +522,7 @@ web:
 
 | Level | When | Badge |
 |---|---|---|
-| Colors only | `data` with themes, keybindings, aliases, templates | grey |
+| No code (`colors-only` in the catalog) | `data` with themes, keybindings, aliases, templates | grey |
 | Sealed | `web` (no network) | grey |
 | Limited | `script` with none of the below | blue |
 | Network | `script` with `net` | amber |
