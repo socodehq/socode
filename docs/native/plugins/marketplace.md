@@ -544,60 +544,71 @@ chrome; the website only shows them.
 
 ### 8.1 Accounts
 
-Sign in with GitHub, on the website (OAuth) and in the app (OAuth device
-flow, token in the keychain `dev.socode.desktop.plugins`). An account is
-needed only to rate, report or publish; browsing and installing never need
+Sign in with GitHub, in the app, by GitHub's device flow. An account is
+needed only to rate or report a review; browsing and installing never need
 one.
+
+- The store's Worker (`plugins/` in `socodehq/socode.dev`) runs the flow with
+  an OAuth app that asks for **no scope**. GitHub's token is used once, for
+  the public profile, and forgotten; it never reaches the app.
+- The app gets a session of its own: a random token in the keychain
+  (`dev.socode.desktop.plugins`, `store-session@<host>/<data folder>`), of
+  which the server keeps only the SHA-256. An account has at most 3 sessions
+  and each ends after a year.
+- The server keeps the GitHub id, login, the account's age and its public
+  organizations (for "cannot rate your own"). Deleting the account in the app
+  (Plugins → Installed) deletes all of it with the ratings; a rating the
+  reviewers removed leaves its bare number, or deleting the account would be
+  the way around them.
 
 ### 8.2 Ratings
 
-Decided: 1–5 stars with an optional review, plus a "Save for later" list
-that needs no account and is kept on the Mac.
+Decided: 1–5 stars with an optional review.
 
 - One rating per account per plugin, editable, with an optional review
   (≤ 1 000 characters), tied to the version it was written for.
-- Shown as average, count and the five-bar distribution. Sorting by rating
-  uses a Bayesian average (prior of 10 ratings at the catalog mean), so one
-  5-star rating does not top the list.
-- Authors may answer a review once; reviews can be reported; reviewers can
-  hide them.
+- Shown as average, count and the five-bar distribution, live from
+  `GET /v1/ratings/<key>` when somebody opens the Ratings tab; lists and
+  cards use the average in the signed index. "Top rated" sorts as if ten more
+  people had given three stars, so one 5-star rating does not top the list.
+- Reviews can be reported; reviewers hide the text or remove the rating
+  (`npm run moderate` in the site repository).
+- Ratings are written only in the app. The website shows them and offers
+  "Rate in SOCode" (a deep link, §9.5).
 
-**Who can rate.** A rating counts only from a signed-in GitHub account
-**linked to a SOCode install that has the plugin installed from the
-catalog**:
+**Who can rate.** A signed-in GitHub account with an **install receipt** for
+the plugin:
 
-- *Install key.* Signing in from the app makes an Ed25519 key pair for that
-  install (private key in the keychain) and registers the public key with
-  the account. It is separate from the anonymous usage id (privacy.md), and
-  exists only for users who sign in. Rating requests from the app are signed
-  with it.
-- *Install receipt.* When a catalog package is downloaded by a signed-in
-  install, the server returns a receipt `{ plugin key, install key hash,
-  time }` signed by the catalog key, stored only in the plugin's data on the
-  Mac. A rating must present a receipt at least 24 hours old for that
-  plugin. The server stores only a hash of each used receipt, to refuse
-  reuse.
-- Ratings are written only in the app, where the receipt is. The website
-  shows them and offers "Rate in SOCode" (a deep link, §9.5), so the server
-  never needs to know which plugins an account has installed.
+- A package download that names its `reason` answers with a receipt in the
+  header `x-socode-receipt`: the plugin and the time, signed (HMAC) with a
+  key only the Worker has. Everybody gets one, signed in or not, so the
+  server never learns which plugins an account has installed, and somebody
+  who signs in later can rate at once.
+- The app keeps the first receipt of an install (`plugins.receipt.<key>` in
+  its database) until the plugin is uninstalled.
+- A new rating shows a receipt that is at least 24 hours old. The server
+  keeps its hash, so one receipt makes one rating.
 
 **Abuse.** Ratings are cheap to fake, so the rules make each fake cost a
-real, aged GitHub account and a real install, and look for patterns:
+real, aged GitHub account and a real install, and look for bursts:
 
 | Rule | Stops |
 |---|---|
-| GitHub account at least 30 days old and not flagged by GitHub as spam | fresh throwaway accounts |
-| An account links at most 3 installs; an install links at most 1 account at a time (moving it takes 7 days) | one Mac rating with many accounts, one account rating from many Macs |
-| Receipt older than 24 h, from a real package download | rating without installing |
-| Maintainers of a plugin, and members of the GitHub organization that publishes it, cannot rate it | self-rating |
-| At most 10 ratings per account per day and 30 per install per week; Cloudflare rate limits per address (in memory, never stored) and Turnstile on the website | scripts |
-| New ratings enter `pending` and count after 48 h, unless held | bursts landing before anyone looks |
-| A burst detector per plugin (ratings per hour against its download rate, share of young accounts, accounts that rated the same set of plugins) holds the burst for a reviewer | rating rings |
-| Ratings from accounts later found in a ring are removed everywhere; the plugin's author, if involved, loses Verified and may be delisted | paid or traded ratings |
+| GitHub account at least 30 days old | fresh throwaway accounts |
+| Receipt older than 24 h, used once, from a real package download | rating without installing |
+| The publisher, the maintainers and members of the publishing GitHub organization (public memberships) cannot rate a plugin | self-rating |
+| At most 10 new ratings per account per day; Cloudflare rate limits per address and account (in memory, never stored) | scripts |
+| New ratings are `pending` and count after 48 h | bursts landing before anyone looks |
+| More new ratings of a plugin in a day than 10 or 25 % of its installs in the last 7 days, whichever is larger, are held for a reviewer | rating rings |
+| Ratings from accounts later found in a ring are removed and the accounts blocked; the plugin's author, if involved, loses Verified and may be delisted | paid or traded ratings |
 | Offering anything in return for a rating, or asking for one inside the plugin more than once, breaks the store rules | incentivized ratings |
 
 The page shows how many ratings are pending or were removed, so a sudden
 change is explained.
+
+Not built: an author's answer to a review (comes with the community shelf),
+the local "Save for later" list, GitHub's spam flag, and finding rings by
+the accounts that rated the same plugins.
 
 ### 8.3 Install counts
 
@@ -752,7 +763,7 @@ reachable from outside, so the handler accepts only the `plugins/` path).
 A link always opens the plugin page in the Plugins tab; installing still
 takes the user's click on the consent sheet. Without SOCode installed, the
 button falls back to the download page. `socode://plugins/<publisher>/<id>/
-rate` opens the rating form (§8.2).
+rate` opens the plugin's ratings (§8.2).
 
 ## 10. Other sources
 
@@ -942,7 +953,7 @@ Not built now. What the design keeps open:
 | M1 Catalog | `socode-plugins` (done 2026-12-20): catalog and kill list types, signature chain, release selection, risk level, `reason`, `store.json` and the store lint, real `since` tables and the SOCode floor check (`compat`). Done 2026-12-23: packages and pinned native binaries, the client (`plugin_catalog`) with kill list, `plugin search`, `plugin install <publisher.id>`, `plugin validate --store`, and the publishing tool (`socode-catalog`, §5.3). 2026-12-24: the first root key, `socodehq/official-plugins`, the Worker at `plugins.socode.dev` and the first publish | Dracula, Excalidraw and agent-guard installed from the catalog in a release build |
 | M2 Store | built 2026-12-24 for the release after 0.1.22: the native store (§9), the website at `socode.dev/plugins`, deep links, download counts, update checks and auto-update (off by default). Left for later: search over command and tool titles, video, "more from" an author, install disabled, install buttons for `requires`, updates that wait for a newer SOCode in the Updates tab | install from the website button |
 | M3 Community | `socodehq/community-plugins`, store lint, reproducible builds, smoke test runner, AI review note, `plugin publish`, reviewer guide, report button, kill list in use | a first outside author's plugin, reviewed and listed |
-| M4 Accounts | GitHub sign-in, ratings and reviews, verified authors, author page with install charts | — |
+| M4 Accounts | GitHub sign-in, ratings and reviews (built 2026-12-24, §8.2), verified authors, author page with install charts | — |
 | M5 Control | per-project switches (built 2026-12-24); plugin monitor, safe start, culprit finder, active install counts | — |
 | Later | private catalogs, Seatbelt for native, paid plugins | — |
 
@@ -953,7 +964,7 @@ Decided 2026-12-20:
 | Question | Decision |
 |---|---|
 | Store in the app | native, drawn by GPUI; the website mirrors it (§9.1) |
-| What a star is | 1–5 ratings with reviews, plus a local "Save for later" (§8.2) |
+| What a star is | 1–5 ratings with reviews (§8.2) |
 | Community `native` plugins | accepted from any author, two human approvals, built by CI, never auto-merged (§7.1) |
 | Auto-merge | yes, for Verified authors' updates without access growth, never `native` (§6.4) |
 | Manifest format | JSON only, `socode-plugin.json` (§4.2) |

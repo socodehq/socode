@@ -17,18 +17,18 @@ const WIDTH: f32 = 500.;
 const ADDS: usize = 8;
 
 /// A dialog's text and its button.
-struct Parts {
-    title: String,
-    body: Vec<AnyElement>,
+pub(super) struct Parts {
+    pub(super) title: String,
+    pub(super) body: Vec<AnyElement>,
     /// Left of the buttons: what it costs.
-    note: String,
+    pub(super) note: String,
     /// "Close" when there is nothing to decide.
-    cancel: &'static str,
-    confirm: Option<AnyElement>,
+    pub(super) cancel: &'static str,
+    pub(super) confirm: Option<AnyElement>,
 }
 
 impl Parts {
-    fn new(title: impl Into<String>, body: Vec<AnyElement>) -> Self {
+    pub(super) fn new(title: impl Into<String>, body: Vec<AnyElement>) -> Self {
         Self {
             title: title.into(),
             body,
@@ -39,7 +39,7 @@ impl Parts {
     }
 }
 
-fn muted(text: impl Into<SharedString>, ink: &Ink) -> AnyElement {
+pub(super) fn muted(text: impl Into<SharedString>, ink: &Ink) -> AnyElement {
     div()
         .text_color(ink.muted)
         .child(text.into())
@@ -103,7 +103,10 @@ impl PluginsView {
                     | Sheet::Access(key)
                     | Sheet::Versions(key)
                     | Sheet::Logs(key)
-                    | Sheet::Uninstall(key) => key.clone(),
+                    | Sheet::Uninstall(key)
+                    | Sheet::Rate(key)
+                    | Sheet::Report(key, _) => key.clone(),
+                    Sheet::DeleteAccount => String::new(),
                 };
                 let parts = match sheet {
                     Sheet::Install { version, .. } => self.install_sheet(&key, version, ink, cx),
@@ -112,13 +115,17 @@ impl PluginsView {
                     Sheet::Versions(_) => self.versions_sheet(&key, ink, cx),
                     Sheet::Logs(_) => self.logs_sheet(&key, ink, cx),
                     Sheet::Uninstall(_) => self.uninstall_sheet(&key, ink, cx),
+                    Sheet::Rate(_) => self.rate_sheet(&key, ink, cx),
+                    Sheet::Report(_, id) => self.report_sheet(&key, id, ink, cx),
+                    Sheet::DeleteAccount => self.delete_account_sheet(ink, cx),
                 };
                 (key, parts)
             }
             (None, None) => return None,
         };
         // A review arrives by itself, after its download.
-        if !self.sheet_focus.is_focused(window) {
+        // A field in the dialog keeps the focus.
+        if !self.sheet_focus.contains_focused(window, cx) {
             window.focus(&self.sheet_focus, cx);
         }
         let height = f32::from(window.viewport_size().height);
@@ -158,7 +165,10 @@ impl PluginsView {
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(16.))
-                    .child(self.icon(&key, 44., ink, cx))
+                    .map(|d| match key.is_empty() {
+                        true => d.child(glyph("inbox-github", 32., ink.muted)),
+                        false => d.child(self.icon(&key, 44., ink, cx)),
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -170,7 +180,7 @@ impl PluginsView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(parts.title),
                             )
-                            .child(publisher_of(&key, ink, cx)),
+                            .when(!key.is_empty(), |d| d.child(publisher_of(&key, ink, cx))),
                     ),
             )
             .child(

@@ -79,6 +79,8 @@ pub(crate) struct Store {
     pub auto_update: bool,
     /// Plugins with their own choice.
     pub own_auto_update: BTreeMap<String, bool>,
+    /// Ratings, and who gives them here.
+    pub people: super::account::People,
 }
 impl Global for Store {}
 
@@ -224,7 +226,7 @@ pub(crate) fn installed<'a>(key: &str, cx: &'a App) -> Option<&'a Plugin> {
         .find(|p| p.key() == key)
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
@@ -236,7 +238,7 @@ fn all_installed(cx: &App) -> Vec<Plugin> {
 
 /// The store's catalog; `None` in a build without its keys, and in tests,
 /// which stay offline.
-fn source() -> Option<Source> {
+pub(super) fn source() -> Option<Source> {
     if cfg!(test) {
         return None;
     }
@@ -279,6 +281,7 @@ struct Snapshot {
     updates: Option<Vec<Update>>,
     auto_update: bool,
     own_auto_update: BTreeMap<String, bool>,
+    login: Option<String>,
     /// Something new was fetched.
     fetched: bool,
     error: Option<String>,
@@ -329,6 +332,7 @@ pub(crate) fn refresh(force: bool, cx: &mut App) {
                 },
                 checked_at: catalog.checked_at(),
                 auto_update: plugins::auto_update(&store),
+                login: socode_core::plugin_account::login(&store),
                 own_auto_update: list
                     .iter()
                     .filter_map(|p| {
@@ -384,6 +388,10 @@ impl Store {
         self.offline = snapshot.error;
         self.auto_update = snapshot.auto_update;
         self.own_auto_update = snapshot.own_auto_update;
+        // Somebody may have signed in while the snapshot was made.
+        if self.people.account.is_none() {
+            self.people.login = snapshot.login;
+        }
         if let Some(updates) = snapshot.updates {
             self.updates = updates;
         }

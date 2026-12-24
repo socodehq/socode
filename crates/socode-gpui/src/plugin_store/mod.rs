@@ -3,11 +3,13 @@
 //! plugin gets access. `state` holds what the catalog says and does the
 //! work; this view draws it.
 
+mod account;
 mod discover;
 pub(crate) mod installed;
 pub(crate) mod links;
 mod page;
 pub(crate) mod parts;
+mod ratings;
 mod settings;
 mod sheet;
 pub(crate) mod state;
@@ -70,6 +72,7 @@ pub(super) enum Tab {
     Adds,
     Access,
     Changelog,
+    Ratings,
 }
 
 /// A dialog over the window. An update that asks for more access is not one
@@ -88,6 +91,11 @@ pub(super) enum Sheet {
     Versions(String),
     Logs(String),
     Uninstall(String),
+    /// Stars and a review, after signing in.
+    Rate(String),
+    /// One review of a plugin, by its number.
+    Report(String, i64),
+    DeleteAccount,
 }
 
 /// What an open menu picks for.
@@ -145,6 +153,8 @@ pub(crate) struct PluginsView {
     /// The installed plugin whose settings are open.
     expanded: Option<String>,
     fields: HashMap<String, Entity<Input>>,
+    /// The rating being written.
+    draft: Option<ratings::Draft>,
     toast: Option<Toast>,
     _subscriptions: Vec<Subscription>,
 }
@@ -172,6 +182,7 @@ impl PluginsView {
                     && let Some(done) = cx.global_mut::<Store>().done.take()
                 {
                     this.toast(done.text, None, cx);
+                    this.written(cx);
                 }
                 cx.notify();
             }));
@@ -198,6 +209,7 @@ impl PluginsView {
             sheet: None,
             expanded: None,
             fields: HashMap::new(),
+            draft: None,
             toast: None,
             _subscriptions: subscriptions,
         }
@@ -229,8 +241,8 @@ impl PluginsView {
         self.go(Place::Installed, cx);
     }
 
-    /// A `socode://plugins/…` link: the plugin's page, and its versions when
-    /// the link names another one than the newest.
+    /// A `socode://plugins/…` link: the plugin's page, its ratings, or its
+    /// versions when the link names another one than the newest.
     pub(crate) fn follow(&mut self, link: links::Link, cx: &mut Context<Self>) {
         self.from = Place::Discover;
         self.place = Place::Discover;
@@ -239,6 +251,8 @@ impl PluginsView {
             (cx.try_global::<Store>()).and_then(|s| Some(s.summary(&link.key)?.version.clone()));
         if link.version.is_some() && newest.is_some() && link.version != newest {
             self.sheet = Some(Sheet::Versions(link.key));
+        } else if link.rate {
+            self.tab = Tab::Ratings;
         }
     }
 
@@ -257,6 +271,8 @@ impl PluginsView {
 
     fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sheet = None;
+        self.draft = None;
+        account::leave(cx);
         if cx.has_global::<Store>() && cx.global::<Store>().review.is_some() {
             cx.global_mut::<Store>().review = None;
         }

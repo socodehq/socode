@@ -10,11 +10,12 @@ use socode_core::plugins::socode_plugins::catalog::types::Release;
 use socode_core::plugins::socode_plugins::catalog::{PluginEntry, Summary};
 use socode_core::store::Store as Database;
 
+use super::account::{People, Turn};
 use super::discover::{Sort, found};
 use super::installed::what_is_new;
 use super::page::page_text;
 use super::state::{self, Standing, Store};
-use super::{Place, PluginsView, Sheet};
+use super::{Place, PluginsView, Sheet, Tab};
 use crate::settings::{Preferences, palette, theme_options};
 
 const DRACULA: &str = "plugin:local.dracula-theme/dracula";
@@ -645,4 +646,123 @@ fn a_plugin_turned_off_in_one_project_stays_on_in_the_others(cx: &mut TestAppCon
         .unwrap();
     visual.run_until_parked();
     assert_eq!((commands(visual), buttons(visual, &web)), (1, 1));
+}
+
+fn account(ratings: serde_json::Value) -> socode_core::plugin_account::Account {
+    serde_json::from_value(json!({"login": "ada", "rateFrom": null, "ratings": ratings})).unwrap()
+}
+
+fn own_rating() -> serde_json::Value {
+    json!({"plugin": "acme.issues", "stars": 4, "text": "Fast.", "version": "1.2.0",
+        "state": "ok", "countsAt": 1})
+}
+
+#[test]
+fn a_plugin_is_rated_after_a_day_and_with_a_receipt() {
+    const DAY: i64 = 24 * 60 * 60;
+    let mut people = People::default();
+    let turn = |people: &People, installed| people.turn("acme.issues", installed, 10 * DAY);
+    assert_eq!(turn(&people, false), Turn::Install);
+    assert_eq!(turn(&people, true), Turn::NoReceipt);
+    let page = people.pages.entry("acme.issues".into()).or_default();
+    page.receipt = Some(10 * DAY - 60);
+    assert_eq!(turn(&people, true), Turn::Wait(11 * DAY - 60));
+    people.pages.get_mut("acme.issues").unwrap().receipt = Some(9 * DAY);
+    assert_eq!(turn(&people, true), Turn::Rate, "signing in comes after");
+    people.account = Some(account(json!([])));
+    assert_eq!(turn(&people, true), Turn::Rate);
+    people.account.as_mut().unwrap().rate_from = Some(12 * DAY);
+    assert_eq!(turn(&people, true), Turn::NewAccount(12 * DAY));
+    // What was written can be changed, also after uninstalling.
+    people.account = Some(account(json!([own_rating()])));
+    assert!(matches!(turn(&people, false), Turn::Own(own) if own.stars == 4));
+}
+
+#[test]
+fn one_persons_five_stars_do_not_come_first() {
+    let mut index = index();
+    let mut rate = |ix: usize, average, count| {
+        index[ix].rating =
+            Some(serde_json::from_value(json!({"average": average, "count": count})).unwrap());
+    };
+    rate(0, 5.0, 1);
+    rate(2, 4.6, 80);
+    let names: Vec<&str> = found(&index, "", None, None, Sort::Rated)
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(names, ["Deploy", "Issues", "Night"]);
+}
+
+#[gpui::test]
+fn ratings_are_read_on_their_tab_and_written_after_signing_in(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = window(store(dir.path()), cx);
+    let listed = summary("local.dracula-theme", "Dracula", "colors-only", "themes", 3);
+    let key = listed.key.clone();
+    cx.update(|cx| {
+        let store = cx.global_mut::<Store>();
+        store.entries.insert(key.clone(), entry(&listed).into());
+        store.index = vec![listed];
+        store.checked_at = Some(1);
+    });
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(visual, |view, _, cx| {
+            view.follow(
+                super::links::parse("socode://plugins/local/dracula-theme/rate").unwrap(),
+                cx,
+            );
+            assert_eq!(view.tab, Tab::Ratings);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("plugin-own-rating").is_some());
+    assert!(visual.debug_bounds("plugin-rate").is_none(), "no receipt");
+
+    let reviews = serde_json::from_value(json!({
+        "average": 4.5, "count": 2, "stars": [0, 0, 0, 1, 1], "pending": 1, "removed": 0,
+        "reviews": [{"id": 7, "login": "grace", "stars": 5, "text": "Good\ncolors",
+            "version": "1.0.0", "updatedAt": 5}],
+        "next": 7,
+    }))
+    .unwrap();
+    cx.update(|cx| {
+        let page = cx.global_mut::<Store>().people.pages.get_mut(&key).unwrap();
+        page.reviews = Some(reviews);
+        page.receipt = Some(1);
+    });
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+
+    // Nobody is signed in: the dialog asks for that first.
+    click(visual, "plugin-rate");
+    assert!(visual.debug_bounds("plugin-star-4").is_none());
+    assert!(visual.debug_bounds("plugin-sheet-confirm").is_some());
+    cx.update(|cx| {
+        let people = &mut cx.global_mut::<Store>().people;
+        people.login = Some("ada".into());
+        people.account = Some(account(json!([])));
+    });
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    click(visual, "plugin-star-4");
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.draft.as_ref().unwrap().stars, 4)
+        })
+        .unwrap();
+
+    // Once it is saved the dialog closes and says so.
+    cx.update(|cx| {
+        cx.global_mut::<Store>().done = Some(state::Done {
+            text: "Your rating is saved".into(),
+        })
+    });
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("plugin-sheet").is_none());
+    assert!(visual.debug_bounds("plugins-toast").is_some());
+    click(visual, "plugins-section-installed");
+    assert!(visual.debug_bounds("plugins-account").is_some());
 }

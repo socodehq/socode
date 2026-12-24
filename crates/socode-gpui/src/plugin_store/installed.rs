@@ -255,6 +255,12 @@ impl PluginsView {
                                 false,
                                 |on, _, cx| state::set_auto_update(on, cx),
                             )),
+                    )
+                    .children(
+                        cx.has_global::<Store>()
+                            .then(|| self.account_row(ink, cx))
+                            .flatten()
+                            .map(|account| row(false, ink).child(account.w_full())),
                     ),
                 ),
             );

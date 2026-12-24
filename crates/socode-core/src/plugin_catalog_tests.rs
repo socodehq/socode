@@ -6,6 +6,7 @@ use std::net::TcpListener;
 
 use serde_json::json;
 use socode_catalog::{build, make_root, new_key, Build, NewRoot};
+use socode_plugins::catalog::types::Rating;
 use socode_plugins::consent::State as Consent;
 
 use super::*;
@@ -43,7 +44,7 @@ fn serve(www: PathBuf) -> String {
                 Err(_) => ("404 Not Found", Vec::new()),
             };
             let head = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nX-Socode-Receipt: r1\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             let _ = stream.write_all(head.as_bytes());
@@ -163,6 +164,10 @@ impl World {
             socode_catalog::Counts {
                 installs: 12,
                 installs7d: 3,
+                rating: Some(Rating {
+                    average: 4.5,
+                    count: 2,
+                }),
             },
         )]
         .into();
@@ -381,6 +386,7 @@ fn the_store_page_works_from_what_was_fetched() {
     assert_eq!(catalog.checked_at(), Some(NOW));
     let summary = catalog.index().unwrap().plugins.remove(0);
     assert_eq!((summary.installs, summary.installs_7d), (12, 3));
+    assert_eq!(summary.rating.map(|r| (r.average, r.count)), Some((4.5, 2)));
 
     assert!(catalog.cached_entry("socode.night").is_none());
     let (entry, _) = catalog.entry("socode.night", NOW).unwrap();

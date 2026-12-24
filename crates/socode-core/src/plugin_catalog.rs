@@ -47,6 +47,10 @@ const MAX_IMAGES_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 /// Roots a client may be behind; one a year is expected.
 const MAX_ROOT_STEPS: usize = 64;
+/// Says that this Mac downloaded a package, for rating it later
+/// (`plugin_account`).
+const RECEIPT_HEADER: &str = "x-socode-receipt";
+const MAX_RECEIPT: usize = 512;
 
 /// A catalog and the keys that vouch for it.
 #[derive(Debug, Clone)]
@@ -198,6 +202,7 @@ pub struct Update {
 pub struct Prepared {
     pub staged: Staged,
     pub release: Release,
+    receipt: Option<String>,
 }
 
 /// What installing did.
@@ -414,7 +419,7 @@ impl Catalog {
         let (entry, kills) = self.entry(key, now)?;
         let release = pick(&entry, &kills, version)?.clone();
         let name = format!("packages/{key}/{}.tar.zst", release.content_hash);
-        let package = fetch(
+        let (package, receipt) = fetch_with_receipt(
             &format!(
                 "{}{name}?reason={}",
                 self.source.url,
@@ -471,7 +476,11 @@ impl Catalog {
             ));
         }
         release.check_matches(&staged.manifest, &staged.content_hash)?;
-        Ok(Prepared { staged, release })
+        Ok(Prepared {
+            staged,
+            release,
+            receipt,
+        })
     }
 
     /// Held while the state changes: the app and the `plugin` command may
@@ -679,6 +688,7 @@ pub fn review(installed: &[Plugin], prepared: &Prepared) -> Option<Vec<String>> 
 /// that asks for nothing new keeps the approval it had, and anything else is
 /// installed waiting for review. A plugin the user turned off stays off.
 pub fn finish(store: &Store, prepared: Prepared, approved: Option<&str>) -> Result<Outcome> {
+    let receipt = prepared.receipt;
     let staged = prepared.staged;
     let database = |e: String| Error::new("database", e);
     let before = plugins::load(store, Verify::Lockfile)
@@ -712,6 +722,13 @@ pub fn finish(store: &Store, prepared: Prepared, approved: Option<&str>) -> Resu
     } else if quiet || content_only {
         plugins::keep_consent(store, &key, &fingerprint).map_err(database)?;
     }
+    if let Some(receipt) = receipt {
+        let now = chrono::Utc::now().timestamp();
+        // Only rating needs it: an install without one is still an install.
+        if let Err(error) = crate::plugin_account::keep_receipt(store, &key, &receipt, now) {
+            eprintln!("plugins: {key}: {error}");
+        }
+    }
     Ok(Outcome {
         approved: approved.is_some() || quiet || content_only,
         key,
@@ -726,10 +743,9 @@ enum Redirects {
     Refuse,
 }
 
-/// GETs `url`, at most `limit` bytes; `None` when it does not exist. HTTPS
-/// only; development builds also take this Mac's own HTTP servers.
-fn fetch(url: &str, limit: u64, redirects: Redirects) -> Result<Option<Vec<u8>>> {
-    let offline = |e: String| Error::new("catalog_unavailable", format!("{url}: {e}"));
+/// For one request to `url`. HTTPS only; development builds also take this
+/// Mac's own HTTP servers.
+pub(crate) fn agent(url: &str, redirects: u32) -> Result<ureq::Agent> {
     let parsed = url::Url::parse(url).map_err(|e| Error::invalid(format!("{url}: {e}")))?;
     let local = cfg!(debug_assertions)
         && parsed.scheme() == "http"
@@ -737,13 +753,28 @@ fn fetch(url: &str, limit: u64, redirects: Redirects) -> Result<Option<Vec<u8>>>
     if parsed.scheme() != "https" && !local {
         return Err(Error::invalid(format!("{url} is not an https address")));
     }
-    let agent = ureq::AgentBuilder::new()
+    Ok(ureq::AgentBuilder::new()
         .https_only(!local)
-        .redirects(if redirects == Redirects::Follow { 5 } else { 0 })
+        .redirects(redirects)
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(30))
         .user_agent(concat!("SOCode/", env!("CARGO_PKG_VERSION")))
-        .build();
+        .build())
+}
+
+/// GETs `url`, at most `limit` bytes; `None` when it does not exist.
+fn fetch(url: &str, limit: u64, redirects: Redirects) -> Result<Option<Vec<u8>>> {
+    Ok(fetch_with_receipt(url, limit, redirects)?.map(|(bytes, _)| bytes))
+}
+
+/// [`fetch`], with the install receipt the store gives with a package.
+fn fetch_with_receipt(
+    url: &str,
+    limit: u64,
+    redirects: Redirects,
+) -> Result<Option<(Vec<u8>, Option<String>)>> {
+    let offline = |e: String| Error::new("catalog_unavailable", format!("{url}: {e}"));
+    let agent = agent(url, if redirects == Redirects::Follow { 5 } else { 0 })?;
     let response = match agent.get(url).call() {
         Ok(response) if response.status() == 200 => response,
         Ok(response) => return Err(offline(format!("status {}", response.status()))),
@@ -751,6 +782,9 @@ fn fetch(url: &str, limit: u64, redirects: Redirects) -> Result<Option<Vec<u8>>>
         Err(ureq::Error::Status(status, _)) => return Err(offline(format!("status {status}"))),
         Err(error) => return Err(offline(error.to_string())),
     };
+    let receipt = (response.header(RECEIPT_HEADER))
+        .filter(|receipt| receipt.len() <= MAX_RECEIPT)
+        .map(str::to_owned);
     let mut bytes = Vec::new();
     response
         .into_reader()
@@ -763,7 +797,7 @@ fn fetch(url: &str, limit: u64, redirects: Redirects) -> Result<Option<Vec<u8>>>
             format!("{url} is larger than {limit} bytes"),
         ));
     }
-    Ok(Some(bytes))
+    Ok(Some((bytes, receipt)))
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ use super::parts::{
     access, access_rows, author, beam, big_signature, capital, check, day, mark, official,
     release_risk, risk_fact,
 };
+use super::ratings::rating_fact;
 use super::state::{self, Standing, Store};
 use super::style::{
     Ink, Look, art, button, bytes, callout, cover_art, fact, fade, glyph, level, list, rounded,
@@ -154,7 +155,7 @@ impl PluginsView {
         content = match (entry, failed) {
             (Some(entry), _) => content
                 .children(self.gallery(&entry, cover, narrow, ink, cx))
-                .child(self.tabs(ink, cx))
+                .child(self.tabs(summary.shelf != Shelf::Private, ink, cx))
                 .child(self.columns(&summary, &entry, width, narrow, ink, cx)),
             (None, Some(error)) => {
                 let retry = key.to_owned();
@@ -224,6 +225,21 @@ impl PluginsView {
                                     format!("{} installs", rounded(s.installs)),
                                     ink.muted,
                                 ))
+                            })
+                            .when_some(s.rating.filter(|r| r.count > 0), |d, rating| {
+                                let hover = ink.text;
+                                d.child(
+                                    rating_fact(rating, ink.muted)
+                                        .id("plugin-head-rating")
+                                        .role(Role::Link)
+                                        .aria_label("Ratings")
+                                        .cursor_pointer()
+                                        .hover(move |d| d.text_color(hover))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.tab = Tab::Ratings;
+                                            cx.notify();
+                                        })),
+                                )
                             })
                             .child(risk_fact(s.risk, ink)),
                     ),
@@ -450,7 +466,7 @@ impl PluginsView {
         )
     }
 
-    fn tabs(&self, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
+    fn tabs(&self, rated: bool, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
         let ink = *ink;
         div()
             .mt(px(34.))
@@ -465,7 +481,10 @@ impl PluginsView {
                     ("adds", "What it adds", Tab::Adds),
                     ("access", "Access", Tab::Access),
                     ("changelog", "Changelog", Tab::Changelog),
+                    ("ratings", "Ratings", Tab::Ratings),
                 ]
+                .into_iter()
+                .filter(|(.., tab)| rated || *tab != Tab::Ratings)
                 .map(|(id, label, tab)| {
                     let on = self.tab == tab;
                     div()
@@ -521,6 +540,7 @@ impl PluginsView {
             }
             Tab::Adds => adds_list(entry, ink),
             Tab::Access => access_list(summary, entry, ink),
+            Tab::Ratings => self.ratings(&summary.key, ink, cx),
         };
         div()
             .flex()

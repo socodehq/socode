@@ -1,6 +1,7 @@
-//! `socode://plugins/<publisher>/<id>[@version]` (marketplace.md §9.5): the
-//! website's "Install in SOCode". A link only ever opens a plugin's page;
-//! installing takes the user's click there. Every other `socode://` address
+//! `socode://plugins/<publisher>/<id>[@version]` and `…/<id>/rate`
+//! (marketplace.md §9.5): the website's "Install in SOCode" and "Rate in
+//! SOCode". A link only ever opens a plugin's page; installing and rating
+//! take the user's click there. Every other `socode://` address
 //! is the in-app browser's own and is refused here.
 
 use gpui::{App, Global};
@@ -11,6 +12,8 @@ use socode_core::plugins::socode_plugins::version::Version;
 pub(crate) struct Link {
     pub key: String,
     pub version: Option<String>,
+    /// To its ratings.
+    pub rate: bool,
 }
 
 /// Links that came before a window could show them.
@@ -34,6 +37,10 @@ pub(crate) fn parse(url: &str) -> Option<Link> {
     // What a browser or a campaign link may add.
     let path = url[PREFIX.len()..].split(['?', '#']).next()?;
     let (publisher, rest) = path.trim_end_matches('/').split_once('/')?;
+    let (rest, rate) = match rest.strip_suffix("/rate") {
+        Some(rest) => (rest, true),
+        None => (rest, false),
+    };
     let (id, version) = match rest.split_once('@') {
         Some((id, version)) => (id, Some(version)),
         None => (rest, None),
@@ -49,6 +56,7 @@ pub(crate) fn parse(url: &str) -> Option<Link> {
     Some(Link {
         key,
         version: version.map(str::to_owned),
+        rate,
     })
 }
 
@@ -92,11 +100,21 @@ mod tests {
             key("socode://plugins/socode/excalidraw/"),
             some("socode.excalidraw", None)
         );
+        let rate = |url: &str| parse(url).map(|l| (l.key, l.rate));
+        assert_eq!(
+            rate("socode://plugins/socode/excalidraw/rate"),
+            Some(("socode.excalidraw".into(), true))
+        );
+        assert_eq!(
+            rate("socode://plugins/socode/rate"),
+            Some(("socode.rate".into(), false))
+        );
         for url in [
             "socode://settings",
             "socode://plugins/",
             "socode://plugins/socode",
             "socode://plugins/socode/excalidraw/install",
+            "socode://plugins/socode/excalidraw/rate/5",
             "socode://plugins/../settings",
             "socode://plugins/socode/..",
             "socode://plugins/a.b/c",

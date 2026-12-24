@@ -9,6 +9,7 @@ use gpui::{
 use socode_core::plugins::socode_plugins::catalog::{Risk, Summary};
 
 use super::parts::{author, beam, capital, mark, official, signature};
+use super::ratings::rating_fact;
 use super::state::{self, Store};
 use super::style::{Ink, Look, art, button, cover_art, fact, fade, glyph, rounded};
 use super::{MAX_WIDTH, MenuFor, PAGE_SIZE, PluginsView};
@@ -31,14 +32,16 @@ const FEATURED: usize = 3;
 pub(super) enum Sort {
     Installs,
     Trending,
+    Rated,
     Updated,
     Name,
 }
 
 impl Sort {
-    const ALL: [(Sort, &'static str, &'static str); 4] = [
+    const ALL: [(Sort, &'static str, &'static str); 5] = [
         (Sort::Installs, "installs", "Most installed"),
         (Sort::Trending, "trending", "Trending this week"),
+        (Sort::Rated, "rated", "Top rated"),
         (Sort::Updated, "updated", "Recently updated"),
         (Sort::Name, "name", "Name"),
     ];
@@ -93,6 +96,7 @@ pub(super) fn found<'a>(
         let order = match sort {
             Sort::Installs => b.installs.cmp(&a.installs),
             Sort::Trending => b.installs_7d.cmp(&a.installs_7d),
+            Sort::Rated => score(b).total_cmp(&score(a)),
             Sort::Updated => b.updated_at.cmp(&a.updated_at),
             Sort::Name => std::cmp::Ordering::Equal,
         };
@@ -101,6 +105,16 @@ pub(super) fn found<'a>(
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     list
+}
+
+/// A rating among the others: as if ten more people had given three stars,
+/// so that one person's five stars do not come first. Plugins nobody rated
+/// come last.
+fn score(summary: &Summary) -> f64 {
+    match summary.rating.filter(|r| r.count > 0) {
+        Some(r) => (30. + r.average * r.count as f64) / (10. + r.count as f64),
+        None => 0.,
+    }
 }
 
 /// What the top of the screen shows: the reviewers' first collection, or
@@ -665,6 +679,8 @@ impl PluginsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let sort = self.sort;
+        let rated =
+            (cx.try_global::<Store>()).is_some_and(|s| s.index.iter().any(|s| s.rating.is_some()));
         let sorts = self.choice(
             MenuFor::Sort,
             "Sort",
@@ -672,6 +688,7 @@ impl PluginsView {
             move || {
                 Sort::ALL
                     .iter()
+                    .filter(|(s, ..)| rated || *s != Sort::Rated)
                     .map(|(s, id, label)| MenuAction::new(*id, *label).checked(*s == sort).into())
                     .collect::<Vec<MenuItem>>()
             },
@@ -885,6 +902,7 @@ impl PluginsView {
         let ink = *ink;
         let open = s.key.clone();
         let selector = format!("plugin-card-{}", s.key);
+        let rating = s.rating.filter(|r| r.count > 0);
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
@@ -933,12 +951,22 @@ impl PluginsView {
                             .text_color(ink.muted)
                             .child(s.tagline.clone()),
                     )
-                    .when(s.installs > 0, |d| {
-                        d.child(div().mt(px(6.)).flex().text_size(px(12.)).child(fact(
-                            "arrow-down-circle",
-                            rounded(s.installs),
-                            ink.faint,
-                        )))
+                    .when(s.installs > 0 || rating.is_some(), |d| {
+                        d.child(
+                            div()
+                                .mt(px(6.))
+                                .flex()
+                                .gap(px(12.))
+                                .text_size(px(12.))
+                                .when(s.installs > 0, |d| {
+                                    d.child(fact(
+                                        "arrow-down-circle",
+                                        rounded(s.installs),
+                                        ink.faint,
+                                    ))
+                                })
+                                .children(rating.map(|r| rating_fact(r, ink.faint))),
+                        )
                     }),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.open_plugin(open.clone(), cx)))

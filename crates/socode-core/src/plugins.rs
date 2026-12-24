@@ -717,6 +717,7 @@ pub fn uninstall(store: &Store, key: &str) -> Result<(), String> {
     set_disabled(store, key, false)?;
     clear_setting_values(store, key)?;
     crate::plugin_scope::forget(store, key)?;
+    crate::plugin_account::forget_receipt(store, key)?;
     set_plugin_auto_update(store, key, None)?;
     install::uninstall(&plugins_root(data_dir), key).map_err(|e| e.message)?;
     let data = plugin_data_dir(data_dir, key);

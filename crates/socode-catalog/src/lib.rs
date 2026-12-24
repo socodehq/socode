@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use socode_plugins::capabilities::Capability;
 use socode_plugins::catalog::trust::TrustState;
-use socode_plugins::catalog::types::{ArtifactRef, Publisher, Shelf, Size};
+use socode_plugins::catalog::types::{ArtifactRef, Publisher, Rating, Shelf, Size};
 use socode_plugins::catalog::{Featured, Index};
 use socode_plugins::catalog::{
     FileType, KillList, PluginEntry, Release, Risk, Root, file_identity, signed,
@@ -60,12 +60,14 @@ pub struct Build<'a> {
 }
 
 /// `GET /v1/counts.json`'s numbers for one plugin.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, serde::Deserialize)]
 pub struct Counts {
     #[serde(default)]
     pub installs: u64,
     #[serde(default)]
     pub installs7d: u64,
+    #[serde(default)]
+    pub rating: Option<Rating>,
 }
 
 /// What a build did, printed by the command.
@@ -151,6 +153,9 @@ pub fn build(build: &Build<'_>) -> Result<Report> {
         if let Some(counts) = build.counts.get(key) {
             listed["installs"] = json!(counts.installs);
             listed["installs7d"] = json!(counts.installs7d);
+            if let Some(rating) = counts.rating {
+                listed["rating"] = json!(rating);
+            }
         }
         summaries.insert(key.clone(), listed);
         let mut value = head(FileType::Plugin, Value::Object(entry.clone()));

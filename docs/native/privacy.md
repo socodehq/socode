@@ -47,6 +47,28 @@ made for that day) and deletes both at midnight UTC. The address itself is
 never stored. Cloudflare, which runs the server, can restore deleted data of
 this kind for 30 days.
 
+### Rating plugins
+
+The answer to that download carries a receipt, which SOCode keeps on your
+Mac until you uninstall the plugin. The server does not note who got one.
+Opening a plugin's Ratings tab downloads its ratings.
+
+Rating a plugin or reporting a review needs an account, made when you sign
+in with GitHub. The server asks GitHub for your public profile and public
+organizations, then forgets GitHub's token. It stores your GitHub number and
+name, when your GitHub account was made, those organizations, a scrambled
+form of the session your Mac keeps in the keychain, and your ratings,
+reviews and reports. Your GitHub name is shown beside your rating;
+organizations and reports are not shown. When you rate, the server gets the
+receipt of that one plugin and keeps a scrambled form of it. Your network
+address is used to limit requests, in memory only.
+
+"Delete account" under Plugins > Installed deletes all of this; Cloudflare
+can restore deleted data of this kind for 30 days. If SOCode's reviewers
+removed a rating of yours or blocked the account, your GitHub number, when
+that account was made, and the plugin and stars of the removed rating stay,
+without your name or text.
+
 ## Turning it off
 
 Settings > General > Privacy > "Share anonymous usage counts". Off, the
