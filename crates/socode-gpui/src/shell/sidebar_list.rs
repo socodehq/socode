@@ -928,6 +928,7 @@ impl Shell {
         };
         button
             .debug_selector(|| "sidebar-filter-button".into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .mr(px(if self.workspace.classic_layout {
                 0.
             } else {

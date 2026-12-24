@@ -248,8 +248,13 @@ impl Shell {
             let id = SharedString::from(format!("tool-bar-{key}"));
             let active = self.tool_is_open(tab, cx);
             let key_owned = key.to_owned();
+            let drag_item = super::panel_places::DraggedLayoutItem::tool(key, label, path);
             tools.push(
                 button(id, label, path, active, tab == RightTab::Changes && changes)
+                    .relative()
+                    .child(self.layout_drag.bar_icon_slot(side, key).probe())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_drag(drag_item, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -277,6 +282,11 @@ impl Shell {
                 "terminal",
                 self.dock_open(),
                 false,
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_drag(
+                super::panel_places::DraggedLayoutItem::terminal_icon(),
+                |dragged, _, _, cx| cx.new(|_| dragged.clone()),
             )
             .on_mouse_down(
                 MouseButton::Right,

@@ -106,6 +106,10 @@ impl Shell {
                             .id("browse-sidebar-room")
                             .flex_1()
                             .min_h(px(24.))
+                            .on_drag(
+                                super::panel_places::DraggedLayoutItem::sidebar(),
+                                |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                            )
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(|this, event: &MouseDownEvent, window, cx| {

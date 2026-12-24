@@ -1116,6 +1116,7 @@ pub(crate) struct Shell {
     /// Classic: the corner tab opening out and the one folding away, per side.
     left_corner_reveal: Option<crate::project_tabs::TabReveal>,
     corner_reveal: Option<crate::project_tabs::TabReveal>,
+    layout_drag: panel_places::LayoutDragState,
     dock_shifts: HashMap<gpui::EntityId, TabShift>,
     dock_skip_click: bool,
     dock_tab_scroll: ScrollHandle,
@@ -1533,6 +1534,7 @@ impl Shell {
             right_drawn: 0.,
             left_corner_reveal: None,
             corner_reveal: None,
+            layout_drag: Default::default(),
             dock_shifts: HashMap::new(),
             dock_skip_click: false,
             dock_tab_scroll: ScrollHandle::new(),
@@ -6299,12 +6301,27 @@ impl Shell {
             .cursor_pointer()
             .size(px(24.))
             .flex_shrink_0()
+            .relative()
             .flex()
             .items_center()
             .justify_center()
             .rounded_md()
             .hover(|s| s.bg(content(0.1)))
+            .child(
+                self.layout_drag
+                    .button_slot(
+                        self.workspace
+                            .panel_places
+                            .button_side(CornerButton::PanelToggle),
+                        CornerButton::PanelToggle,
+                    )
+                    .probe(),
+            )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_drag(
+                panel_places::DraggedLayoutItem::corner_button(CornerButton::PanelToggle),
+                |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -6493,6 +6510,10 @@ impl Shell {
             .debug_selector(|| "toggle-sidebar".into())
             .child(self.peek_toggle_bounds.probe())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_drag(
+                panel_places::DraggedLayoutItem::sidebar(),
+                |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -7064,11 +7085,23 @@ impl Shell {
         let selected = self.tool_is_open(crate::right_panel::RightTab::Changes, cx);
         (width > 0.).then(|| {
             crate::right_panel::diff_stat(self.git.read(cx).stats.as_ref(), width)
+                .relative()
+                .child(
+                    self.layout_drag
+                        .button_slot(side, panel_places::CornerButton::DiffStat)
+                        .probe(),
+                )
                 .when(selected, |d| d.bg(content(0.1)))
                 .map(|d| {
                     d.cursor_pointer()
                         .hover(|s| s.bg(content(0.1)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_drag(
+                            panel_places::DraggedLayoutItem::corner_button(
+                                panel_places::CornerButton::DiffStat,
+                            ),
+                            |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                        )
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -7100,10 +7133,24 @@ impl Shell {
         } else {
             "Search Everywhere (Shift Shift)"
         };
+        let search_side = self
+            .workspace
+            .panel_places
+            .button_side(panel_places::CornerButton::Search);
         icon_button("titlebar-file-search", label, "search")
             .debug_selector(|| "titlebar-file-search".into())
+            .relative()
             .flex_shrink_0()
+            .child(
+                self.layout_drag
+                    .button_slot(search_side, panel_places::CornerButton::Search)
+                    .probe(),
+            )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_drag(
+                panel_places::DraggedLayoutItem::corner_button(panel_places::CornerButton::Search),
+                |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -9732,6 +9779,7 @@ impl Render for Shell {
         self.strips_titlebar = self.strips_are_titlebar(cx);
         if !cx.has_active_drag() {
             self.strips.file_drop = None;
+            self.layout_drag.clear();
         }
         self.sync_ui_scale(window, cx);
         crate::code_shell::frame(self, window, cx);
@@ -10161,7 +10209,10 @@ impl Render for Shell {
             self.projects_frame.update(cx, |_, cx| cx.notify());
         }
         let browser_mode = self.browser_mode();
-        crate::modal::hide_native_views(window, self.settings_dialog_open());
+        crate::modal::hide_native_views(
+            window,
+            self.settings_dialog_open() || self.layout_drag.active(),
+        );
         div()
             .id("monocode-workspace")
             .relative()
@@ -10173,6 +10224,14 @@ impl Render for Shell {
                 "Workspace"
             })
             .track_focus(&self.focus)
+            .on_drag_move::<panel_places::DraggedLayoutItem>(
+                cx.listener(|this, event, window, cx| this.update_layout_drag(event, window, cx)),
+            )
+            .on_drop(
+                cx.listener(|this, item: &panel_places::DraggedLayoutItem, window, cx| {
+                    this.drop_layout_item(item, window, cx)
+                }),
+            )
             .map(|root| self.browse_actions(root, cx))
             .map(|root| self.browse_split_actions(root, cx))
             .map(|root| self.browse_peek_actions(root, cx))
@@ -10186,9 +10245,13 @@ impl Render for Shell {
                 },
             ))
             .capture_key_down(cx.listener(Self::tab_switcher_key))
-            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 this.shift_taps.reset();
-                // Escape drops a tree drag wherever the focus is.
+                // Escape cancels an active window-layout drag or tree drag.
+                if event.keystroke.key == "escape" && this.cancel_layout_drag(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape"
                     && this.tree_drag.as_ref().is_some_and(|d| d.active)
                 {
@@ -10547,6 +10610,9 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &DismissMenu, window, cx| {
+                if this.cancel_layout_drag(window, cx) {
+                    return;
+                }
                 if this.cancel_project_rail_drag(cx) || this.cancel_space_drag(cx) {
                     return;
                 }
@@ -10790,6 +10856,7 @@ impl Render for Shell {
             .child(self.right_panel_resize_watch(cx))
             .children(self.layout_body(sidebar_width, right_shown, right_width, full, window, cx))
             .children(self.peek_watch(window, cx))
+            .children(self.layout_drag_overlay(cx))
             .children(self.session_preview_layer(cx))
             .child(self.notices_overlay(cx))
             .children(self.tree_drag_ghost())

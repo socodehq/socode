@@ -604,6 +604,10 @@ impl Shell {
                         .w_full()
                         .min_h(px(8.))
                         .flex_1()
+                        .on_drag(
+                            super::panel_places::DraggedLayoutItem::sidebar(),
+                            |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                        )
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -636,9 +640,14 @@ impl Shell {
             .child(
                 div()
                     .id("project-rail-scroll")
+                    .debug_selector(|| "project-rail-scroll".into())
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
+                    .on_drag(
+                        super::panel_places::DraggedLayoutItem::sidebar(),
+                        |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                    )
                     .child(rows),
             )
             .into_any_element()
@@ -825,8 +834,10 @@ impl Shell {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let id = SharedString::from(format!("rail-heading-{}", label.to_lowercase()));
         div()
-            .debug_selector(move || format!("rail-heading-{}", label.to_lowercase()))
+            .id(id.clone())
+            .debug_selector(move || id.to_string())
             .w_full()
             .h(px(30.))
             .pl(px(10.))
@@ -836,6 +847,10 @@ impl Shell {
             .flex()
             .items_center()
             .gap_1()
+            .on_drag(
+                super::panel_places::DraggedLayoutItem::sidebar(),
+                |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+            )
             .when(compact, |d| d.px(px(14.)))
             .when(!compact, |d| {
                 d.child(
@@ -854,6 +869,7 @@ impl Shell {
                     icon_button("rail-new-chat", "New chat", "plus")
                         .debug_selector(|| "rail-new-chat".into())
                         .size(px(20.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.new_chat_from_rail(&path, window, cx);
                         }))
@@ -863,6 +879,7 @@ impl Shell {
                 d.child(
                     icon_button("rail-new-project-group", "New project group", "folder-tree")
                         .size(px(20.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, e: &gpui::ClickEvent, w, cx| {
                             let id = this.create_project_rail_group(None, cx);
                             this.open_menu(
@@ -888,6 +905,7 @@ impl Shell {
                         .when(self.menu_open(&MenuTarget::ProjectRailAdd), |d| {
                             d.bg(content(0.08)).text_color(content(1.))
                         })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if this.menu_open(&MenuTarget::ProjectRailAdd) {
                                 this.close_menu(cx);
@@ -914,6 +932,7 @@ impl Shell {
                         .aria_expanded(open)
                         .size(px(20.))
                         .when(open, |d| d.bg(content(0.08)).text_color(content(1.)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if this.menu_open(&MenuTarget::SidebarOptions) {
                                 this.close_menu(cx);
@@ -1135,6 +1154,11 @@ impl Shell {
                     .justify_center()
                     .hover(|s| s.bg(content(0.1)))
                     .child(picker_mark)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_drag(
+                        super::panel_places::DraggedLayoutItem::sidebar(),
+                        |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                    )
                     .on_click(cx.listener(|this, e: &gpui::ClickEvent, w, cx| {
                         if this.menu_open(&MenuTarget::CompactProjectPicker) {
                             this.close_menu(cx);
@@ -1171,6 +1195,12 @@ impl Shell {
                         .stats
                         .as_ref()
                         .is_some_and(|s| s.files > 0 || s.additions > 0 || s.deletions > 0);
+                let drag_item = match rail_panel_tab(tab) {
+                    Some(panel_tab) => {
+                        super::panel_places::DraggedLayoutItem::tool(panel_tab.key(), label, glyph)
+                    }
+                    None => super::panel_places::DraggedLayoutItem::sidebar(),
+                };
                 icon_button(
                     match tab {
                         ClassicSidebarTab::Sessions => "rail-workspace-sessions",
@@ -1185,6 +1215,8 @@ impl Shell {
                 .aria_selected(selected)
                 .size(px(32.))
                 .relative()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_drag(drag_item, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                 .when(selected, |d| d.bg(content(0.1)))
                 .when(
                     tab == ClassicSidebarTab::Sessions && self.project_rail_tree_on(),
@@ -1227,6 +1259,11 @@ impl Shell {
                 icon_button("rail-global-search", "Search", "search")
                     .size(px(32.))
                     .when(self.everywhere.is_some(), |d| d.bg(content(0.1)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_drag(
+                        super::panel_places::DraggedLayoutItem::sidebar(),
+                        |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                    )
                     .on_click(cx.listener(|this, _, w, cx| {
                         if this.everywhere.is_some() {
                             this.close_everywhere(w, cx)
@@ -1262,6 +1299,11 @@ impl Shell {
                         )
                         .size(px(32.))
                         .relative()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_drag(
+                            super::panel_places::DraggedLayoutItem::sidebar(),
+                            |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                        )
                         .when(selected, |d| d.bg(content(0.1)))
                         .when(view == workspace::AppView::Inbox && inbox_unread, |d| {
                             d.child(
@@ -1425,6 +1467,7 @@ impl Shell {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
                             this.start_project_rail_drag(drag_id.clone(), true, event, window, cx)
                         }),
                     )
@@ -1830,6 +1873,7 @@ impl Shell {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
                             if !chats {
                                 this.start_project_rail_drag(
                                     drag_path.clone(),

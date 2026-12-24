@@ -722,6 +722,11 @@ impl Shell {
                                     _ => 0.,
                                 };
                                 let tab_key = tab.key().to_owned();
+                                let drag_item = super::panel_places::DraggedLayoutItem::tool(
+                                    tab_key.clone(),
+                                    label,
+                                    path,
+                                );
                                 tab_button(
                                     id,
                                     crate::project_tabs::TabLabel::from(label).max_width(
@@ -733,6 +738,9 @@ impl Shell {
                                     unfolded,
                                     window,
                                 )
+                                .relative()
+                                .child(self.layout_drag.tab_slot(side, tab.key()).probe())
+                                .on_drag(drag_item, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                                 .on_mouse_down(
                                     MouseButton::Middle,
                                     cx.listener(move |this, _, _, cx| {

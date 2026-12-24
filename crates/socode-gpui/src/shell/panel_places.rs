@@ -30,20 +30,6 @@ impl PanelSide {
             Self::Right => Self::Left,
         }
     }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Left => "Left",
-            Self::Right => "Right",
-        }
-    }
-
-    pub(crate) fn index(self) -> usize {
-        match self {
-            Self::Left => 0,
-            Self::Right => 1,
-        }
-    }
 }
 
 /// The three buttons that start in the window's top-right corner and can each
@@ -947,6 +933,796 @@ impl WindowColumns {
             PanelSide::Left => self.left_sidebar,
             PanelSide::Right => self.right_sidebar,
         }
+    }
+}
+
+/// Width of the edge strip shown during a drag at a workspace edge with no open
+/// tool panel.
+pub(crate) const EDGE_STRIP_WIDTH: f32 = 120.;
+
+/// What a window-layout drag is carrying.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DragKind {
+    Sidebar,
+    Tool { key: String },
+    CornerButton(CornerButton),
+    TerminalIcon,
+}
+
+/// One GPUI drag payload for dragging the sidebar, a tool tab/icon, a corner
+/// button, or the terminal's icon.
+#[derive(Clone, Debug)]
+pub(crate) struct DraggedLayoutItem {
+    pub(crate) kind: DragKind,
+    pub(crate) label: gpui::SharedString,
+    pub(crate) icon: &'static str,
+}
+
+impl DraggedLayoutItem {
+    pub(crate) fn sidebar() -> Self {
+        Self {
+            kind: DragKind::Sidebar,
+            label: "Sidebar".into(),
+            icon: "sidebar",
+        }
+    }
+
+    pub(crate) fn tool(
+        key: impl Into<String>,
+        label: impl Into<gpui::SharedString>,
+        icon: &'static str,
+    ) -> Self {
+        Self {
+            kind: DragKind::Tool { key: key.into() },
+            label: label.into(),
+            icon,
+        }
+    }
+
+    pub(crate) fn corner_button(button: CornerButton) -> Self {
+        Self {
+            kind: DragKind::CornerButton(button),
+            label: button.label().into(),
+            icon: button.icon(),
+        }
+    }
+
+    pub(crate) fn terminal_icon() -> Self {
+        Self {
+            kind: DragKind::TerminalIcon,
+            label: "Terminal".into(),
+            icon: "terminal",
+        }
+    }
+}
+
+impl gpui::Render for DraggedLayoutItem {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use crate::theme::{content, floating_fill, icon};
+        use gpui::{FontWeight, div, prelude::*, px};
+        div()
+            .id("layout-drag-label")
+            .debug_selector(|| "layout-drag-label".into())
+            .max_w(px(200.))
+            .h(px(28.))
+            .px_2p5()
+            .rounded(px(7.))
+            .bg(floating_fill())
+            .border_1()
+            .border_color(content(0.15))
+            .shadow_md()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(content(0.95))
+            .child(icon(self.icon, 14.).text_color(content(0.75)))
+            .child(div().truncate().child(self.label.clone()))
+    }
+}
+
+/// Active drop destination under the pointer during a layout drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum LayoutDropTarget {
+    /// Left or right 25% of the window for the whole sidebar.
+    Sidebar(PanelSide),
+    /// An open tool panel's header tab bar, with insertion index and x line.
+    PanelHeader {
+        side: PanelSide,
+        index: usize,
+        line_x: f32,
+    },
+    /// An open tool panel's body (appends the tool last).
+    PanelBody(PanelSide),
+    /// A 120px strip at an end of the workspace with no open panel.
+    EdgeStrip(PanelSide),
+    /// An icon bar, with insertion index and y line.
+    IconBar {
+        side: PanelSide,
+        index: usize,
+        line_y: f32,
+    },
+    /// Dropping a tool onto the sidebar targets the panel on the sidebar's side.
+    SidebarPanel(PanelSide),
+    /// Left or right half of the title bar for a corner button.
+    CornerEnd {
+        side: PanelSide,
+        index: usize,
+        line_x: f32,
+    },
+    /// An icon bar or edge strip for the terminal's icon.
+    TerminalBar(PanelSide),
+}
+
+/// Live drag tracking and measured item slots for insertion lines.
+#[derive(Default)]
+pub(crate) struct LayoutDragState {
+    pub(crate) kind: Option<DragKind>,
+    pub(crate) target: Option<LayoutDropTarget>,
+    pub(crate) tab_bounds: std::cell::RefCell<
+        std::collections::HashMap<(PanelSide, String), crate::popover::AnchorSlot>,
+    >,
+    pub(crate) bar_icon_bounds: std::cell::RefCell<
+        std::collections::HashMap<(PanelSide, String), crate::popover::AnchorSlot>,
+    >,
+    pub(crate) button_bounds: std::cell::RefCell<
+        std::collections::HashMap<(PanelSide, CornerButton), crate::popover::AnchorSlot>,
+    >,
+}
+
+impl LayoutDragState {
+    pub(crate) fn clear(&mut self) {
+        self.kind = None;
+        self.target = None;
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.kind.is_some()
+    }
+
+    pub(crate) fn tab_slot(&self, side: PanelSide, key: &str) -> crate::popover::AnchorSlot {
+        self.tab_bounds
+            .borrow_mut()
+            .entry((side, key.to_owned()))
+            .or_default()
+            .clone()
+    }
+
+    pub(crate) fn bar_icon_slot(&self, side: PanelSide, key: &str) -> crate::popover::AnchorSlot {
+        self.bar_icon_bounds
+            .borrow_mut()
+            .entry((side, key.to_owned()))
+            .or_default()
+            .clone()
+    }
+
+    pub(crate) fn button_slot(
+        &self,
+        side: PanelSide,
+        button: CornerButton,
+    ) -> crate::popover::AnchorSlot {
+        self.button_bounds
+            .borrow_mut()
+            .entry((side, button))
+            .or_default()
+            .clone()
+    }
+}
+
+impl super::Shell {
+    /// Updates the highlighted drop area as a `DraggedLayoutItem` moves across
+    /// the window.
+    pub(super) fn update_layout_drag(
+        &mut self,
+        event: &gpui::DragMoveEvent<DraggedLayoutItem>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let kind = event.drag(cx).kind.clone();
+        let pos = event.event.position;
+        let viewport = window.viewport_size();
+        let target = self.hit_test_layout_drag(&kind, pos, viewport, cx);
+        if self.layout_drag.kind.as_ref() != Some(&kind) || self.layout_drag.target != target {
+            self.layout_drag.kind = Some(kind);
+            self.layout_drag.target = target;
+            cx.notify();
+        }
+    }
+
+    fn hit_test_layout_drag(
+        &self,
+        kind: &DragKind,
+        pos: gpui::Point<gpui::Pixels>,
+        viewport: gpui::Size<gpui::Pixels>,
+        cx: &gpui::App,
+    ) -> Option<LayoutDropTarget> {
+        let x = pos.x.as_f32();
+        let y = pos.y.as_f32();
+        let vw = viewport.width.as_f32();
+        let vh = viewport.height.as_f32();
+        if x < 0. || x > vw || y < 0. || y > vh {
+            return None;
+        }
+        let cols = self.window_columns(cx);
+        match kind {
+            DragKind::Sidebar => {
+                if self.settings_fill_window() {
+                    return None;
+                }
+                if x <= vw * 0.25 {
+                    Some(LayoutDropTarget::Sidebar(PanelSide::Left))
+                } else if x >= vw * 0.75 {
+                    Some(LayoutDropTarget::Sidebar(PanelSide::Right))
+                } else {
+                    None
+                }
+            }
+            DragKind::CornerButton(_) => {
+                if y > crate::theme::TITLE_BAR_HEIGHT {
+                    return None;
+                }
+                let side = if x < vw * 0.5 {
+                    PanelSide::Left
+                } else {
+                    PanelSide::Right
+                };
+                let buttons = self.visible_corner_buttons(side, cx);
+                let (index, line_x) = self.corner_button_insert_point(side, &buttons, x, vw, cx);
+                Some(LayoutDropTarget::CornerEnd {
+                    side,
+                    index,
+                    line_x,
+                })
+            }
+            DragKind::TerminalIcon => {
+                if !self.tool_bar_shown(cx) {
+                    return None;
+                }
+                for side in [PanelSide::Left, PanelSide::Right] {
+                    if cols.bar(side).contains(x) {
+                        return Some(LayoutDropTarget::TerminalBar(side));
+                    }
+                }
+                if !self.tool_bar_side_shown(PanelSide::Left, cx)
+                    && x >= cols.workspace.left
+                    && x <= cols.workspace.left + EDGE_STRIP_WIDTH
+                {
+                    return Some(LayoutDropTarget::TerminalBar(PanelSide::Left));
+                }
+                if !self.tool_bar_side_shown(PanelSide::Right, cx)
+                    && x >= cols.workspace.right() - EDGE_STRIP_WIDTH
+                    && x <= cols.workspace.right()
+                {
+                    return Some(LayoutDropTarget::TerminalBar(PanelSide::Right));
+                }
+                None
+            }
+            DragKind::Tool { .. } => {
+                if self.settings_fill_window() || self.mono_active(cx) || self.workspace.in_chats()
+                {
+                    return None;
+                }
+                // 1. Icon bars.
+                if self.tool_bar_shown(cx) {
+                    for side in [PanelSide::Left, PanelSide::Right] {
+                        if cols.bar(side).contains(x) {
+                            let (index, line_y) = self.icon_bar_insert_point(side, y, cx);
+                            return Some(LayoutDropTarget::IconBar {
+                                side,
+                                index,
+                                line_y,
+                            });
+                        }
+                    }
+                }
+                // 2. Open panel headers and bodies.
+                for side in [PanelSide::Left, PanelSide::Right] {
+                    let col = cols.panel(side);
+                    if col.contains(x) {
+                        if y <= crate::theme::TITLE_BAR_HEIGHT && !self.tool_bar_shown(cx) {
+                            let (index, line_x) = self.panel_tab_insert_point(side, x, &cols, cx);
+                            return Some(LayoutDropTarget::PanelHeader {
+                                side,
+                                index,
+                                line_x,
+                            });
+                        }
+                        return Some(LayoutDropTarget::PanelBody(side));
+                    }
+                }
+                // 3. The sidebar targets the panel on the sidebar's side.
+                let sb_side = self.sidebar_side();
+                if cols.sidebar(sb_side).contains(x) {
+                    return Some(LayoutDropTarget::SidebarPanel(sb_side));
+                }
+                // 4. 120px edge strips at workspace ends with no open panel.
+                if cols.left_panel.width <= 0.
+                    && x >= cols.workspace.left
+                    && x <= cols.workspace.left + EDGE_STRIP_WIDTH
+                {
+                    return Some(LayoutDropTarget::EdgeStrip(PanelSide::Left));
+                }
+                if cols.right_panel.width <= 0.
+                    && x >= cols.workspace.right() - EDGE_STRIP_WIDTH
+                    && x <= cols.workspace.right()
+                {
+                    return Some(LayoutDropTarget::EdgeStrip(PanelSide::Right));
+                }
+                None
+            }
+        }
+    }
+
+    fn panel_tab_insert_point(
+        &self,
+        side: PanelSide,
+        x: f32,
+        cols: &WindowColumns,
+        cx: &gpui::App,
+    ) -> (usize, f32) {
+        let extras = self.active_extra_keys(cx);
+        let hidden = self.hidden_tab_keys();
+        let keys = self
+            .workspace
+            .panel_places
+            .visible_tabs(side, &extras, &hidden);
+        let mut last_right = match side {
+            PanelSide::Left => cols.left_panel.left + cols.left_panel_overhang + 6.,
+            PanelSide::Right => cols.right_panel.left + 6.,
+        };
+        for (ix, key) in keys.iter().enumerate() {
+            if let Some(bounds) = self
+                .layout_drag
+                .tab_bounds
+                .borrow()
+                .get(&(side, (*key).to_owned()))
+                .and_then(|s| s.get())
+            {
+                if x < bounds.center().x.as_f32() {
+                    return (ix, bounds.left().as_f32() - 1.);
+                }
+                last_right = bounds.right().as_f32() + 1.;
+            }
+        }
+        (keys.len(), last_right)
+    }
+
+    fn icon_bar_insert_point(&self, side: PanelSide, y: f32, cx: &gpui::App) -> (usize, f32) {
+        let hidden = &self.workspace.preferences.tool_bar_hidden;
+        let tools: Vec<&'static str> = self
+            .tools_on_side(side, cx)
+            .into_iter()
+            .map(|(k, ..)| k)
+            .filter(|k| !hidden.iter().any(|h| h == k))
+            .collect();
+        let mut last_bottom = crate::theme::TITLE_BAR_HEIGHT + 6.;
+        for (ix, key) in tools.iter().enumerate() {
+            if let Some(bounds) = self
+                .layout_drag
+                .bar_icon_bounds
+                .borrow()
+                .get(&(side, (*key).to_owned()))
+                .and_then(|s| s.get())
+            {
+                if y < bounds.center().y.as_f32() {
+                    return (ix, bounds.top().as_f32() - 2.);
+                }
+                last_bottom = bounds.bottom().as_f32() + 2.;
+            }
+        }
+        (tools.len(), last_bottom)
+    }
+
+    fn corner_button_insert_point(
+        &self,
+        side: PanelSide,
+        buttons: &[CornerButton],
+        x: f32,
+        vw: f32,
+        cx: &gpui::App,
+    ) -> (usize, f32) {
+        let mut fallback = match side {
+            PanelSide::Left => self.left_chrome_end(cx),
+            PanelSide::Right => (vw - 12. - self.window_controls).max(0.),
+        };
+        for (ix, button) in buttons.iter().enumerate() {
+            if let Some(bounds) = self
+                .layout_drag
+                .button_bounds
+                .borrow()
+                .get(&(side, *button))
+                .and_then(|s| s.get())
+            {
+                if x < bounds.center().x.as_f32() {
+                    return (ix, bounds.left().as_f32() - 2.);
+                }
+                fallback = bounds.right().as_f32() + 2.;
+            }
+        }
+        (buttons.len(), fallback)
+    }
+
+    /// Commits a dropped `DraggedLayoutItem` into its highlighted target.
+    pub(super) fn drop_layout_item(
+        &mut self,
+        item: &DraggedLayoutItem,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let target = self.layout_drag.target.take();
+        self.layout_drag.kind = None;
+        let Some(target) = target else {
+            cx.notify();
+            return;
+        };
+        match (&item.kind, target) {
+            (DragKind::Sidebar, LayoutDropTarget::Sidebar(side)) => {
+                self.set_sidebar_side(side, cx);
+            }
+            (DragKind::Tool { key }, LayoutDropTarget::PanelHeader { side, index, .. }) => {
+                self.move_tool_to_side(key, side, Some(index), true, true, window, cx);
+            }
+            (DragKind::Tool { key }, LayoutDropTarget::IconBar { side, index, .. }) => {
+                self.move_tool_to_side(key, side, Some(index), false, true, window, cx);
+            }
+            (
+                DragKind::Tool { key },
+                LayoutDropTarget::PanelBody(side)
+                | LayoutDropTarget::EdgeStrip(side)
+                | LayoutDropTarget::SidebarPanel(side),
+            ) => {
+                self.move_tool_to_side(key, side, None, false, true, window, cx);
+            }
+            (DragKind::CornerButton(button), LayoutDropTarget::CornerEnd { side, index, .. }) => {
+                self.move_corner_button(*button, side, Some(index), cx);
+            }
+            (DragKind::TerminalIcon, LayoutDropTarget::TerminalBar(side)) => {
+                if self.workspace.panel_places.set_terminal_bar_side(side) {
+                    self.invalidate_chrome(cx);
+                    self.persist(cx);
+                    cx.notify();
+                }
+            }
+            _ => {
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn cancel_layout_drag(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        if self.layout_drag.active() {
+            self.layout_drag.clear();
+            cx.stop_active_drag(window);
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Deferred overlay drawing drop areas, active target highlights and
+    /// insertion lines during a layout drag. Covers browser pages so the
+    /// highlight stays visible over Chromium views.
+    pub(super) fn layout_drag_overlay(&self, cx: &gpui::App) -> Option<gpui::AnyElement> {
+        use crate::theme::{TITLE_BAR_HEIGHT, accent_color};
+        use gpui::{div, prelude::*, px};
+        let kind = self.layout_drag.kind.as_ref()?;
+        let target = self.layout_drag.target;
+        let cols = self.window_columns(cx);
+        let accent = accent_color();
+        let mut wash = accent;
+        wash.a = 0.14;
+        let mut subtle = accent;
+        subtle.a = 0.06;
+        let mut edge = accent;
+        edge.a = 0.7;
+        let mut subtle_edge = accent;
+        subtle_edge.a = 0.25;
+
+        let mut layers: Vec<gpui::AnyElement> = Vec::new();
+
+        // While dragging a tool (or terminal icon), show edge strips on sides
+        // without an open panel (or without an icon bar for terminal).
+        match kind {
+            DragKind::Tool { .. } => {
+                if cols.left_panel.width <= 0. {
+                    let hot = matches!(target, Some(LayoutDropTarget::EdgeStrip(PanelSide::Left)));
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-strip-left".into())
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(cols.workspace.left))
+                            .w(px(EDGE_STRIP_WIDTH))
+                            .bg(if hot { wash } else { subtle })
+                            .border_r_2()
+                            .border_color(if hot { edge } else { subtle_edge })
+                            .into_any_element(),
+                    );
+                }
+                if cols.right_panel.width <= 0. {
+                    let hot = matches!(target, Some(LayoutDropTarget::EdgeStrip(PanelSide::Right)));
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-strip-right".into())
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px((cols.workspace.right() - EDGE_STRIP_WIDTH).max(0.)))
+                            .w(px(EDGE_STRIP_WIDTH))
+                            .bg(if hot { wash } else { subtle })
+                            .border_l_2()
+                            .border_color(if hot { edge } else { subtle_edge })
+                            .into_any_element(),
+                    );
+                }
+            }
+            DragKind::TerminalIcon => {
+                if !self.tool_bar_side_shown(PanelSide::Left, cx) {
+                    let hot =
+                        matches!(target, Some(LayoutDropTarget::TerminalBar(PanelSide::Left)));
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-strip-left".into())
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(cols.workspace.left))
+                            .w(px(EDGE_STRIP_WIDTH))
+                            .bg(if hot { wash } else { subtle })
+                            .border_r_2()
+                            .border_color(if hot { edge } else { subtle_edge })
+                            .into_any_element(),
+                    );
+                }
+                if !self.tool_bar_side_shown(PanelSide::Right, cx) {
+                    let hot = matches!(
+                        target,
+                        Some(LayoutDropTarget::TerminalBar(PanelSide::Right))
+                    );
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-strip-right".into())
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px((cols.workspace.right() - EDGE_STRIP_WIDTH).max(0.)))
+                            .w(px(EDGE_STRIP_WIDTH))
+                            .bg(if hot { wash } else { subtle })
+                            .border_l_2()
+                            .border_color(if hot { edge } else { subtle_edge })
+                            .into_any_element(),
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        // Active target highlight and insertion line.
+        if let Some(target) = target {
+            match target {
+                LayoutDropTarget::Sidebar(side) => {
+                    let w = self.project_rail_drawn_width();
+                    let left = match side {
+                        PanelSide::Left => 0.,
+                        PanelSide::Right => (cols.window_width - w).max(0.),
+                    };
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-highlight".into())
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(left))
+                            .w(px(w))
+                            .bg(wash)
+                            .border_2()
+                            .border_color(edge)
+                            .into_any_element(),
+                    );
+                }
+                LayoutDropTarget::PanelHeader { side, line_x, .. } => {
+                    let col = cols.panel(side);
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-highlight".into())
+                            .absolute()
+                            .top_0()
+                            .left(px(col.left))
+                            .w(px(col.width))
+                            .h(px(TITLE_BAR_HEIGHT))
+                            .bg(wash)
+                            .border_b_2()
+                            .border_color(edge)
+                            .into_any_element(),
+                    );
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-line".into())
+                            .absolute()
+                            .top(px(6.))
+                            .left(px(line_x - 1.))
+                            .w(px(2.))
+                            .h(px(TITLE_BAR_HEIGHT - 12.))
+                            .rounded_full()
+                            .bg(accent)
+                            .into_any_element(),
+                    );
+                }
+                LayoutDropTarget::PanelBody(side) => {
+                    let col = cols.panel(side);
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-highlight".into())
+                            .absolute()
+                            .top(px(TITLE_BAR_HEIGHT))
+                            .bottom_0()
+                            .left(px(col.left))
+                            .w(px(col.width))
+                            .bg(wash)
+                            .border_2()
+                            .border_color(edge)
+                            .into_any_element(),
+                    );
+                }
+                LayoutDropTarget::EdgeStrip(side) => {
+                    let left = match side {
+                        PanelSide::Left => cols.workspace.left,
+                        PanelSide::Right => (cols.workspace.right() - EDGE_STRIP_WIDTH).max(0.),
+                    };
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-highlight".into())
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(left))
+                            .w(px(EDGE_STRIP_WIDTH))
+                            .bg(wash)
+                            .border_2()
+                            .border_color(edge)
+                            .into_any_element(),
+                    );
+                }
+                LayoutDropTarget::IconBar { side, line_y, .. } => {
+                    let col = cols.bar(side);
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-highlight".into())
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(col.left))
+                            .w(px(col.width))
+                            .bg(wash)
+                            .border_2()
+                            .border_color(edge)
+                            .into_any_element(),
+                    );
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-line".into())
+                            .absolute()
+                            .top(px(line_y - 1.))
+                            .left(px(col.left + 4.))
+                            .w(px((col.width - 8.).max(4.)))
+                            .h(px(2.))
+                            .rounded_full()
+                            .bg(accent)
+                            .into_any_element(),
+                    );
+                }
+                LayoutDropTarget::SidebarPanel(side) => {
+                    let col = cols.sidebar(side);
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-highlight".into())
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(col.left))
+                            .w(px(col.width))
+                            .bg(wash)
+                            .border_2()
+                            .border_color(edge)
+                            .into_any_element(),
+                    );
+                }
+                LayoutDropTarget::CornerEnd { side, line_x, .. } => {
+                    let (left, w) = match side {
+                        PanelSide::Left => {
+                            let start = self.navigation_width();
+                            let end = (self.left_chrome_end(cx) + 40.).min(cols.window_width * 0.5);
+                            (start, (end - start).max(48.))
+                        }
+                        PanelSide::Right => {
+                            let w = (self.right_chrome_width(cx) + 40.)
+                                .max(64.)
+                                .min(cols.window_width * 0.5);
+                            ((cols.window_width - w).max(0.), w)
+                        }
+                    };
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-highlight".into())
+                            .absolute()
+                            .top_0()
+                            .left(px(left))
+                            .w(px(w))
+                            .h(px(TITLE_BAR_HEIGHT))
+                            .bg(wash)
+                            .border_b_2()
+                            .border_color(edge)
+                            .into_any_element(),
+                    );
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-line".into())
+                            .absolute()
+                            .top(px(6.))
+                            .left(px(line_x - 1.))
+                            .w(px(2.))
+                            .h(px(TITLE_BAR_HEIGHT - 12.))
+                            .rounded_full()
+                            .bg(accent)
+                            .into_any_element(),
+                    );
+                }
+                LayoutDropTarget::TerminalBar(side) => {
+                    let bar = cols.bar(side);
+                    let (left, w) = if bar.width > 0. {
+                        (bar.left, bar.width)
+                    } else {
+                        match side {
+                            PanelSide::Left => (cols.workspace.left, EDGE_STRIP_WIDTH),
+                            PanelSide::Right => (
+                                (cols.workspace.right() - EDGE_STRIP_WIDTH).max(0.),
+                                EDGE_STRIP_WIDTH,
+                            ),
+                        }
+                    };
+                    layers.push(
+                        div()
+                            .debug_selector(|| "layout-drop-highlight".into())
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(left))
+                            .w(px(w))
+                            .bg(wash)
+                            .border_2()
+                            .border_color(edge)
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+
+        Some(
+            gpui::deferred(
+                div()
+                    .id("layout-drag-overlay")
+                    .debug_selector(|| "layout-drag-overlay".into())
+                    .absolute()
+                    .inset_0()
+                    // Hide native Chromium views behind their last frame while
+                    // dragging so the highlight stays visible over web pages.
+                    .child(crate::browser::cover_element())
+                    .children(layers),
+            )
+            .with_priority(35)
+            .into_any_element(),
+        )
     }
 }
 
