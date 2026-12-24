@@ -1329,6 +1329,15 @@ impl Workspace {
     }
 
     pub fn saved_json(&mut self) -> String {
+        // Keep `panel_places` and legacy `right_panel_*` fields aligned.
+        self.panel_places.set_open_raw(
+            crate::shell::panel_places::PanelSide::Right,
+            self.right_panel_open,
+        );
+        self.panel_places.set_width(
+            crate::shell::panel_places::PanelSide::Right,
+            self.right_panel_width,
+        );
         self.sync_right_panel_from_places();
         let mut apps = ProjectApps::default();
         let slot = |tab: &TitleTab, slot: usize, scope: &str| match tab {

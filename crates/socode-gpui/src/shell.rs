@@ -549,6 +549,8 @@ pub(crate) enum MenuTarget {
     PluginsButton,
     /// The tool window bar's icons, to add and take off.
     ToolBar,
+    /// Right click on the sidebar toggle or closed sidebar's empty room.
+    SidebarPosition,
     /// Connections found elsewhere, offered for import.
     DatabaseImport,
     /// A tab in a group's strip.
@@ -5555,10 +5557,82 @@ impl Shell {
             TRAFFIC_LIGHTS
         }
     }
+    /// Which side of the window holds the sidebar right now. Settings' own
+    /// navigation stays on the left while Settings fill the window.
+    pub(super) fn sidebar_side(&self) -> panel_places::PanelSide {
+        if self.settings_fill_window() {
+            panel_places::PanelSide::Left
+        } else {
+            self.workspace.panel_places.sidebar_side()
+        }
+    }
+    pub(super) fn sidebar_on_right(&self) -> bool {
+        self.sidebar_side() == panel_places::PanelSide::Right
+    }
+    /// The side a popover anchored to the sidebar should open on so it opens
+    /// toward the workspace and stays inside the window.
+    pub(super) fn sidebar_inward_side(&self) -> Side {
+        if self.sidebar_on_right() {
+            Side::Left
+        } else {
+            Side::Right
+        }
+    }
+    /// Drawn width of the sidebar when it sits on the right edge.
+    pub(super) fn right_sidebar_drawn_width(&self) -> f32 {
+        if self.sidebar_on_right() {
+            self.project_rail_drawn_width()
+        } else {
+            0.
+        }
+    }
+    pub(super) fn set_sidebar_side(
+        &mut self,
+        side: panel_places::PanelSide,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.workspace.panel_places.set_sidebar_side(side) {
+            return;
+        }
+        self.project_resize = None;
+        self.projects_frame.update(cx, |_, cx| cx.notify());
+        self.invalidate_chrome(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    pub(super) fn reset_panel_layout(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let extras = self.active_extra_keys(cx);
+        let hidden = self.hidden_tab_keys();
+        self.workspace.panel_places.reset(&extras, &hidden);
+        self.workspace.sync_right_panel_from_places();
+        self.project_resize = None;
+        self.projects_frame.update(cx, |_, cx| cx.notify());
+        self.sync_right_panel(cx);
+        self.fit_sidebar(cx);
+        self.invalidate_chrome(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    pub(super) fn active_extra_keys(&self, cx: &App) -> Vec<&'static str> {
+        crate::code_shell::panel_tabs::tabs(cx)
+            .into_iter()
+            .map(|tab| tab.id)
+            .collect()
+    }
+    pub(super) fn hidden_tab_keys(&self) -> Vec<&'static str> {
+        self.workspace
+            .right_panel_hidden
+            .iter()
+            .map(|tab| tab.key())
+            .collect()
+    }
+
     fn navigation_width(&self) -> f32 {
         let closed = self.traffic_lights() + 3. * 24.;
         if self.workspace.classic_layout {
-            return if self.workspace.project_rail_open || self.settings_fill_window() {
+            return if !self.sidebar_on_right()
+                && (self.workspace.project_rail_open || self.settings_fill_window())
+            {
                 self.project_rail_drawn_width().max(closed + 6.)
             } else {
                 closed
@@ -5572,6 +5646,7 @@ impl Shell {
         cfg!(target_os = "macos")
             && self.workspace.classic_layout
             && !self.workspace.project_rail_open
+            && !self.sidebar_on_right()
     }
     /// Classic: the strip's room before its tabs, wherever the navigation
     /// overhangs the sidebar.
@@ -5587,10 +5662,12 @@ impl Shell {
             .flex_shrink_0()
             .flex()
             .items_center()
-            // `pr-1.5` only beside the open sidebar; closed, the tab
-            // strip's own inset is gap enough after the arrows.
+            // `pr-1.5` only beside the open left sidebar; closed or with the
+            // sidebar on the right, the tab strip's own inset is gap enough.
             .pr(px(if self.workspace.classic_layout {
-                if self.workspace.project_rail_open || self.settings_fill_window() {
+                if !self.sidebar_on_right()
+                    && (self.workspace.project_rail_open || self.settings_fill_window())
+                {
                     6.
                 } else {
                     0.
@@ -5647,10 +5724,28 @@ impl Shell {
                 .size(px(24.))
                 .child(self.peek_toggle_bounds.probe());
         }
-        icon_button("toggle-sidebar", TOGGLE_SIDEBAR_LABEL, "sidebar")
+        let glyph = if self.sidebar_on_right() {
+            "sidebar-right"
+        } else {
+            "sidebar"
+        };
+        icon_button("toggle-sidebar", TOGGLE_SIDEBAR_LABEL, glyph)
             .debug_selector(|| "toggle-sidebar".into())
             .child(self.peek_toggle_bounds.probe())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.open_menu(
+                        MenuTarget::SidebarPosition,
+                        Anchor::Point(event.position),
+                        window,
+                        cx,
+                    );
+                }),
+            )
             // Hovering the toggle peeks a collapsed sidebar out.
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if !this.workspace.classic_layout {
@@ -6258,9 +6353,13 @@ impl Shell {
         }
     }
     /// Classic: the strip's room after its tabs, wherever the toggle
-    /// overhangs an open right panel.
+    /// overhangs an open right panel or a right-side sidebar.
     fn strip_trail(&self, cx: &App) -> f32 {
-        (self.toggle_room(cx) - self.right_drawn - self.tool_bar_width(cx)).max(0.)
+        (self.toggle_room(cx)
+            - self.right_drawn
+            - self.tool_bar_width(cx)
+            - self.right_sidebar_drawn_width())
+        .max(0.)
     }
     fn menu_open(&self, target: &MenuTarget) -> bool {
         self.menu
@@ -6282,6 +6381,7 @@ impl Shell {
             .map(|open| {
                 let point = matches!(open.anchor, Anchor::Point(_));
                 let beside = matches!(open.target, MenuTarget::Project { .. });
+                let inward = self.sidebar_inward_side();
                 // Context menus open at the pointer, as ExplorerMenu
                 // does; TabGroupMenu hangs its top-left corner there.
                 menu_popover(&open.menu, open.anchor.clone(), cx)
@@ -6290,12 +6390,16 @@ impl Shell {
                         |p| p.align(Align::End).gap(2.),
                     )
                     .when(point, |p| p.gap(0.))
-                    .when(beside, |p| p.side(Side::Right))
+                    .when(beside, |p| p.side(inward))
                     .when(open.target == MenuTarget::RailSessions, |p| {
-                        p.side(Side::Right).align(Align::Start).max_height(520.)
+                        p.side(inward).align(Align::Start).max_height(520.)
                     })
                     .when(open.target == MenuTarget::SidebarOptions, |p| {
-                        p.align(Align::Start)
+                        p.align(if self.sidebar_on_right() {
+                            Align::End
+                        } else {
+                            Align::Start
+                        })
                     })
                     .when(open.target == MenuTarget::Actions, |p| {
                         let width = self.actions_menu_drawn_width();
@@ -6480,6 +6584,27 @@ impl Shell {
                 200.,
                 MenuStyle::Explorer,
             ),
+            MenuTarget::SidebarPosition => {
+                let (move_label, move_icon) = if self.sidebar_on_right() {
+                    ("Move Sidebar to the Left", "panel-left")
+                } else {
+                    ("Move Sidebar to the Right", "panel-right")
+                };
+                (
+                    "Sidebar".into(),
+                    vec![
+                        MenuAction::new("move-sidebar", move_label)
+                            .icon(move_icon)
+                            .into(),
+                        MenuItem::Separator,
+                        MenuAction::new("reset-panel-layout", "Reset Panel Layout")
+                            .icon("undo")
+                            .into(),
+                    ],
+                    220.,
+                    MenuStyle::Explorer,
+                )
+            }
             MenuTarget::Actions => (
                 "Actions".into(),
                 self.actions_menu(cx),
@@ -6939,6 +7064,14 @@ impl Shell {
             MenuTarget::Databases => self.run_databases_menu(action, window, cx),
             MenuTarget::KeepAwake => self.run_keep_awake_menu(action, cx),
             MenuTarget::ToolBar => self.run_tool_bar_menu(action, cx),
+            MenuTarget::SidebarPosition => match action {
+                "move-sidebar" => {
+                    let target = self.sidebar_side().other();
+                    self.set_sidebar_side(target, cx);
+                }
+                "reset-panel-layout" => self.reset_panel_layout(window, cx),
+                _ => {}
+            },
             MenuTarget::HarnessUpdates => self.run_harness_updates_menu(action, window, cx),
             MenuTarget::Plugins => self.run_plugins_menu(action, window, cx),
             MenuTarget::PluginsButton => self.run_plugins_button_menu(action, cx),
@@ -7143,6 +7276,7 @@ impl Shell {
                     surface: AnchorSlot::default(),
                 });
                 this.sidebar_frame.update(cx, |_, cx| cx.notify());
+                cx.notify();
                 // An already-open conversation has its own live metadata.
                 (!this.sessions.contains_key(&id)).then(|| this.store.clone())
             }) else {
@@ -7161,6 +7295,7 @@ impl Shell {
                 {
                     preview.data = data;
                     this.sidebar_frame.update(cx, |_, cx| cx.notify());
+                    cx.notify();
                 }
             });
         }));
@@ -8096,52 +8231,55 @@ impl Shell {
                 )
                 .child(self.project_spaces(cx))
             })
-            .when_some(self.session_preview.as_ref(), |d, preview| {
-                let id = preview.id;
-                d.child(
-                    popover("session-preview", Anchor::Slot(preview.anchor.clone()))
-                        .side(Side::Right)
-                        .gap(8.)
-                        .width(260.)
-                        .max_height(440.)
-                        .track(preview.surface.clone())
-                        .child(
-                            div()
-                                .id("session-preview-content")
-                                .role(Role::Tooltip)
-                                .max_h(px(438.))
-                                .overflow_y_scroll()
-                                .on_hover(cx.listener(move |this, hovered, window, cx| {
-                                    if this
-                                        .session_preview
-                                        .as_ref()
-                                        .is_none_or(|preview| preview.id != id)
-                                    {
-                                        return;
-                                    }
-                                    if *hovered {
-                                        this.preview_close = None;
-                                    } else {
-                                        this.schedule_preview_close(window, cx);
-                                    }
-                                }))
-                                .child(self.sessions.get(&preview.id).map_or_else(
-                                    || {
-                                        session_preview::render(
-                                            self.session_metadata(preview.id, cx).summary,
-                                            preview.data.as_ref(),
-                                            self.unseen_finished.contains(&preview.id),
-                                        )
-                                    },
-                                    |view| {
-                                        view.read(cx)
-                                            .preview(self.unseen_finished.contains(&preview.id))
-                                    },
-                                )),
-                        ),
-                )
-            })
             .into_any()
+    }
+
+    fn session_preview_layer(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let preview = self.session_preview.as_ref()?;
+        let id = preview.id;
+        Some(
+            popover("session-preview", Anchor::Slot(preview.anchor.clone()))
+                .side(self.sidebar_inward_side())
+                .gap(8.)
+                .width(260.)
+                .max_height(440.)
+                .track(preview.surface.clone())
+                .child(
+                    div()
+                        .id("session-preview-content")
+                        .role(Role::Tooltip)
+                        .max_h(px(438.))
+                        .overflow_y_scroll()
+                        .on_hover(cx.listener(move |this, hovered, window, cx| {
+                            if this
+                                .session_preview
+                                .as_ref()
+                                .is_none_or(|preview| preview.id != id)
+                            {
+                                return;
+                            }
+                            if *hovered {
+                                this.preview_close = None;
+                            } else {
+                                this.schedule_preview_close(window, cx);
+                            }
+                        }))
+                        .child(self.sessions.get(&preview.id).map_or_else(
+                            || {
+                                session_preview::render(
+                                    self.session_metadata(preview.id, cx).summary,
+                                    preview.data.as_ref(),
+                                    self.unseen_finished.contains(&preview.id),
+                                )
+                            },
+                            |view| {
+                                view.read(cx)
+                                    .preview(self.unseen_finished.contains(&preview.id))
+                            },
+                        )),
+                )
+                .into_any_element(),
+        )
     }
 
     fn project_spaces(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -9519,19 +9657,28 @@ impl Render for Shell {
                 this.drag_dock(event, cx);
                 if let Some((start, width)) = this.project_resize {
                     if event.pressed_button == Some(MouseButton::Left) {
-                        this.drag_resize(
-                            ResizeTarget::Projects,
-                            width + (event.position.x - start).as_f32(),
-                            cx,
-                        );
+                        let delta = if this.sidebar_on_right() {
+                            (start - event.position.x).as_f32()
+                        } else {
+                            (event.position.x - start).as_f32()
+                        };
+                        this.drag_resize(ResizeTarget::Projects, width + delta, cx);
                     } else {
                         this.release_resizes(cx);
                     }
                 }
                 if let Some((start, width)) = this.resize {
                     if event.pressed_button == Some(MouseButton::Left) {
-                        let width = width + (event.position.x - start).as_f32();
-                        this.drag_resize(ResizeTarget::Sidebar, width, cx);
+                        let delta = if this.sidebar_on_right()
+                            && matches!(
+                                this.workspace.mode,
+                                crate::modes::AppMode::Sprint | crate::modes::AppMode::Plugin(_)
+                            ) {
+                            (start - event.position.x).as_f32()
+                        } else {
+                            (event.position.x - start).as_f32()
+                        };
+                        this.drag_resize(ResizeTarget::Sidebar, width + delta, cx);
                     } else {
                         this.release_resizes(cx);
                     }
@@ -9558,6 +9705,7 @@ impl Render for Shell {
             .child(self.right_panel_resize_watch(cx))
             .children(self.layout_body(sidebar_width, right_shown, right_width, full, window, cx))
             .children(self.peek_watch(window, cx))
+            .children(self.session_preview_layer(cx))
             .child(self.notices_overlay(cx))
             .children(self.tree_drag_ghost())
             .children(self.code_overlays(cx))

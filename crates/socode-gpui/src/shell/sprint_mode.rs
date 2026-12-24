@@ -568,11 +568,18 @@ impl Shell {
             .border_color(content(0.08))
             .bg(inset_pane_fill())
             .child(view);
+        let on_right = self.sidebar_on_right();
         let handle = div()
             .id("sprint-mode-rail-resize")
             .absolute()
             .top_0()
-            .left(px(width - 2.))
+            .map(|d| {
+                if on_right {
+                    d.right(px(width - 2.))
+                } else {
+                    d.left(px(width - 2.))
+                }
+            })
             .w(px(4.))
             .h_full()
             .cursor(CursorStyle::ResizeLeftRight)
@@ -583,6 +590,21 @@ impl Shell {
                     cx.stop_propagation();
                 }),
             );
+        let board_col = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .pt(px(8.))
+            .when(on_right, |d| d.pl(px(8.)))
+            .when(!on_right, |d| d.pr(px(8.)))
+            .pb(px(8.))
+            .flex()
+            .child(card);
+        let columns: [AnyElement; 2] = if on_right {
+            [board_col.into_any_element(), rail.into_any_element()]
+        } else {
+            [rail.into_any_element(), board_col.into_any_element()]
+        };
         div()
             .debug_selector(|| "sprint-mode".into())
             .relative()
@@ -590,18 +612,7 @@ impl Shell {
             .min_h_0()
             .size_full()
             .flex()
-            .child(rail)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .pt(px(8.))
-                    .pr(px(8.))
-                    .pb(px(8.))
-                    .flex()
-                    .child(card),
-            )
+            .children(columns)
             .child(handle)
             .into_any_element()
     }

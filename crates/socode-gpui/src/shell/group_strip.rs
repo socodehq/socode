@@ -175,7 +175,10 @@ impl Shell {
         let room = client_controls_width(window) - corner_controls_width(window);
         if self.workspace.boxy_layout() {
             let lead = self.navigation_width() - self.left_sidebar_width(cx);
-            let trail = self.toggle_room(cx) + room - self.right_drawn;
+            let trail = self.toggle_room(cx) + room
+                - self.right_drawn
+                - self.tool_bar_width(cx)
+                - self.right_sidebar_drawn_width();
             (lead.max(0.), trail.max(0.))
         } else {
             // The card's left edge: the sidebar, or its 6px inset, and border.

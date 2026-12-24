@@ -408,12 +408,16 @@ impl Shell {
         }
     }
     pub(super) fn left_sidebar_width(&self, cx: &App) -> f32 {
-        self.project_rail_drawn_width()
-            + if !self.session_sidebar_available(cx) {
-                0.
-            } else {
-                self.workspace.sidebar_width * self.sidebar_fraction
-            }
+        let rail = if self.sidebar_on_right() {
+            0.
+        } else {
+            self.project_rail_drawn_width()
+        };
+        rail + if !self.session_sidebar_available(cx) {
+            0.
+        } else {
+            self.workspace.sidebar_width * self.sidebar_fraction
+        }
     }
     pub(super) fn toggle_primary_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The classic layout's settings stand in for the project rail and
@@ -434,6 +438,7 @@ impl Shell {
     }
     pub(super) fn project_rail_frame(&self, cx: &mut Context<Self>) -> AnyElement {
         let width = self.project_rail_drawn_width();
+        let on_right = self.sidebar_on_right();
         let frame = div()
             .id("project-rail-frame")
             .debug_selector(|| "project-rail-frame".into())
@@ -441,7 +446,13 @@ impl Shell {
             .w(px(width))
             .h_full()
             .flex_shrink_0()
-            .border_r_1()
+            .map(|d| {
+                if on_right {
+                    d.border_l_1()
+                } else {
+                    d.border_r_1()
+                }
+            })
             // Browser mode's sidebar runs into the frame around its page.
             .border_color(content(0.07 * (1. - self.browser_presence())))
             .child(
@@ -460,7 +471,13 @@ impl Shell {
                             .role(Role::Splitter)
                             .aria_label("Resize project sidebar")
                             .absolute()
-                            .right(px(-3.5))
+                            .map(|d| {
+                                if on_right {
+                                    d.left(px(-3.5))
+                                } else {
+                                    d.right(px(-3.5))
+                                }
+                            })
                             .top_0()
                             .bottom_0()
                             .w(px(6.))
@@ -490,6 +507,7 @@ impl Shell {
             )
             .into_any_element();
         if cfg!(target_os = "macos")
+            && !on_right
             && !self.workspace.project_rail_open
             && !self.settings_fill_window()
             && (self.classic_surface_open(cx) || self.strips_titlebar)
@@ -546,6 +564,9 @@ impl Shell {
             cx,
         );
         if compact {
+            let show_header = !cfg!(target_os = "macos")
+                || (self.sidebar_on_right()
+                    && !(self.classic_titlebar_spans_window(cx) && !self.strips_titlebar));
             return div()
                 .id("project-rail")
                 .debug_selector(|| "project-rail".into())
@@ -557,7 +578,7 @@ impl Shell {
                 .flex_col()
                 .items_center()
                 .overflow_hidden()
-                .when(!cfg!(target_os = "macos"), |d| d.child(header))
+                .when(show_header, |d| d.child(header))
                 .child(body)
                 .child(
                     div()
@@ -599,7 +620,27 @@ impl Shell {
                 .flex_col()
                 .items_center()
                 .child(self.project_rail_compact_actions(cx))
-                .child(div().min_h(px(8.)).flex_1())
+                .child(
+                    div()
+                        .id("project-rail-compact-room")
+                        .debug_selector(|| "project-rail-compact-room".into())
+                        .w_full()
+                        .min_h(px(8.))
+                        .flex_1()
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                this.open_menu(
+                                    MenuTarget::SidebarPosition,
+                                    Anchor::Point(event.position),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
+                )
                 .into_any_element();
         }
         self.prepare_project_rail(compact, cx);

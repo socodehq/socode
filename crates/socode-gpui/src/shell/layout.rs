@@ -460,13 +460,14 @@ impl Shell {
                 self.browse_wash_over(self.browser_presence(), Some(rail))
             })
             .flatten();
+        let on_right = self.sidebar_on_right();
         let body = div()
             .flex_1()
             .min_h_0()
             .flex()
             .relative()
             .children(wash)
-            .when(self.workspace.classic_layout, |d| {
+            .when(self.workspace.classic_layout && !on_right, |d| {
                 d.child(self.project_rail_frame(cx))
             })
             .when(sidebar_width > 0., |d| {
@@ -552,6 +553,9 @@ impl Shell {
             .children(self.sidebar_resize(cx))
             .children(panel.map(|panel| div().h_full().bg(pane_fill()).child(panel)))
             .children(self.tool_bar(cx))
+            .when(self.workspace.classic_layout && on_right, |d| {
+                d.child(self.project_rail_frame(cx))
+            })
             .when(show_navigation, |d| {
                 d.child(
                     // The traffic lights, toggle and arrows ride above the sidebar's

@@ -961,12 +961,18 @@ impl Shell {
                 d.child(self.browse_suggestions_notice(&engine, cx))
             });
         // Over the page, about a third of the way down.
+        let on_right = self.sidebar_on_right();
         let place = div()
             .absolute()
             .top(gpui::relative(0.5))
             .mt(px(-169.))
-            .left(px(self.browse_rail_width()))
-            .right_0()
+            .map(|d| {
+                if on_right {
+                    d.left_0().right(px(self.browse_rail_width()))
+                } else {
+                    d.left(px(self.browse_rail_width())).right_0()
+                }
+            })
             .flex()
             .justify_center()
             .px_4()
