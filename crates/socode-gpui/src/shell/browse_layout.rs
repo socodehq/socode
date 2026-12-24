@@ -550,7 +550,15 @@ impl Shell {
                         );
                     })),
             );
-        div().children(lead).child(over_sidebar).into_any_element()
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(TITLE_BAR_HEIGHT))
+            .children(lead)
+            .child(over_sidebar)
+            .into_any_element()
     }
 
     /// The bar over the page: its history, its address, and at the far end

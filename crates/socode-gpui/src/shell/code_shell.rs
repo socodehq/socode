@@ -793,20 +793,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.ensure_right_panel(window, cx);
-        let Some(panel) = self.right_panel.clone() else {
-            return false;
-        };
-        let closing = panel.read(cx).tab();
         let tab = RightTab::Extra(crate::right_panel::ExtraTab(id));
-        if closing != tab {
-            self.corner_reveal = Some(crate::project_tabs::TabReveal::new(tab, closing));
-            panel.update(cx, |panel, cx| panel.select(tab, cx));
-        }
-        self.set_right_panel_open(true, window, cx);
-        self.invalidate_chrome(cx);
-        cx.notify();
-        self.workspace.right_panel_open && panel.read(cx).tab() == tab
+        self.open_tool(tab, false, window, cx);
+        self.tool_is_open(tab, cx)
     }
 
     // Project settings pages.

@@ -81,6 +81,12 @@ pub(crate) const BINDINGS: &[Binding] = &[
         fixed: false,
     },
     Binding {
+        command: "App: Toggle Left Panel",
+        keys: "",
+        when: "Always",
+        fixed: false,
+    },
+    Binding {
         command: "App: Switch Model",
         keys: "⌘.",
         when: "Always",

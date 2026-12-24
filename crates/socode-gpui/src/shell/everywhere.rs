@@ -295,6 +295,9 @@ impl Shell {
         add("View", "Toggle Files and Changes", "panel-right", || {
             Box::new(ToggleRightPanel)
         });
+        add("View", "Toggle Left Panel", "panel-left", || {
+            Box::new(ToggleLeftPanel)
+        });
         add("View", "Zoom In", "add-01", || Box::new(ZoomIn));
         add("View", "Zoom Out", "minus-sign", || Box::new(ZoomOut));
         add("View", "Reset Zoom", "rotate-ccw", || Box::new(ResetZoom));

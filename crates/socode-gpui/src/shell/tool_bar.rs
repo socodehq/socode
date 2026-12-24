@@ -1,5 +1,7 @@
-// Settings → Appearance → Tool window bar: the right panel's tools and the
-// terminal dock as icons on a bar at the window's right edge.
+// Settings → Appearance → Tool window bar: each side that holds tools or the
+// terminal's icon has its own 36px icon bar at its panel's outer edge, inside
+// the sidebar on either side.
+use super::panel_places::{PanelSide, tab_from_key};
 use super::{MenuTarget, Shell};
 use crate::{
     popover::{Anchor, MenuAction, MenuItem},
@@ -69,50 +71,77 @@ impl Shell {
             && self.git.read(cx).available()
             && (!self.workspace.classic_layout || self.project_rail_tree_on())
     }
-    pub(super) fn tool_bar_width(&self, cx: &App) -> f32 {
-        if self.tool_bar_shown(cx) { WIDTH } else { 0. }
+
+    pub(super) fn tool_bar_side_shown(&self, side: PanelSide, cx: &App) -> bool {
+        if !self.tool_bar_shown(cx) {
+            return false;
+        }
+        let hidden = &self.workspace.preferences.tool_bar_hidden;
+        let has_tool = self
+            .tools_on_side(side, cx)
+            .iter()
+            .any(|(key, ..)| !hidden.iter().any(|h| h == key));
+        let has_terminal = self.workspace.panel_places.terminal_bar_side() == side
+            && !hidden.iter().any(|h| h == "terminal");
+        has_tool || has_terminal
     }
-    /// Opens the tool's pane, or closes the panel when it already shows it.
-    fn toggle_tool(&mut self, tab: RightTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.ensure_right_panel(window, cx);
-        let Some(panel) = self.right_panel.clone() else {
-            return;
-        };
-        if self.workspace.right_panel_open && panel.read(cx).tab() == tab {
-            self.set_right_panel_open(false, window, cx);
+
+    pub(super) fn tool_bar_side_width(&self, side: PanelSide, cx: &App) -> f32 {
+        if self.tool_bar_side_shown(side, cx) {
+            WIDTH
         } else {
-            panel.update(cx, |panel, cx| panel.select(tab, cx));
-            self.set_right_panel_open(true, window, cx);
-            panel.update(cx, |panel, cx| panel.focus_pane(window, cx));
+            0.
         }
-        self.invalidate_chrome(cx);
-        cx.notify();
     }
-    /// Every tool the bar can show, in its order, by key: the built-in
-    /// tabs, the ones features are showing, Changes and the terminal.
+
+    /// Opens the tool's pane on whichever side holds it, or closes that panel
+    /// when it already shows it.
+    fn toggle_tool(&mut self, tab: RightTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_tool_panel(tab, true, window, cx);
+    }
+
+    /// Every tool placed on `side`, in order, with its key, label, icon and
+    /// `RightTab`.
+    pub(super) fn tools_on_side(
+        &self,
+        side: PanelSide,
+        cx: &App,
+    ) -> Vec<(&'static str, &'static str, &'static str, RightTab)> {
+        let extras = self.active_extra_keys(cx);
+        let extra_tabs = crate::code_shell::panel_tabs::tabs(cx);
+        self.workspace
+            .panel_places
+            .tools_on(side, &extras)
+            .into_iter()
+            .filter_map(|key| {
+                let tab = tab_from_key(key, &extras)?;
+                let (k, label, path) = match tab {
+                    RightTab::Files => ("files", "Explorer", "file-script"),
+                    RightTab::Graph => ("graph", "History", "clock"),
+                    RightTab::Worktrees => ("worktrees", "Worktrees", "layers-01"),
+                    RightTab::Changes => ("changes", "Changes", "git-branch"),
+                    RightTab::Extra(extra) => {
+                        let info = extra_tabs.iter().find(|e| e.id == extra.0)?;
+                        (info.id, info.title, info.icon)
+                    }
+                };
+                Some((k, label, path, tab))
+            })
+            .collect()
+    }
+
+    /// Every tool the bars can show, across both sides, plus the terminal.
     fn tools(&self, cx: &App) -> Vec<(&'static str, &'static str, &'static str, Option<RightTab>)> {
-        let mut tools = vec![
-            ("files", "Explorer", "file-script", Some(RightTab::Files)),
-            ("graph", "History", "clock", Some(RightTab::Graph)),
-            (
-                "worktrees",
-                "Worktrees",
-                "layers-01",
-                Some(RightTab::Worktrees),
-            ),
-        ];
-        if let Some(panel) = &self.right_panel {
-            let extras = panel.read(cx).extra_tabs();
-            tools.extend(
-                extras
-                    .into_iter()
-                    .map(|(id, label, path, tab)| (id, label, path, Some(tab))),
-            );
-        }
-        tools.push(("changes", "Changes", "git-branch", Some(RightTab::Changes)));
+        let mut tools: Vec<_> = self
+            .tools_on_side(PanelSide::Left, cx)
+            .into_iter()
+            .chain(self.tools_on_side(PanelSide::Right, cx))
+            .map(|(k, label, path, tab)| (k, label, path, Some(tab)))
+            .collect();
         tools.push(("terminal", "Terminal", "terminal", None));
         tools
     }
+
     pub(super) fn tool_bar_menu(&self, cx: &App) -> Vec<MenuItem> {
         let hidden = &self.workspace.preferences.tool_bar_hidden;
         let mut items: Vec<MenuItem> = (self.tools(cx).into_iter())
@@ -125,7 +154,7 @@ impl Shell {
             .collect();
         // Scratches joins the panel, and with it the bar, only when asked.
         if crate::scratches::tab_shown(cx) == Some(false) {
-            let at = items.len() - 2;
+            let at = items.len().saturating_sub(2);
             items.insert(
                 at,
                 MenuAction::new(crate::scratches::TAB, "Scratches")
@@ -134,9 +163,55 @@ impl Shell {
                     .into(),
             );
         }
+        items.push(MenuItem::Separator);
+        items.push(
+            MenuAction::new("reset-panel-layout", "Reset Panel Layout")
+                .icon("undo")
+                .into(),
+        );
         items
     }
-    pub(super) fn run_tool_bar_menu(&mut self, key: &str, cx: &mut Context<Self>) {
+
+    pub(super) fn tool_bar_item_menu(&self, key: &str, cx: &App) -> Vec<MenuItem> {
+        let side = self.workspace.panel_places.side_of(key);
+        let (label, glyph) = match side.other() {
+            PanelSide::Left => ("Move to Left Panel", "panel-left"),
+            PanelSide::Right => ("Move to Right Panel", "panel-right"),
+        };
+        let mut items = vec![
+            MenuAction::new("move-tool", label).icon(glyph).into(),
+            MenuItem::Separator,
+        ];
+        items.extend(self.tool_bar_menu(cx));
+        items
+    }
+
+    pub(super) fn tool_bar_terminal_menu(&self, cx: &App) -> Vec<MenuItem> {
+        let side = self.workspace.panel_places.terminal_bar_side();
+        let (label, glyph) = match side.other() {
+            PanelSide::Left => ("Move to the Left", "panel-left"),
+            PanelSide::Right => ("Move to the Right", "panel-right"),
+        };
+        let mut items = vec![
+            MenuAction::new("move-terminal-icon", label)
+                .icon(glyph)
+                .into(),
+            MenuItem::Separator,
+        ];
+        items.extend(self.tool_bar_menu(cx));
+        items
+    }
+
+    pub(super) fn run_tool_bar_menu(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if key == "reset-panel-layout" {
+            self.reset_panel_layout(window, cx);
+            return;
+        }
         let hidden = &mut self.workspace.preferences.tool_bar_hidden;
         if key == crate::scratches::TAB && crate::scratches::tab_shown(cx) == Some(false) {
             hidden.retain(|h| h != key);
@@ -150,47 +225,83 @@ impl Shell {
         self.invalidate_chrome(cx);
         cx.notify();
     }
+
     pub(super) fn tool_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.tool_bar_shown(cx) {
+        self.tool_bar_for(PanelSide::Right, cx)
+    }
+
+    pub(super) fn tool_bar_for(
+        &mut self,
+        side: PanelSide,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.tool_bar_side_shown(side, cx) {
             return None;
         }
-        let current = (self.right_panel.as_ref())
-            .map_or(self.workspace.right_panel_tab, |p| p.read(cx).tab());
-        let open = self.workspace.right_panel_open;
         let changes = self.git.read(cx).has_changes();
         let hidden = self.workspace.preferences.tool_bar_hidden.clone();
         let mut tools = Vec::new();
-        let mut terminal = None;
-        for (key, label, path, tab) in self.tools(cx) {
+        for (key, label, path, tab) in self.tools_on_side(side, cx) {
             if hidden.iter().any(|h| h == key) {
                 continue;
             }
             let id = SharedString::from(format!("tool-bar-{key}"));
-            match tab {
-                Some(tab) => tools.push(
-                    button(
-                        id,
-                        label,
-                        path,
-                        open && tab == current,
-                        tab == RightTab::Changes && changes,
+            let active = self.tool_is_open(tab, cx);
+            let key_owned = key.to_owned();
+            tools.push(
+                button(id, label, path, active, tab == RightTab::Changes && changes)
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            this.open_menu(
+                                MenuTarget::ToolBarItem(key_owned.clone()),
+                                Anchor::Point(event.position),
+                                window,
+                                cx,
+                            )
+                        }),
                     )
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.toggle_tool(tab, window, cx)),
                     ),
-                ),
-                None => {
-                    terminal = Some(button(id, label, path, self.dock_open(), false).on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
-                    ))
-                }
-            }
+            );
         }
+        let terminal = (self.workspace.panel_places.terminal_bar_side() == side
+            && !hidden.iter().any(|h| h == "terminal"))
+        .then(|| {
+            button(
+                SharedString::from("tool-bar-terminal"),
+                "Terminal",
+                "terminal",
+                self.dock_open(),
+                false,
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.open_menu(
+                        MenuTarget::ToolBarTerminal,
+                        Anchor::Point(event.position),
+                        window,
+                        cx,
+                    )
+                }),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))
+        });
         let boxy = self.workspace.boxy_layout();
+        let bar_id = match side {
+            PanelSide::Left => "tool-window-bar-left",
+            PanelSide::Right => "tool-window-bar",
+        };
         Some(
             div()
-                .id("tool-window-bar")
-                .debug_selector(|| "tool-window-bar".into())
+                .id(bar_id)
+                .debug_selector(move || bar_id.into())
                 .role(Role::Toolbar)
                 .aria_label("Tool windows")
                 .w(px(WIDTH))
@@ -206,7 +317,10 @@ impl Shell {
                         // The title bar's corner floats over its top.
                         d.pt(px(TITLE_BAR_HEIGHT + 6.))
                             .bg(pane_fill())
-                            .border_l_1()
+                            .map(|d| match side {
+                                PanelSide::Left => d.border_r_1(),
+                                PanelSide::Right => d.border_l_1(),
+                            })
                             .border_color(crate::right_panel::stroke())
                     } else {
                         d.bg(inset_chrome_wash())
@@ -284,9 +398,9 @@ mod tests {
             let bar = visual.debug_bounds("tool-bar-files").unwrap();
             assert!((search.center().x - bar.center().x).abs() <= px(1.));
             window
-                .update(visual, |shell, _, cx| {
+                .update(visual, |shell, w, cx| {
                     let items = shell.tool_bar_menu(cx).len();
-                    shell.run_tool_bar_menu("graph", cx);
+                    shell.run_tool_bar_menu("graph", w, cx);
                     assert_eq!(shell.tool_bar_menu(cx).len(), items);
                 })
                 .unwrap();
@@ -294,7 +408,9 @@ mod tests {
             visual.refresh().unwrap();
             assert!(visual.debug_bounds("tool-bar-graph").is_none());
             window
-                .update(visual, |shell, _, cx| shell.run_tool_bar_menu("graph", cx))
+                .update(visual, |shell, w, cx| {
+                    shell.run_tool_bar_menu("graph", w, cx)
+                })
                 .unwrap();
             visual.run_until_parked();
             click(visual, "tool-bar-changes");

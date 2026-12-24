@@ -385,18 +385,7 @@ impl Shell {
             }
             return;
         };
-        self.ensure_right_panel(window, cx);
-        let Some(panel) = self.right_panel.clone() else {
-            return;
-        };
-        if self.workspace.right_panel_open && panel.read(cx).tab() == panel_tab {
-            self.set_right_panel_open(false, window, cx);
-        } else {
-            panel.update(cx, |panel, cx| panel.select(panel_tab, cx));
-            self.set_right_panel_open(true, window, cx);
-        }
-        self.persist(cx);
-        cx.notify();
+        self.toggle_tool_panel(panel_tab, false, window, cx);
     }
     pub(super) fn project_rail_drawn_width(&self) -> f32 {
         if !self.workspace.classic_layout {
@@ -405,18 +394,6 @@ impl Shell {
             self.workspace.project_rail_width
         } else {
             ICON_RAIL_WIDTH
-        }
-    }
-    pub(super) fn left_sidebar_width(&self, cx: &App) -> f32 {
-        let rail = if self.sidebar_on_right() {
-            0.
-        } else {
-            self.project_rail_drawn_width()
-        };
-        rail + if !self.session_sidebar_available(cx) {
-            0.
-        } else {
-            self.workspace.sidebar_width * self.sidebar_fraction
         }
     }
     pub(super) fn toggle_primary_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1178,14 +1155,10 @@ impl Shell {
                     ClassicSidebarTab::Changes => ("Changes", "git-branch"),
                 };
                 // With the tree the sessions column is gone: Explorer and
-                // Changes are the right panel's, and are lit while it shows them.
+                // Changes are lit while whichever panel holds them shows them.
                 let selected = if self.project_rail_tree_on() {
                     workspace_active
-                        && self.workspace.right_panel_open
-                        && self
-                            .right_panel
-                            .as_ref()
-                            .is_some_and(|panel| Some(panel.read(cx).tab()) == rail_panel_tab(tab))
+                        && rail_panel_tab(tab).is_some_and(|t| self.tool_is_open(t, cx))
                 } else {
                     workspace_active
                         && self.workspace.sidebar_visible
