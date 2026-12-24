@@ -1,0 +1,95 @@
+---
+title: Mobile emulator
+description: Show an iOS Simulator, Android emulator or connected device beside a session, and let agents test your app on it.
+---
+
+SOCode shows a phone's screen live in a tab beside the conversation. You use it with the mouse and keyboard, and agents use the same screen through their tools.
+
+<AppWindow scene="emulator" step={9} caption="An iPhone simulator beside the session that drives it." />
+
+## Before you start
+
+| Platform | What you need |
+| --- | --- |
+| iOS Simulator | Xcode, opened once, with an iOS runtime (**Xcode → Settings → Components**) |
+| Android | The Android SDK with `platform-tools` and `emulator`, and a virtual device from Android Studio |
+| Android device | USB debugging on, and the prompt on the device accepted |
+| iPhone or iPad | A cable, and a device that trusts this Mac |
+
+**Settings → Mobile Emulator → Availability** shows what SOCode found. If it misses your Android SDK, use **Locate SDK folder**.
+
+## Open a device
+
+Press <Kbd>⌘⌥⇧E</Kbd>, or choose **New Mobile Emulator** in the `+` menu of the tab strip, and pick a device. SOCode starts it if it is not running.
+
+Each worktree has one active device. Two worktrees can share the same one.
+
+**Settings → Mobile Emulator** decides which device opens (the last one used, one you choose, or ask every time) and whether it opens in a pane or a separate window.
+
+When no worktree uses a device any more, SOCode shuts it down if SOCode started it. Devices you started yourself keep running.
+
+## Use the screen
+
+- Click to tap and drag to swipe. Scroll with the trackpad.
+- Click the screen to type into the device, and press <Kbd>Esc</Kbd> to stop. <Kbd>⌘V</Kbd> pastes your Mac's clipboard.
+- The toolbar has record, rotate, home and shut down.
+
+The `…` menu has the rest:
+
+| Item | Platform | What it does |
+| --- | --- | --- |
+| Buttons such as lock, back or volume | Both | Presses the device's own buttons |
+| **Open Log Stream** | Both | Shows the device's log in a terminal tab, or only the app in front |
+| **Accessibility** | iOS Simulator | Turns on VoiceOver, Reduce Motion, color filters and more |
+| **Simulated Camera** | iOS Simulator | Shows an app a test pattern, image or movie as its camera; restarts the app |
+| **Display** | Android | Switches between displays |
+
+Recordings are saved in `.socode/recordings/` in the project, which git ignores. Android records in parts of 3 minutes. On Android 11 and later you can also play the device's sound on your Mac.
+
+A physical iPhone or iPad is view-only: you see its screen, but cannot tap, type or record.
+
+## Test with an agent
+
+Describe the flow and the agent works through it:
+
+```text
+Build and install the app on the iPhone simulator, sign in with the test
+account, take a screenshot of each onboarding screen, and tell me where
+the flow is confusing.
+```
+
+Agents can install and open apps, tap, type, read the screen, take screenshots, record and read logs. Two actions ask you each time: running a device command, and repairing a simulator's input.
+
+Click or type on the screen to take over. The agent can still look, but not act, until you press **Give back control** or leave the screen alone for 16 seconds.
+
+## Troubleshooting
+
+<Accordions>
+<Accordion title="Xcode's Device Hub has taken over input">
+
+Device Hub can keep taps from reaching a simulator. **Repair Input…** frees it, and closes the simulator's running apps. **Allow Typing…** asks for the Accessibility permission so that typing works while Device Hub shows the simulator.
+
+</Accordion>
+<Accordion title="No iOS devices are listed">
+
+Install Xcode, open it once and add an iOS runtime. SOCode uses the Xcode that `xcode-select -p` points to.
+
+</Accordion>
+<Accordion title="No Android devices are listed">
+
+SOCode looks in the folder from Settings, then `ANDROID_HOME`, `ANDROID_SDK_ROOT` and `~/Library/Android/sdk`. Create virtual devices in Android Studio's Device Manager.
+
+</Accordion>
+<Accordion title="An iPhone shows no screen">
+
+Connect it with a cable, unlock it and tap **Trust**. macOS shows an iPhone's screen through the camera permission, so allow SOCode in **System Settings → Privacy & Security → Camera**.
+
+</Accordion>
+</Accordions>
+
+## Next
+
+<Cards>
+  <Card title="Agent tools" href="/docs/agents/agent-tools" description="The other tools agents have." />
+  <Card title="Agents in the browser" href="/docs/browser/agents-in-the-browser" description="Test web apps the same way." />
+</Cards>

@@ -1,0 +1,77 @@
+---
+title: Agents in the browser
+description: What agents can do on web pages, what needs your approval, how to take control back, and how to watch a page.
+---
+
+Every session has browser tools. Agents use the project's own tabs, the same ones you see, so you can follow each step and step in at any time.
+
+Ask in plain words:
+
+```text
+Open the dev server, sign in with my saved login, and check that the
+invoice page works at phone width. Fix what is broken.
+```
+
+## What agents can do
+
+- Open, show and close tabs. Tabs they open stay in the background and do not take your focus.
+- Read a page as text, inspect its elements, and take screenshots or PDFs.
+- Click, type, scroll, swipe, upload and download.
+- Read the console and network requests, and answer JavaScript dialogs.
+- Set a fixed screen size, such as a phone.
+- Search the pages this project visited.
+- Fill in a login you saved. The agent never sees the password; it reads as dots in everything the page returns.
+
+Uploads, downloads and saved screenshots stay inside the project folder.
+
+Agents cannot grant site permissions, accept an untrusted certificate, finish a passkey sign-in, or add and remove extensions. Ordinary chats do not see the tabs of [Browser mode](/docs/browser/browser-mode); only its Copilot does.
+
+## What needs your approval
+
+These ask you each time:
+
+| Action | Why |
+| --- | --- |
+| Run JavaScript in a page | The code can do anything the page can |
+| Save or change a [Layer](/docs/browser/layers) | It runs on every visit to the site |
+| Create or remove a page watch | It keeps running on a schedule |
+
+The session's access mode decides about the rest. See [permissions](/docs/agents/permissions).
+
+<Callout type="warn" title="Signed-in pages">
+An agent on a page where you are signed in acts as you. For unfamiliar sites or risky tasks, turn on **Isolated browser profile** in the project's menu, so its pages do not use your other sign-ins.
+</Callout>
+
+## Take control back
+
+While an agent works on a page, the page shows **Agent** and the session's title. Click or type in the page to take over. Scrolling and moving the mouse do not.
+
+The page then says **You have control** and counts down. The agent can still read the page, but not act on it, until you press **Give back to agent** or leave the page alone for 16 seconds.
+
+## Watch a page for changes
+
+Ask an agent to keep an eye on a page:
+
+```text
+Check this page every hour and tell me when the price drops below 300.
+```
+
+After you approve, SOCode saves the watch as an automation of the project. Checks run hourly unless you ask for daily, weekdays or weekly. Each one opens the page in a background chat, compares it with the notes from last time, and notifies you only when what you asked about has changed.
+
+Edit, pause or delete a watch under [automations](/docs/monos/automations). Copilot's chat list in Browser mode shows them too, with **Stop**. Watches run only while SOCode is open.
+
+## Connect other tools
+
+Playwright, dev-browser and similar tools can drive the same browser. **Settings → Browser → Allow external CDP connections (Playwright, dev-browser)** is on by default, and **Copy endpoint** gives you the address to connect to.
+
+<Callout type="warn">
+A tool that connects this way can reach the pages you are signed in to. Turn the setting off if you do not use it.
+</Callout>
+
+## Next
+
+<Cards>
+  <Card title="Layers" href="/docs/browser/layers" description="Have an agent change a site for you." />
+  <Card title="Agent tools" href="/docs/agents/agent-tools" description="The other tools SOCode gives to agents." />
+  <Card title="Automations" href="/docs/monos/automations" description="Run prompts on a schedule." />
+</Cards>

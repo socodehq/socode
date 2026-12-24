@@ -1,0 +1,81 @@
+---
+title: Sessions
+description: How conversations with agents are kept, named, organized, handed over and branched.
+---
+
+A session is one conversation with one agent in one project. It has its own tab, model, access mode and history. You can run as many as you like at the same time.
+
+## Start and find sessions
+
+Press <Kbd>⌘T</Kbd> for a new session in the current project. SOCode names it after your first message; press <Kbd>F2</Kbd> to rename it.
+
+Every session stays in the sidebar under its project, with its state:
+
+| State | Meaning |
+|---|---|
+| **Working…** | The agent is running |
+| **Need approval** | The agent waits for your answer |
+| **Done** | The agent finished |
+| **Draft** | You saved a message but have not sent it |
+
+Press <Kbd>⌘F</Kbd> to search inside a conversation, and <Kbd>⌘K</Kbd> to find sessions by name.
+
+For a conversation without a project, use **Chats** in the sidebar. The Chats menu can also import conversations from claude.ai.
+
+## Organize
+
+Open a session's menu in the sidebar with a right-click. From there you can:
+
+- **Pin** it to the top.
+- Put it in a folder with **New folder** or **Add to**. A folder has a color, and **Instructions…** that apply to its sessions.
+- Link a GitHub issue or pull request with **Link GitHub issue or PR…**.
+- Bring it back at a time you choose with **Remind me**.
+- **Archive** or **Delete** it.
+
+Hold <Kbd>⌘</Kbd> or <Kbd>⇧</Kbd> and click to select several sessions at once.
+
+## Close, archive, delete
+
+Closing a tab never deletes the session. What happens to it in the sidebar depends on **Settings → General → Closing a session tab**:
+
+| Setting | Closing a tab |
+|---|---|
+| **Archive** | Closes the tab and archives the session |
+| **Keep** | Closes the tab and leaves the session in the sidebar |
+| **Ask** | Asks each time |
+
+Archived sessions keep their full history. To see them, choose **Show archived…** in the project's menu. **All conversations…** opens the same window with everything, including Claude Code sessions you started in a terminal. Opening one of those continues it in SOCode.
+
+<Callout type="warn">
+**Delete** removes a session for good. Archive it if you might need it again.
+</Callout>
+
+## Hand over and branch
+
+The buttons under a reply continue the work somewhere else. Each one starts a new session and leaves the original as it is.
+
+| Button | What it does |
+|---|---|
+| **Handoff** | Gives another agent or model a summary of the conversation, so it can go on |
+| **Second opinion** | Asks another agent or model to review this reply |
+| **Fork from here** | Copies the conversation up to this reply |
+
+A fork in Claude Code and Codex keeps the agent's full context. For other agents the button says **Fork from here (messages only)**. A fork does not change your files back: they stay as they are now.
+
+**Edit last message** lets you correct your last message and run it again. It is available for Codex, Pi, omp and OpenCode.
+
+## Agents in the background
+
+SOCode keeps recently used agents running between messages, so they answer faster. **Settings → Performance** sets how many with **Keep idle agents ready**, and for how long with **Stop idle agents after**. A stopped agent starts again with your next message, and nothing in the conversation is lost.
+
+To stop everything in a project you are not using, choose **Sleep** in its menu.
+
+When an agent leaves a command running, such as a development server, the session lists it as a background task. You can stop it there or move it to a terminal, which restarts the command.
+
+## Next
+
+<Cards>
+  <Card title="The composer" href="/docs/agents/composer" description="Write messages, attach files and choose a model." />
+  <Card title="Parallel work" href="/docs/agents/parallel-work" description="Run sessions side by side and in separate worktrees." />
+  <Card title="Performance" href="/docs/customize/performance" description="Balance speed and memory use." />
+</Cards>

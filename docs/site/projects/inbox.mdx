@@ -1,0 +1,68 @@
+---
+title: Inbox
+description: Read and answer issues, pull requests and tickets from six services, and start a session from any of them.
+---
+
+The Inbox collects work from GitHub, GitLab, Azure DevOps, Linear, Jira and monday.com. Open it with **View → Inbox** or **Inbox** in the sidebar.
+
+## Connect a service
+
+Go to **Settings → Integrations**, choose the service and fill in what it asks for:
+
+| Service | What you need |
+| --- | --- |
+| GitHub | The GitHub CLI, signed in with `gh auth login`. Then choose **Check again**. |
+| GitLab | The address of GitLab.com or your own instance, and a personal access token with API access. |
+| Azure DevOps | The organization's URL, and a personal access token that can read and write Boards and Repos. |
+| Linear | A personal API key, from Linear's **Security & Access** settings. |
+| Jira | Your Jira Cloud address, your Atlassian email, and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) without scopes. |
+| monday.com | Your personal API token, from **Developers → API token** in your avatar's menu. |
+
+Tokens are personal and stay on your Mac, so each teammate connects with their own. **Disconnect** deletes the stored token. For GitHub, SOCode stores no token and asks the GitHub CLI instead.
+
+<Callout title="Jira">
+Jira Data Center and API tokens with scopes are not supported.
+</Callout>
+
+For monday.com, also choose which boards appear under **Boards in Inbox**.
+
+GitHub, GitLab and Azure DevOps show the repositories of your open projects. The project's Git remote decides which service it belongs to.
+
+## Find what needs you
+
+Filters are remembered for each project. **Clear filters** resets them.
+
+| Filter | Options |
+| --- | --- |
+| Assigned to me | On GitHub this includes review requests. On GitLab and Azure DevOps it is called **Needs my attention**. |
+| Updated | Any time, today, or the last 7 or 30 days |
+| Status | Open, draft, closed and merged. Trackers have open and closed. |
+| Type | Issues, or pull and merge requests |
+| Projects | Any of your open projects |
+| Author | Search for a person. **Pin to top** keeps them at the top of the list. |
+
+Linear, Jira and monday.com add filters for their own teams, projects and boards.
+
+The list refreshes every minute while it is on screen. It shows up to 40 recent items of each kind per repository, or 100 when closed items are included. **Mark all as read** clears the unread marks.
+
+## Work on an item
+
+Select an item to read its description and comments and to post a comment. On GitHub and Linear you can also reply to one.
+
+- **Open in new session** starts a session with the issue attached. For a monday.com item, **Start** does this and also offers to create a branch.
+- **Related threads** lists the sessions you started from the item.
+- Pull requests have a tab for their code, and those on GitHub can be merged here. See [Pull requests](/docs/projects/pull-requests).
+
+To start work without opening the Inbox, let an [automation](/docs/monos/automations) react to new items.
+
+## Notifications
+
+**Settings → Inbox** sets which items notify you, for each project. To silence a project for a while, right-click it in the sidebar and mute its notifications.
+
+## Next
+
+<Cards>
+<Card title="Sprint board" href="/docs/projects/sprint-board" description="Plan and move your team's cards." />
+<Card title="Pull requests" href="/docs/projects/pull-requests" description="Create, review and merge." />
+<Card title="Automations" href="/docs/monos/automations" description="Start a session when an issue or pull request arrives." />
+</Cards>

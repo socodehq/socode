@@ -1,0 +1,60 @@
+---
+title: Habits and heartbeat
+description: Give a Mono recurring work, and let it look around between your messages for things worth telling you.
+---
+
+A [Mono](/docs/monos/overview) can act without a message from you in two ways:
+
+| | Habit | Heartbeat |
+| --- | --- | --- |
+| Purpose | Do a task you described | Notice things that need you |
+| When | At the time you set | Every 30 minutes by default |
+| Permissions | Full access | The Mono's own setting |
+| Result | Whatever the task asks for | A suggestion, or nothing |
+
+Both run only while SOCode is open.
+
+## Create a habit
+
+Ask for it in the chat, for example: "Every weekday at 9, summarize the pull requests waiting for my review." The Mono suggests the habit, and you choose **Start habit**.
+
+You can also open its **Habits** tab and choose **New habit**. Give it a name and instructions, then set **Repeats** to hourly, daily, weekdays or weekly, and the time.
+
+<Callout type="warn" title="Habits have full access">
+A habit runs with full access, even if the Mono's own **Permissions** setting is stricter. It can change files and run commands without asking you. Say in the instructions what it must not do.
+</Callout>
+
+## Manage habits
+
+Each habit has **Run now**, **Pause**, **Resume** and **Remove**. Its history keeps the last 20 runs:
+
+| Result | Meaning |
+| --- | --- |
+| **Messaged you** | The run had something to say |
+| **Nothing to report** | It ran and found nothing worth a message |
+| **Couldn't finish** | It failed or ran out of time |
+
+A few limits apply:
+
+- A Mono can have up to 20 habits, and runs them one at a time.
+- A run stops after one hour of work.
+- If your Mac was asleep or SOCode was closed, a missed run starts late if it is less than two hours overdue. Otherwise it waits for its next time.
+- A habit cannot create other habits.
+
+## Heartbeat
+
+On a heartbeat, the Mono looks at its projects: recent sessions that went quiet, notes, the Inbox and your standing instructions. If something needs you, it writes to you with a suggestion. It does not act on it until you agree. If there is nothing, you see nothing.
+
+Set it in the Mono's settings with **Check in on its own**. It is on by default, and the interval can be 15 minutes, 30 minutes, 1 hour or 2 hours.
+
+After three quiet checks in a row, the Mono waits longer between them, up to four hours. Heartbeats use a smaller model when the provider has one, to keep usage low.
+
+To steer what it looks for, add a standing instruction to its soul, such as "tell me when a session has waited for my answer for more than an hour".
+
+## Next
+
+<Cards>
+<Card title="Automations" href="/docs/monos/automations" description="Scheduled work that does not need a Mono." />
+<Card title="Monos" href="/docs/monos/overview" description="Set up a Mono, its soul and its memory." />
+<Card title="Accounts and usage" href="/docs/agents/accounts-and-usage" description="See how much of your plan is used." />
+</Cards>

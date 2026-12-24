@@ -1,0 +1,84 @@
+---
+title: Appearance
+description: Choose the theme, colors and chat background for the whole app, or give a single project its own.
+---
+
+Everything on this page is in **Settings → Appearance**, except the
+per-project options, which are in each project's menu. **View → Sidebar
+Appearance…** in the menu bar opens the same settings page.
+
+## Theme and colors
+
+| Setting | What it does |
+|---|---|
+| **Theme** | **System**, **Dark** or **Light**. **System** follows macOS. |
+| **Workspace theme** | The palette of the whole window: Harbor, Graphite, Moss, Ember, Orchid, Tidepool, Dune, Rosewood, Glacier, Arcade or Ink. |
+| **Accent color** | The color of the send button and of your messages. Pick a preset or enter your own hex color. |
+| **Diff colors** | **Default**, **Colorblind** or **High contrast**. The last two use blue and orange instead of green and red. |
+| **App icon** | The dark or light icon in the Dock while SOCode runs. Finder always shows the dark one. |
+
+To adjust a workspace theme, change its tint under **Color**:
+
+- **Hue** sets the color, from 0 to 360°.
+- **Saturation** sets its strength. 0% is neutral gray.
+- **Dark-mode lightness** sets how dark the window is, from 0 to 30%. 0% is
+  true black. It has no effect in light mode.
+
+Picking another workspace theme replaces these values with its own.
+
+### Themes from plugins
+
+Themes that an enabled plugin adds are listed under **Workspace theme** beside
+the built-in ones. See [Install plugins](/docs/plugins/install), or
+[make a theme](/docs/plugins/build/theme) yourself.
+
+### Translucency
+
+In dark mode, **Sidebar opacity** sets how much of the desktop shows through
+the sidebar, and **Main pane glass** does the same for the main area.
+
+## Chat background
+
+Under **Chat background**, choose an image to show behind your conversations.
+The image stays on your Mac.
+
+| Setting | Options |
+|---|---|
+| **Background effect** | None, Dither, ASCII, Halftone, Scanlines or Haze |
+| **Show on** | **Empty only** (chats without messages) or **All sessions** |
+| **Empty chat visibility** | 5 to 65% |
+| **Session visibility** | 5 to 65% |
+
+Lower the session visibility if text gets hard to read.
+
+## Give a project its own look
+
+Colors make it easier to see which project you are in. Right-click a project
+in the sidebar to change:
+
+- **Its name, logo, color and mascot**, at the top of the menu. The logo also
+  shows in tabs and in the composer.
+- **Theme colors**: a workspace theme, accent color and tint that the window
+  uses while that project is open. **Use app colors** goes back to the app's
+  theme.
+- **Background image**: a chat background for that project, with the same
+  options as the app's.
+
+## Size and fonts
+
+**Interface scale** zooms the whole window from 50 to 200%. From the keyboard,
+use <Kbd>⌘=</Kbd>, <Kbd>⌘-</Kbd> and <Kbd>⌘0</Kbd>. When a browser page has the
+focus, these keys zoom the page.
+
+SOCode has no setting for the font family. The interface uses the macOS system
+font and code uses Menlo. The terminal uses JetBrainsMono Nerd Font Mono if it
+is installed, otherwise Menlo, and takes icon glyphs from any common Nerd Font
+it finds. Its size is **Settings → Terminal → Font size**, from 9 to 20 pt.
+
+## Next
+
+<Cards>
+  <Card title="Layout" href="/docs/customize/layout" description="Arrange the sidebar, tabs and panels." />
+  <Card title="Browser mode" href="/docs/browser/browser-mode" description="Browser mode has a color menu of its own." />
+  <Card title="Build a theme" href="/docs/plugins/build/theme" description="Package your own colors as a plugin." />
+</Cards>

@@ -91,6 +91,7 @@ mod project_rail_worktrees;
 mod project_removal;
 mod project_settings;
 mod project_sleep;
+mod prompt_links;
 mod quick_composer;
 mod rails;
 mod remote_control;
@@ -5432,9 +5433,11 @@ impl Shell {
                     Ok((summary, settings)) => {
                         let id = summary.id;
                         this.add(summary, cx);
-                        // "Ask a new agent" from Search Everywhere: its query
-                        // waits in the composer for Enter.
-                        if let Some(draft) = this.next_session_draft.take()
+                        // "Ask a new agent" from Search Everywhere, or a
+                        // prompt link: the text waits in the composer for
+                        // Enter. A blank chat being placed is not its chat.
+                        if !only_if_empty
+                            && let Some(draft) = this.next_session_draft.take()
                             && let Some(view) = this.sessions.get(&id)
                         {
                             let input = view.read(cx).input.clone();
@@ -8511,6 +8514,7 @@ impl Render for Shell {
                 this.update(cx, |this, cx| this.follow_plugin_link(link, window, cx));
             });
         }
+        self.follow_prompt_link(window, cx);
         if self.mono_panes_unsettled(cx) {
             let this = cx.entity();
             window.defer(cx, move |window, cx| {

@@ -1,0 +1,96 @@
+---
+title: Browser overview
+description: Open web pages in tabs beside a session, send parts of a page to an agent, and use DevTools and downloads.
+---
+
+SOCode has a Chromium browser built in. A page is a tab like any other: it can sit beside a session, so you and the agent look at the same dev server while the code changes.
+
+There are two ways to use it:
+
+| | Where pages live | Use it for |
+| --- | --- | --- |
+| Browser tabs | Beside your sessions, in the project | Dev servers, docs, checking an agent's work |
+| [Browser mode](/docs/browser/browser-mode) | A browser of its own, with favorites and pinned tabs | Everyday browsing |
+
+<AppWindow scene="browser" step={2} caption="A page beside the session that is working on it." />
+
+## Open a page
+
+Press <Kbd>⌘⌥N</Kbd>, or choose **New Browser** in the `+` menu of the tab strip. When the window shows a single pane, the page opens beside it.
+
+An empty tab lists the project's running **Dev servers**, then the pages you opened recently and visit most.
+
+| Shortcut | Action |
+| --- | --- |
+| <Kbd>⌘L</Kbd> | Go to the address field |
+| <Kbd>⌘R</Kbd> / <Kbd>⌘⇧R</Kbd> | Reload / reload without the cache |
+| <Kbd>⌘F</Kbd>, <Kbd>⌘G</Kbd>, <Kbd>⌘⇧G</Kbd> | Find in the page, next match, previous match |
+| <Kbd>⌘=</Kbd> / <Kbd>⌘-</Kbd> / <Kbd>⌘0</Kbd> | Zoom in, out, reset |
+| <Kbd>⌘P</Kbd> | Print |
+| <Kbd>⌘Y</Kbd> | History |
+
+### Where links open
+
+Links to local addresses, such as dev servers, open in SOCode. Other links go to your default browser until you turn on **Settings → Browser → Open all links in SOCode**. <Kbd>⇧</Kbd>-click opens a link in the other one.
+
+For finer control, add rules under **Link routing** on the same page. A rule matches a site, a piece of text or one address, and sends the link to Browser mode, a project, a little window or the system browser. The first rule that matches wins.
+
+### Sign-ins and profiles
+
+Project pages share one set of cookies and sign-ins. To give a project its own, open the project's menu and turn on **Isolated browser profile**. Its open pages reload.
+
+## Send a page to an agent
+
+Both tools put something from the page into the chat you are working in.
+
+**Capture an area.** Press <Kbd>⌘⇧2</Kbd>, then click an element or drag over an area. Choose what to do with the picture:
+
+- **Copy** puts it on the clipboard.
+- **Save to Project** writes a PNG to the project's `captures` folder.
+- **Send to Chat** attaches it to the chat.
+- **Retake** starts again. <Kbd>Esc</Kbd> leaves.
+
+**Grab an element.** Press <Kbd>⌘⌥G</Kbd> and click an element. The chat receives a cropped picture and the element's HTML. On a React page it also gets the component names and, when the page exposes it, the source file. Sensitive values are removed and long HTML is cut.
+
+The grab goes to the session that opened the page, or to the focused chat when you opened it yourself. **Send to Agent** in the page's context menu does the same.
+
+## Use DevTools
+
+These are Chromium's own DevTools.
+
+| Shortcut | Action |
+| --- | --- |
+| <Kbd>⌘⌥I</Kbd> or <Kbd>F12</Kbd> | Open or close DevTools |
+| <Kbd>⌘⌥C</Kbd> | Inspect an element |
+| <Kbd>⌘⌥J</Kbd> | Open the JavaScript console |
+| <Kbd>⌘⌥U</Kbd> | View the page source |
+
+They dock to the right of the page. In Browser mode, the Command Bar has commands to dock them elsewhere or move them to a separate window. **Send Selected Element to Agent** in DevTools sends the element you inspect.
+
+## Download files
+
+Files go to your Downloads folder. The downloads button appears once there is something to show; its list can cancel a running download or show a finished file in Finder. A file an agent downloads goes into the project folder instead.
+
+## Settings and limits
+
+**Settings → Browser** holds the options for every page:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Browser memory saver** | 30 minutes | Unloads tabs you have not looked at for this long |
+| **Browser battery saver** | On | Pauses background tabs when the battery is low |
+| **Picture in Picture when you leave a video tab** | On | Keeps a playing video on screen |
+| **Allow external CDP connections (Playwright, dev-browser)** | On | Lets tools on this Mac drive the browser; see [agents in the browser](/docs/browser/agents-in-the-browser) |
+| **Site permissions** | | What each site may use, with **Reset** |
+
+<Callout title="Sites with protected video">
+Some streaming sites use copy protection that stops after a few seconds in SOCode's Chromium. Sites listed under **Protected media** open with WebKit instead. Those pages have separate sign-ins and no DevTools, extensions, Layers, saved passwords or agent tools.
+</Callout>
+
+## Next
+
+<Cards>
+  <Card title="Browser mode" href="/docs/browser/browser-mode" description="Favorites, pinned tabs, split view and Copilot." />
+  <Card title="Agents in the browser" href="/docs/browser/agents-in-the-browser" description="What agents can do on a page and how to take over." />
+  <Card title="Mobile emulator" href="/docs/tools/mobile-emulator" description="Show an iPhone or Android screen beside a session." />
+</Cards>

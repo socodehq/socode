@@ -1,0 +1,121 @@
+---
+title: Git
+description: Commit, update, push, branch, stash and resolve conflicts in the app, using the Git you already have.
+---
+
+SOCode uses the Git installed on your Mac, with your configuration, hooks and credentials. The main actions are in the **Git** menu, and you can run them from the command palette with <Kbd>⌘P</Kbd>.
+
+## Commit
+
+Press <Kbd>⌘⌥K</Kbd> to open the commit window, or use the **Changes** tab in the right panel. Both list tracked files under **Changes** and new files under **Unversioned Files**.
+
+<Steps>
+<Step>
+
+### Choose the files
+
+Only checked files are committed. Press <Kbd>⌘D</Kbd> on a file to see its diff.
+
+</Step>
+<Step>
+
+### Write the message
+
+Type it, or choose **Generate commit message** to have a model write one for the checked files. You can edit or undo the result. **Amend last commit** changes the previous commit instead of adding one.
+
+</Step>
+<Step>
+
+### Commit
+
+Choose **Commit**, **Commit and Push**, or **Commit, Push and Create PR…**. Pushing to the default branch asks first.
+
+</Step>
+</Steps>
+
+Right-click a file for these actions:
+
+| Action | What it does |
+| --- | --- |
+| **Rollback…** <Kbd>⌘⌥Z</Kbd> | Discards the changes. This cannot be undone. |
+| **Add to Git** <Kbd>⌘⌥A</Kbd> | Starts tracking a new file. |
+| **Ignore Locally** | Ignores the file for you only, without changing `.gitignore`. |
+| **Jump to Source** | Opens the file in the editor. |
+
+A session that changed files also has a commit button above its composer. There, the agent commits only the files of its own session.
+
+## Update, pull and push
+
+| Action | What it does |
+| --- | --- |
+| **Update Project** <Kbd>⌘⌥U</Kbd> | Fetches, then merges the incoming commits. Lists what came in. |
+| **Update Project (Rebase)** | Fetches, then puts your commits on top of the incoming ones. |
+| **Fetch** | Downloads commits without changing your files. |
+| **Pull** | Runs a pull for the current branch. |
+| **Push** | Shows the commits and files before it sends them. |
+
+<Callout title="While an agent is working">
+SOCode does not switch branches, merge, pull or rebase in a checkout where an agent is working. Agents in other [worktrees](/docs/projects/worktrees) do not block you.
+</Callout>
+
+## Branches and stashes
+
+Click the branch name in the footer, or choose **Git → Branches…**. You can search, and branches are listed as **Starred**, **Recent**, **Local** and **Remote**. A branch's actions include checkout, a new branch from it, rebase, merge, rename and delete.
+
+Clicking a branch checks it out. To see its actions instead, change **Settings → General → Clicking a branch**. <Kbd>⌘</Kbd>-click always checks out.
+
+**Git → Merge…** offers Git's usual options, such as a single squashed commit or fast-forward only.
+
+**Git → Stash Changes…** puts the files you choose aside. Bring them back with **Git → Unstash Changes…**:
+
+- **Apply** restores the changes and keeps the stash.
+- **Pop** restores them and removes the stash. If there is a conflict, the stash is kept.
+- **Branch…** restores them on a new branch.
+- **Drop** deletes the stash. Click it twice to confirm.
+
+## Resolve conflicts
+
+When a merge, rebase or update stops on a conflict, the conflicts window lists the files. You can open it again with **Resolve Conflicts…** in the **Changes** tab.
+
+<Steps>
+<Step>
+
+### Settle each file
+
+Take one side with **Accept Yours** or **Accept Theirs**, or choose **Merge…** for the three-way view.
+
+</Step>
+<Step>
+
+### Merge by hand
+
+Your version is on the left, theirs on the right, and the editable **Result** in the middle. Start with **All** beside **Apply non-conflicting changes** to take everything that does not clash. Move with <Kbd>F7</Kbd> and <Kbd>⇧F7</Kbd>, accept or ignore each remaining change, then choose **Apply**.
+
+</Step>
+<Step>
+
+### Finish
+
+Choose **Commit Merge** or **Continue Rebase**. The window's abort button takes you back to where you were before.
+
+</Step>
+</Steps>
+
+## History and blame
+
+The **History** tab shows the commit graph with a search field. Click a commit to see its message and files.
+
+For a single file, right-click in the editor and open **Git**:
+
+- **Annotate with Git Blame** shows who last changed each line. Right-click the column for that commit's diff, or for **Annotate Previous Revision**.
+- **Show History** lists the versions of the file and lets you compare them.
+- **Show History for Selection** does the same for the lines you selected.
+- **Open on GitHub** and **Copy GitHub Link** point to the same place on the web. Other hosts appear under their own name.
+
+## Next
+
+<Cards>
+<Card title="Pull requests" href="/docs/projects/pull-requests" description="Open, review and merge pull requests." />
+<Card title="Worktrees" href="/docs/projects/worktrees" description="Work on several branches at once." />
+<Card title="Review changes" href="/docs/agents/review-changes" description="Check what an agent changed before you commit." />
+</Cards>

@@ -1,0 +1,68 @@
+---
+title: GitHub accounts
+description: Use your work account in one project and your personal account in another, without switching.
+---
+
+By default, every project uses the account that is active in the GitHub CLI. If you have more than one, set an account for each project. SOCode then uses it for that project only and never changes the active account of `gh`.
+
+## Set a project's account
+
+<Steps>
+<Step>
+
+### Open the dialog
+
+Right-click the project in the sidebar and choose **GitHub account…**.
+
+</Step>
+<Step>
+
+### Choose or add an account
+
+Pick one under **Account**. If it is not listed, choose **Add account**: a terminal tab runs `gh auth login`, and you finish signing in there.
+
+</Step>
+<Step>
+
+### Choose the commit identity
+
+**Use account identity** puts the account's name and email on commits in this repository. You can edit the email, for example to use GitHub's private one. **Keep current identity** leaves your Git settings as they are.
+
+</Step>
+<Step>
+
+### Save
+
+Choose **Save**. The project's worktrees use the same account.
+
+</Step>
+</Steps>
+
+**Default (GitHub CLI)** in the account list, or **Reset to default**, removes the choice. GitHub Enterprise hosts work the same way.
+
+## What uses the account
+
+| Uses the project's account | Does not |
+| --- | --- |
+| Fetch, pull and push in SOCode over HTTPS | Remotes over SSH, which use your SSH key |
+| Pull requests | Commands you or an agent run in a terminal |
+| The project's items in the Inbox | GitHub notifications, which use the default account |
+
+<Callout title="Agents and terminals">
+Terminals and agents keep the `gh` account of your shell. An agent that runs `git push` itself does not use the project's account.
+</Callout>
+
+The commit identity is written to the repository's own Git configuration, so it also applies to commits made in a terminal.
+
+## Fix sign-in problems
+
+SOCode stores no GitHub token. It asks the GitHub CLI for one each time. If the project's account is signed out or missing, the action stops with an error and does not fall back to another account.
+
+Open **GitHub account…** and choose **Reauthenticate** to sign in again. **Disconnect** signs the account out, after a confirmation.
+
+## Next
+
+<Cards>
+<Card title="Pull requests" href="/docs/projects/pull-requests" description="Create and merge with the project's account." />
+<Card title="Git" href="/docs/projects/git" description="Commit, update and push." />
+</Cards>

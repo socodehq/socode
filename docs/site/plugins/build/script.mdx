@@ -1,0 +1,215 @@
+---
+title: Your first script plugin
+description: Build a plugin in one JavaScript file that measures your diff and shows it in the footer as you save.
+---
+
+A `script` plugin is one JavaScript file that SOCode runs in a sandbox. This
+guide builds **Diff Size**: a command and a status item that show how many
+lines you have changed since the last commit, updated on every save.
+
+You need the `socode-gpui` alias from
+[Build a plugin](/docs/plugins/build/overview#set-up-the-command).
+
+## Build it
+
+<Steps>
+<Step>
+
+### Create the folder
+
+```bash
+socode-gpui plugin create ~/plugins/diff-size --template script --name "Diff Size"
+```
+
+</Step>
+<Step>
+
+### Describe it in the manifest
+
+Replace `socode-plugin.json`:
+
+```json title="socode-plugin.json"
+{
+  "manifestVersion": 1,
+  "id": "diff-size",
+  "name": "Diff Size",
+  "version": "0.1.0",
+  "description": "Shows how many lines the current project has changed since the last commit.",
+  "categories": ["productivity"],
+  "engines": { "socode": ">=0.1.16" },
+  "execution": "script",
+  "pluginApi": 1,
+  "main": "main.js",
+  "contributes": {
+    "commands": [{ "id": "measure", "title": "Diff Size: Measure" }],
+    "statusItems": [
+      { "id": "size", "text": "Diff", "tooltip": "Lines changed since the last commit", "command": "measure" }
+    ],
+    "events": [{ "on": "editor.saved" }, { "on": "workspace.changed" }],
+    "settings": [
+      { "key": "limit", "title": "Warn above this many lines", "type": "number", "default": 400 }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "editor:read" },
+    { "kind": "settings:own" }
+  ]
+}
+```
+
+Each capability is there for a reason: `workspace:read` for the project and its
+diff, `editor:read` to hear about saves, `settings:own` for the limit.
+
+</Step>
+<Step>
+
+### Write the code
+
+```js title="main.js"
+let socode;
+
+async function measure() {
+  const { project } = await socode.workspace.readContext();
+  if (!project) return "Open a project first.";
+
+  const { files } = await socode.git.diff({ checkout: project });
+  const lines = files.reduce((sum, file) => sum + file.added + file.removed, 0);
+
+  const { values } = await socode.settings.get({ keys: ["limit"] });
+  await socode.statusItem.update({
+    id: "size",
+    text: `Diff ${lines}`,
+    tone: lines > values.limit ? "warning" : "quiet",
+  });
+  return `${files.length} files, ${lines} lines changed.`;
+}
+
+export default function activate(host) {
+  socode = host;
+  socode.commands.handle("measure", measure);
+  socode.events.on("editor.saved", measure);
+  socode.events.on("workspace.changed", measure);
+}
+```
+
+</Step>
+<Step>
+
+### Load and approve it
+
+```bash
+socode-gpui plugin validate ~/plugins/diff-size
+socode-gpui plugin dev add ~/plugins/diff-size
+```
+
+Open **Settings → Plugins**, read the access lines and choose **Turn on**.
+
+</Step>
+<Step>
+
+### Try it
+
+Press <Kbd>⌘P</Kbd> and run **Diff Size: Measure**. A notice shows the count,
+and the item appears under **Plugins** in the footer. Save a file and the
+number follows. Change the limit in **Settings → Plugins**.
+
+</Step>
+</Steps>
+
+## How the code fits together
+
+- **`activate` runs once per start.** SOCode calls the default export with the
+  `socode` object. Register every handler before it returns; later
+  registrations fail.
+- **Ids match the manifest.** A handler for something the manifest does not
+  declare stops the plugin.
+- **Host methods are async and take one object.** `socode.git.diff(…)` is the
+  method `git.diff` in the [host API](/docs/plugins/reference/host-api).
+- **A command's string is shown as a notice.** Return nothing to show nothing.
+- **Export `deactivate`** if you need to clean up before the plugin stops.
+
+### Handle errors
+
+A failed call throws a `SocodeError` with a `code`:
+
+```js
+try {
+  await socode.git.diff({ checkout: project });
+} catch (error) {
+  if (error.code === "capability_denied") return "Diff Size may not read this project.";
+  throw error;
+}
+```
+
+An error you do not catch ends in the plugin's log, and a command shows it as a
+notice. The [protocol reference](/docs/plugins/reference/protocol#errors) lists
+the codes.
+
+### Keep data
+
+The sandbox stops after five idle minutes, and its variables go with it. Keep
+what matters in storage, which needs `storage:own`:
+
+```js
+const { value } = await socode.storage.get({ key: "history" });
+const history = value ?? [];
+history.push({ at: Date.now(), lines });
+await socode.storage.set({ key: "history", value: history });
+```
+
+Put tokens in `socode.secrets`, or in a setting with `"type": "secret"`. Both
+use the keychain.
+
+## What the sandbox has
+
+JavaScript ES2023, `console`, `setTimeout`, `setInterval` and
+`queueMicrotask`. There is no `fetch`, `require`, `process`, DOM or Node. Use
+the host's methods instead, each with a capability that names its limits:
+
+| To | Method | Capability |
+|---|---|---|
+| Call a web API | `net.fetch` | `net`, with the hosts |
+| Read and write files | `fs.readText`, `fs.writeText` | `fs:read`, `fs:write`, with the folders |
+| Run a program | `process.run` | `process:run`, with the programs |
+
+```json
+{ "kind": "net", "hosts": ["api.github.com"], "reason": "Reads the status of your pull requests." }
+```
+
+Memory defaults to 64 MiB, and a call that uses the processor for more than
+250 ms is cut off. Move heavy work to a [native plugin](/docs/plugins/build/native).
+
+## Use TypeScript or npm packages
+
+SOCode loads one ES module of at most 1 MiB and resolves no imports, so bundle
+first. Types are in
+[`sdk/typescript`](https://github.com/socodehq/socode/tree/master/sdk/typescript)
+of the SOCode repository. The package is not on npm; point to a checkout with
+`"@socode/plugin": "file:../socode/sdk/typescript"`.
+
+```js title="build.mjs"
+import { build } from "esbuild";
+
+await build({
+  entryPoints: ["src/main.ts"],
+  bundle: true,
+  format: "esm",
+  platform: "neutral",
+  target: "es2023",
+  jsx: "automatic",
+  jsxImportSource: "@socode/plugin",
+  outfile: "dist/main.js",
+});
+```
+
+Then set `"main": "dist/main.js"`. Packages that need Node's own modules do not
+load.
+
+## Next
+
+<Cards>
+  <Card title="Views" href="/docs/plugins/build/views" description="Draw a panel or a mode." />
+  <Card title="Agent tools and hooks" href="/docs/plugins/build/agent-tools-and-hooks" description="Work with agents." />
+  <Card title="Test and debug" href="/docs/plugins/build/test-and-debug" description="Logs, checks and test events." />
+</Cards>

@@ -1,0 +1,181 @@
+---
+title: Your first theme
+description: Make a color theme for the app, the editor and terminals in about five minutes, without code.
+---
+
+A theme is a JSON file with five colors for the app and, if you want, colors
+for syntax and terminals. The plugin around it is a `data` plugin: it runs no
+code and needs no approval.
+
+You need the `socode-gpui` alias from
+[Build a plugin](/docs/plugins/build/overview#set-up-the-command).
+
+## Make the theme
+
+<Steps>
+<Step>
+
+### Create the folder
+
+```bash
+socode-gpui plugin create ~/plugins/tidewater --template theme --name "Tidewater"
+```
+
+It holds a manifest and `themes/tidewater.json`, a complete dark theme to change.
+
+</Step>
+<Step>
+
+### Load it
+
+```bash
+socode-gpui plugin dev add ~/plugins/tidewater
+```
+
+</Step>
+<Step>
+
+### Use it
+
+Open **Settings → Plugins** and choose **Use Tidewater**, or pick **Tidewater** in
+**Settings → Appearance → Workspace theme**.
+
+</Step>
+<Step>
+
+### Change a color
+
+Edit `accent` or `content` in `themes/tidewater.json` and save. SOCode reloads
+the plugin, and the window takes the new color.
+
+</Step>
+</Steps>
+
+## The theme file
+
+This is a whole theme with a dark and a light variant:
+
+```json title="themes/tidewater.json"
+{
+  "themeVersion": 1,
+  "variants": {
+    "dark": {
+      "app": {
+        "surface": "#0f1c24",
+        "panel": "#0b151b",
+        "solid": "#17272f",
+        "content": "#d8e6ec",
+        "accent": "#4fb3bf"
+      }
+    },
+    "light": {
+      "app": {
+        "surface": "#f7fafb",
+        "panel": "#edf2f4",
+        "solid": "#ffffff",
+        "content": "#1d2b32",
+        "accent": "#1f7a86"
+      }
+    }
+  }
+}
+```
+
+| `app` color | What this version does with it |
+|---|---|
+| `surface` | The dark variant's `surface` sets the window's background: its hue and saturation, and its lightness up to 30%. Light mode uses the same hue on a near-white background. |
+| `content` | Text and icons |
+| `accent` | Selection, focus and main buttons, unless you set your own accent color |
+| `panel`, `solid` | The theme's swatch in the picker |
+
+All five are required in each variant. Colors are `#rrggbb` or `#rrggbbaa`, and
+the transparency is not drawn. A theme needs `dark`, `light` or both; SOCode
+uses its default theme for a missing one.
+
+<Callout>
+SOCode reads `surface` when you pick the theme. After changing it, pick
+another theme and then yours again.
+</Callout>
+
+### Syntax colors
+
+Add `syntax` beside `app` to color code. Give all eleven keys, or leave
+`syntax` out to use the default colors:
+
+```json
+{
+  "keyword": "#7cc4ff",
+  "callable": "#8fd6a5",
+  "string": "#e3c78a",
+  "type": "#6fd0d6",
+  "tag": "#7cc4ff",
+  "number": "#d7a0e8",
+  "comment": "#5f7884",
+  "property": "#a8d3e0",
+  "meta": "#e0a37a",
+  "invalid": "#ff6b6b",
+  "heading": "#4fb3bf"
+}
+```
+
+### Terminal colors
+
+Add `terminal` for terminals. `ansi` has exactly sixteen colors: black, red,
+green, yellow, blue, magenta, cyan and white, then the bright eight. The other
+four colors are required too, but terminals keep using the app's text and
+background, so only `ansi` changes what you see.
+
+```json
+{
+  "foreground": "#d8e6ec",
+  "background": "#0f1c24",
+  "cursor": "#4fb3bf",
+  "selection": "#24404c",
+  "ansi": [
+    "#17272f", "#ff6b6b", "#8fd6a5", "#e3c78a",
+    "#7cc4ff", "#d7a0e8", "#6fd0d6", "#d8e6ec",
+    "#5f7884", "#ff8f8f", "#a9e6bb", "#f0d9a5",
+    "#a3d5ff", "#e6bdf2", "#93e2e6", "#ffffff"
+  ]
+}
+```
+
+## Start from a VS Code theme
+
+Convert a VS Code color theme file:
+
+```bash
+socode-gpui plugin import-theme night-owl.json --out themes/night-owl.json
+```
+
+The answer lists colors the file did not have, which SOCode filled from its
+default theme. Check the theme's license before you share the result.
+
+To offer several themes in one plugin, add an entry for each:
+
+```json
+{
+  "themes": [
+    { "id": "tidewater", "title": "Tidewater", "path": "themes/tidewater.json" },
+    { "id": "tidewater-soft", "title": "Tidewater Soft", "path": "themes/tidewater-soft.json" }
+  ]
+}
+```
+
+## Check it
+
+```bash
+socode-gpui plugin validate ~/plugins/tidewater
+```
+
+A wrong color or a missing key is reported with its place in the file. Look at
+the theme with a file open, a terminal running and an agent's reply on screen,
+in each variant you support.
+
+## Next
+
+<Cards>
+  <Card title="Publish a plugin" href="/docs/plugins/build/publish" description="Share the folder or prepare it for the store." />
+  <Card title="Appearance" href="/docs/customize/appearance" description="How themes are chosen in the app." />
+  <Card title="Your first script plugin" href="/docs/plugins/build/script" description="Add behavior." />
+</Cards>

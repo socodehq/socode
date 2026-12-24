@@ -1,0 +1,103 @@
+---
+title: Worktrees
+description: Run several tasks on one repository at the same time, each on its own branch and in its own folder.
+---
+
+A Git worktree is a second checkout of the same repository. Agents in different worktrees cannot overwrite each other's files, and your main checkout stays as you left it.
+
+A session works in the current checkout unless you choose a worktree for it.
+
+## Create a worktree
+
+The quickest way is the workspace menu in the composer. Choose **New worktree** before you send the first message, and SOCode creates the worktree and names it from your prompt. **Existing worktrees** in the same menu starts the session in one you already have.
+
+To set the name and starting point yourself:
+
+<Steps>
+<Step>
+
+### Open the dialog
+
+Right-click the project and choose **New worktree…**. The **Worktrees** tab and **Settings → Worktrees** open the same dialog.
+
+</Step>
+<Step>
+
+### Choose the starting point
+
+Type a **Name**. Under **Start from**, pick a local or remote branch, or a commit. Turn on **Use … as this project's default** to keep that choice for the next worktree.
+
+</Step>
+<Step>
+
+### Set the branch, if you need to
+
+The branch gets the same name as the worktree. To change it, open **Advanced** and fill in **Branch name**. If the branch exists already, you can turn on **Use the existing branch**.
+
+</Step>
+<Step>
+
+### Create it
+
+Choose **Create**. The work goes on in the background, and the new worktree opens when it is ready. If something fails, its row offers **Retry** and **Dismiss**.
+
+</Step>
+</Steps>
+
+A remote branch is fetched first. If the fetch fails, the worktree starts from your local copy and SOCode warns you.
+
+A new worktree has only the files Git tracks. To bring dependencies and local settings along, see [Worktree setup](/docs/projects/worktree-setup).
+
+## Move between worktrees
+
+Worktrees appear under their project in the sidebar. Click one to work there. Right-click it for **New session here**, **Copy path**, **Reveal in Finder**, **Archive** and **Delete…**.
+
+The **Worktrees** tab lists every worktree of the project with its state:
+
+| Label | Meaning |
+| --- | --- |
+| **N to merge** | Commits that the base branch does not have |
+| **Merged** | Everything is in the base branch |
+| **N behind** | The base branch has newer commits |
+| **N uncommitted** | Files with changes you have not committed |
+| **Locked** | Git has locked the worktree, so it cannot be deleted |
+| **Folder missing** | The folder is no longer on disk |
+| **Not made here** | Another tool created it |
+
+## Merge the work back
+
+Choose **Merge** in the **Worktrees** tab, or **Merge to …** above the composer of a session that works in the worktree. The branch is merged into your local base branch. **Merge & delete** also removes the worktree, and the chat moves to the base branch.
+
+- Only commits are merged. Commit first: uncommitted changes to tracked files stop the merge.
+- If the merge would conflict, it is cancelled and nothing changes.
+- Sessions that are working in either place have to finish first.
+
+To have the work reviewed first, push the branch and [open a pull request](/docs/projects/pull-requests) instead.
+
+## Archive or delete a worktree
+
+**Archive** hides the worktree and closes its tabs. The folder and branch stay. You find it again under **Archived worktrees** in the conversations window.
+
+**Delete…** removes the folder. The dialog first lists what you would lose: uncommitted changes, ignored files and commits you have not pushed. **Also delete its sessions** is off, so conversations are kept unless you turn it on.
+
+If SOCode made the worktree, a merged branch is deleted with it. An unmerged branch is kept, and you can remove it with **Delete branch**. Branches of worktrees made by other tools are always kept. The main checkout cannot be deleted.
+
+## Settings
+
+**Settings → Worktrees** applies to all projects:
+
+| Setting | What it does |
+| --- | --- |
+| **Location** | Where worktrees are created. The default is `~/monocode/workspaces/<repository>/<name>`. |
+| **Branch prefix** | None, your Git user name, or custom text, as in `prefix/name`. |
+| **Default base** | The branch new worktrees start from. When empty, SOCode looks for the repository's default branch, then `main` and `master`. |
+| **Show other worktrees** | Also list worktrees made by other tools. Off by default. |
+| **Resolve pull request conflicts in a worktree** | Keep conflict resolution out of your checkout. Off by default. |
+
+## Next
+
+<Cards>
+<Card title="Worktree setup" href="/docs/projects/worktree-setup" description="Share dependencies, copy local files and run a setup script." />
+<Card title="Parallel work" href="/docs/agents/parallel-work" description="Run several agents side by side." />
+<Card title="Git" href="/docs/projects/git" description="Commit, merge and resolve conflicts." />
+</Cards>

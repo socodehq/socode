@@ -1,0 +1,79 @@
+---
+title: Slash commands
+description: The commands SOCode adds to the composer, and where your agent's own commands and skills appear.
+---
+
+Type `/` in the composer to open the command menu, and keep typing to filter
+it. The menu has two tabs, **Commands** and **Skills**. <Kbd>⇧Tab</Kbd>
+switches between them and <Kbd>Tab</Kbd> accepts the selected row.
+
+## SOCode's commands
+
+### Modes
+
+A mode changes how your message is handled. You can use one at a time.
+
+| Command | What it does |
+|---|---|
+| `/plan` | The agent writes a plan for you to review before it builds anything. |
+| `/orchestrator` | The agent plans the work and coordinates other agents that do it. |
+| `/operator` | Gives this session access to SOCode itself. See [Operator](/docs/agents/operator). |
+| `/draft` | Saves the message without starting the agent. |
+
+### Actions
+
+| Command | What it does |
+|---|---|
+| `/btw` | Asks a read-only side question about the current turn. Not available with fx, Hermes Agent and Antigravity. |
+| `/compact` | Summarizes the older part of the conversation to free context. |
+| `/stage` | Stages only this session's changes. |
+| `/commit` | Stages and commits only this session's changes. |
+| `/visualize [request]` | Asks for a chart, diagram or other [visual](/docs/agents/visuals) in the conversation. The session must be idle and local. |
+| `/mcp` | Opens a panel with your MCP servers, their status and tools, and sign-in. |
+| `/connectsession PROJECT REQUEST` | Lets this session message sessions in another open project, after you confirm. |
+| `/add-to-folder` | Files the session in a sidebar folder. |
+| `/remote-control` or `/rc` | Continues the session from another device. Claude Code only. See [Remote control](/docs/agents/remote-control). |
+
+For `/connectsession`, put a project name that has spaces in double quotes:
+
+```text
+/connectsession "My API" ask for the new schema
+```
+
+If you have a command of your own with the name `commit`, the menu shows yours
+instead of SOCode's.
+
+## Your agent's commands
+
+Below SOCode's commands, the menu lists what the session's agent offers. The
+list changes with the agent.
+
+| Section | Contents |
+|---|---|
+| **Project commands** | Commands in the project, such as `.claude/commands/` |
+| **Your commands** | Commands in your home folder, such as `~/.claude/commands/` |
+| The agent's name | Commands built into the agent |
+
+## Skills
+
+The **Skills** tab groups the skills the agent can use:
+
+| Section | Contents |
+|---|---|
+| **Project** | Skills in the project's `.agents/skills/` or the agent's own folder |
+| **Personal** | Skills in the same folders in your home folder |
+| A plugin's name | Skills from one of the agent's plugins, written `/plugin:skill` |
+
+If two skills have the same name, the one in `.agents/skills/` is used.
+**Settings → Skills** lists them all, and lets you add one or turn it off.
+
+## Mention files and notes with @
+
+`@` opens a similar menu for what you want the agent to read:
+
+| You type | You mention |
+|---|---|
+| `@` and a name | A file in the project |
+| `@note/` | One of the project's [notes](/docs/projects/notes) |
+| `@sprint/` | A card from the [Sprint board](/docs/projects/sprint-board) |
+| `@mcp/` | An MCP server |

@@ -1,0 +1,220 @@
+---
+title: Web editors and pages
+description: Edit a file type in your own HTML page, or draw a panel with HTML instead of SOCode's components.
+---
+
+A `web` plugin brings HTML pages. A **custom editor** opens files of a type you
+name; an **HTML panel** is a page in a panel's place. The pages are sealed:
+they load only the plugin's own files and have no network.
+
+## Build an editor
+
+This editor shows `.todo` files as checkboxes.
+
+```json title="socode-plugin.json"
+{
+  "manifestVersion": 1,
+  "id": "checklist-editor",
+  "name": "Checklist Editor",
+  "version": "0.1.0",
+  "description": "Edits .todo files as a list of checkboxes.",
+  "categories": ["editors"],
+  "engines": { "socode": ">=0.1.0" },
+  "execution": "web",
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "checklist",
+        "title": "Checklist",
+        "extensions": [".todo"],
+        "entry": "editor/index.html",
+        "priority": "default",
+        "contentKind": "text"
+      }
+    ],
+    "newFiles": [
+      { "id": "new-checklist", "title": "Checklist", "extension": ".todo", "template": "templates/empty.todo" }
+    ]
+  }
+}
+```
+
+```text title="templates/empty.todo"
+[ ] First item
+```
+
+```html title="editor/index.html"
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Checklist</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 12px;
+        font: 13px/1.6 -apple-system, system-ui, sans-serif;
+        background: var(--socode-background);
+        color: var(--socode-foreground);
+      }
+      label { display: block; }
+      .done { color: var(--socode-muted-foreground); }
+    </style>
+  </head>
+  <body>
+    <main id="list"></main>
+    <script src="editor.js"></script>
+  </body>
+</html>
+```
+
+```js title="editor/editor.js"
+(async () => {
+  const list = document.getElementById("list");
+
+  const session = await window.socode.document.session({
+    decode: (content) => content.text.split("\n"),
+    encode: (lines) => ({ kind: "text", text: lines.join("\n") }),
+  });
+
+  function draw(lines) {
+    list.replaceChildren(
+      ...lines.flatMap((line, index) => {
+        const match = /^\[( |x)\] (.*)$/.exec(line);
+        if (!match) return [];
+        const done = match[1] === "x";
+        const label = document.createElement("label");
+        label.className = done ? "done" : "";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = done;
+        box.disabled = session.readOnly;
+        box.addEventListener("change", () => {
+          const next = [...session.value];
+          next[index] = `[${box.checked ? "x" : " "}] ${match[2]}`;
+          session.change(next);
+          draw(next);
+        });
+        label.append(box, ` ${match[2]}`);
+        return [label];
+      }),
+    );
+  }
+
+  draw(session.value);
+  session.onReplace(draw);
+})();
+```
+
+Load it with `socode-gpui plugin dev add <folder>`, choose **Turn on** in
+**Settings → Plugins**, and open a `.todo` file. The file's header has a toggle
+between your editor and the source. `newFiles` adds **Checklist** to the
+new-file menus.
+
+`socode-gpui plugin create <dir> --template editor` gives you a similar start.
+
+## The document session
+
+SOCode owns the file. Your page never sees a path, and never writes to disk.
+
+| Part | What it does |
+|---|---|
+| `decode(content)` | Turns the file into your value. `content` is `{ kind: "text", text }` or `{ kind: "bytes", bytes }`. |
+| `encode(value)` | Turns your value back into content |
+| `merge(base, outside, mine)` | Optional. Joins an unsent edit with a change made elsewhere. Without it, the outside change wins. |
+| `debounceMs` | Optional. The pause before an edit is sent, 250 by default. |
+| `session.value` | The current value |
+| `session.readOnly` | Whether the file can be changed |
+| `session.change(value)` | Records an edit |
+| `session.flush()` | Sends the edit now |
+| `session.onReplace(fn)` | Calls you when the file changed elsewhere, for example because an agent wrote it |
+
+<Kbd>⌘S</Kbd> saves the file, as in the other editors. For full control, use
+`document.get()`, `document.onDidChange(fn)` and `on("editor.flush", fn)`.
+
+Encode a file you did not change to the same text you read. Otherwise opening
+and saving makes a diff nobody asked for.
+
+- `"contentKind": "bytes"` gives you an `ArrayBuffer` for binary files.
+- `"priority": "option"` keeps the source editor as the default and offers
+  yours in the toggle.
+- Files can be up to 64 MiB.
+
+## HTML panels
+
+Add `entry` to a panel:
+
+```json
+{
+  "panels": [
+    { "id": "counter", "title": "Counter", "icon": "gauge", "area": "dock", "entry": "panel.html" }
+  ]
+}
+```
+
+In a `web` plugin the page works alone and can keep data in `localStorage`. In
+a `script` or `native` plugin it can also talk to the plugin's code:
+
+<Tabs items={['Page', 'Plugin']}>
+<Tab value="Page">
+
+```js title="panel.js"
+const answer = await window.socode.post({ text: "hello" });
+
+window.socode.onMessage((message) => {
+  console.log("The plugin says", message);
+});
+```
+
+</Tab>
+<Tab value="Plugin">
+
+```js title="main.js"
+export default function activate(socode) {
+  socode.panels.onMessage("messages", (message, { view }) => {
+    socode.panel.post({ view, message: { kind: "working" } });
+    return { text: String(message.text).toUpperCase() };
+  });
+}
+```
+
+</Tab>
+</Tabs>
+
+`post` resolves with what the handler returns. A message is JSON of at most
+64 KiB. `panel.post` takes a view id for one page, or the panel's id for every
+open page of it. Check messages on both sides.
+
+## Colors
+
+SOCode sets these CSS variables and a `dark` or `light` class on `<html>`, and
+updates them when the theme changes:
+
+| Variable | Use |
+|---|---|
+| `--socode-background`, `--socode-foreground` | Page and text |
+| `--socode-muted-foreground` | Secondary text |
+| `--socode-popover`, `--socode-popover-foreground` | Raised parts |
+| `--socode-border` | Lines |
+| `--socode-primary`, `--socode-primary-foreground` | Accent |
+
+There are no font variables; name your fonts yourself, with a system fallback.
+In a panel, `socode.theme.dark` and `socode.theme.onChange(fn)` tell your code
+about the theme.
+
+## What a page cannot do
+
+- Load anything from another address: scripts, styles, fonts, images or data.
+  Put libraries in the plugin's folder.
+- Use `eval` or frames. WebAssembly works.
+- Read other files, or anything from the user's browser.
+
+All pages of one plugin share one storage, separate from every other plugin's.
+
+## Next
+
+<Cards>
+  <Card title="Views" href="/docs/plugins/build/views" description="Panels with SOCode's own components." />
+  <Card title="Contribution points" href="/docs/plugins/reference/contribution-points" description="All fields of editors and panels." />
+  <Card title="Publish a plugin" href="/docs/plugins/build/publish" description="Share it." />
+</Cards>

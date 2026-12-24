@@ -1,0 +1,351 @@
+---
+title: Host API
+description: Every method a plugin can call, with its capability, parameters, result and limits.
+---
+
+`script` and `native` plugins call these methods. `data` and `web` plugins
+cannot.
+
+In a script plugin, `git.diff` is `socode.git.diff(params)`. In Go, it is a
+function on the host or `h.Call(ctx, "git.diff", …)`. On the wire it is a
+request with that method name; see the
+[protocol](/docs/plugins/reference/protocol).
+
+## Conventions
+
+- Parameters and results are one JSON object. `{}` means nothing to pass or
+  nothing returned. `?` marks an optional field.
+- The capability in the table must be in the manifest, or the call fails with
+  `capability_denied`. A dash means none is needed.
+- Paths are absolute, except where a method says otherwise. For `project`, give
+  a project's folder; without it, the active project counts.
+- Lines and columns count from 1.
+- A request can be 64 KiB and a result 1 MiB, except where a table says more. A
+  call has 30 seconds.
+- Methods marked **0.1.16** are available since that version; the others have
+  been there since plugins were introduced. Test with
+  `socode.host.has("browser.read")`.
+
+A failed call has a code from the
+[error table](/docs/plugins/reference/protocol#errors).
+
+## Workspace and projects
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `workspace.readContext` | `workspace:read` | `{}` | `{ project? }` |
+| `project.list` | `workspace:read` | `{}` | `{ projects: [{ id, name, root, checkouts: [{ path, branch? }] }] }` |
+| `workspace.openFile` | `workspace:write` | `{ path, line?, column?, preview? }` | `{}` |
+| `workspace.reveal` | `workspace:write` | `{ path }` | `{}` |
+| `workspace.openUrl` | `browser:open` | `{ url, background? }` | `{ tab }` |
+
+`openFile` and `reveal` take paths inside an open project. `reveal` shows the
+file in the file tree. `openUrl` takes `http` and `https` addresses.
+
+## Worktrees and Git
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `workspace.worktrees` **0.1.16** | `workspace:read` | `{ project? }` | `{ worktrees: [{ path, branch?, main }] }` |
+| `workspace.createWorktree` **0.1.16** | `workspace:worktrees` | `{ branch, base?, project? }` | `{ path, branch, main }` |
+| `workspace.mergeWorktree` **0.1.16** | `workspace:worktrees` | `{ path?, branch?, delete?, project? }` | `{ merged, message, deleted }` |
+| `workspace.removeWorktree` **0.1.16** | `workspace:worktrees` | `{ path?, branch?, force?, project? }` | `{}` |
+| `git.diff` **0.1.16** | `workspace:read` | `{ checkout, base? }` | `{ files: [{ path, status, added, removed }], patch, truncated }` |
+
+- Name a worktree by `path` or `branch`.
+- A merge that cannot go through changes nothing and answers `merged: false`
+  with the reason in `message`.
+- `removeWorktree` refuses to lose changes. With `force`, SOCode asks the user,
+  and a no fails with `not_permitted`.
+- `git.diff` compares a project or worktree with its last commit, or with where
+  it left `base`. `patch` is cut at 1 MiB.
+
+## Files
+
+Only for `script` plugins. A path can start with `${project}`, `${home}` or
+`${pluginData}`, and must be inside the capability's `paths`.
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `fs.stat` | `fs:read` | `{ path }` | `{ kind, size, mtime }` |
+| `fs.readDir` | `fs:read` | `{ path }` | `{ entries: [{ name, kind }] }` |
+| `fs.readText` | `fs:read` | `{ path, maxBytes? }` | `{ text }` |
+| `fs.readBytes` | `fs:read` | `{ path, offset?, length? }` | `{ data }` |
+| `fs.writeText` | `fs:write` | `{ path, text, create? }` | `{}` |
+| `fs.writeBytes` | `fs:write` | `{ path, data, create? }` | `{}` |
+| `fs.rename` | `fs:write` | `{ from, to }` | `{}` |
+| `fs.delete` | `fs:write` | `{ path, recursive? }` | `{}` |
+
+- `kind` is `file`, `directory` or `other`. `mtime` is in milliseconds. `data`
+  is base64.
+- `readText` reads up to 8 MiB, `readBytes` up to 1 MiB a call, `readDir` up to
+  10,000 entries.
+- `create: false` fails with `not_found` when the file does not exist.
+- `rename` fails with `conflict` when `to` exists.
+- `delete` moves to the Trash. A folder with files needs `recursive: true`.
+
+## Network and programs
+
+Only for `script` plugins.
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `net.fetch` | `net` | `{ url, method?, headers?, body?, timeoutMs? }` | `{ status, headers, body, encoding }` |
+| `process.run` | `process:run` | `{ program, args?, cwd?, env?, stdin?, timeoutMs? }` | `{ code, stdout, stderr }` |
+
+- `net.fetch` uses `https`, or `http` to a listed `localhost` port. It follows
+  up to five redirects and checks each host. Bodies are up to 8 MiB; `encoding`
+  is `utf8`, or `base64` for binary answers. The time limit is 30 seconds by
+  default and 120 at most. SOCode sets `Host`, `Content-Length`,
+  `Transfer-Encoding` and `Connection`.
+- `process.run` waits for the program to end: 30 seconds by default, 10 minutes
+  at most. It runs in the plugin's data folder unless you give `cwd`. Each output
+  is up to 8 MiB. `code` is `null` when a signal ended it.
+
+## Storage, secrets and settings
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `storage.get` | `storage:own` | `{ key, scope?, project? }` | `{ value }` |
+| `storage.set` | `storage:own` | `{ key, value, scope?, project? }` | `{}` |
+| `storage.delete` | `storage:own` | `{ key, scope?, project? }` | `{}` |
+| `storage.keys` | `storage:own` | `{ prefix?, scope?, project? }` | `{ keys }` |
+| `secrets.get` | `secrets:own` | `{ name }` | `{ value }` |
+| `secrets.set` | `secrets:own` | `{ name, value }` | `{}` |
+| `secrets.delete` | `secrets:own` | `{ name }` | `{}` |
+| `settings.get` | `settings:own` | `{ keys?, project? }` | `{ values }` |
+
+- A missing key or secret answers `null`.
+- `scope` is `global` (default) or `project`.
+- Storage keeps up to 4,096 keys and 10 MiB. A key has up to 256 characters, a
+  value up to 256 KiB as JSON.
+- Secrets are in the keychain: up to 64, each up to 16 KiB.
+- `settings.get` leaves out settings of the type `secret`. Read those with
+  `secrets.get` and the name `settings.<key>`.
+
+## Notices, clipboard and status
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `notifications.show` | `notifications:show` | `{ title, body? }` | `{}` |
+| `clipboard.write` | `clipboard:write` | `{ text }` | `{}` |
+| `statusItem.update` | – | `{ id, text?, tone?, tooltip?, hidden? }` | `{}` |
+
+- A title has up to 120 characters, a body 1,000. The clipboard takes 1 MiB.
+- `statusItem.update` changes an item from the manifest. `text` has up to 64
+  characters, `tooltip` 200. `tone` is `quiet`, `accent`, `success`, `warning`
+  or `danger`.
+
+## Terminals
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `terminal.open` | `terminal:open` | `{ title?, cwd?, command?, env?, focus? }` | `{ terminal }` |
+| `terminal.list` | `terminal:open` or `terminal:read` | `{}` | `{ terminals: [{ terminal, title, running, own, project, cwd }] }` |
+| `terminal.send` | `terminal:open` or `terminal:send` | `{ terminal, text?, enter? }` | `{}` |
+| `terminal.read` | `terminal:read` | `{ terminal, lines? }` | `{ lines, cursor }` |
+| `terminal.focus` | `terminal:open` | `{ terminal }` | `{}` |
+| `terminal.close` | `terminal:open` | `{ terminal }` | `{}` |
+
+- With only `terminal:open`, a plugin lists and types into the terminals it
+  opened. `terminal:read` lists all of them, and `terminal:send` types into any.
+- `focus` and `close` work on the plugin's own terminals.
+- `send` takes up to 64 KiB. `read` returns up to 2,000 lines.
+
+## Runs
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `run.list` | `run:read` | `{ project? }` | `{ project, configs, runs }` |
+| `run.output` | `run:read` | `{ run }` | `{ text, truncated, state }` |
+| `run.start` | `run:control` | `{ config?, command?, cwd?, reveal? }` | `{ run }` |
+| `run.stop` | `run:control` | `{ run }` | `{}` |
+
+- A configuration is `{ id, name, label, command, args, cwd? }`.
+- A run is `{ run, label, command, cwd, project, state, code, pid, url,
+  startedBy, startedAt, endedAt, inTerminal }`. `state` is `running`, `exited`
+  or `stopped`.
+- `start` takes a configuration's id or name in `config`, or a command line in
+  `command`. `reveal: false` does not open the dock.
+
+## Code
+
+These ask the language servers already running for the project. Without one they
+fail with `unavailable`.
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `code.diagnostics` | `code:read` | `{ path? }` | `{ items: [{ path, range, severity, message, source? }] }` |
+| `code.symbols` | `code:read` | `{ path }` | `{ symbols: [{ name, detail, kind, range, selectionRange, children }] }` |
+| `code.definition` | `code:read` | `{ path, line, column }` | `{ locations: [{ path, range }] }` |
+| `code.references` | `code:read` | `{ path, line, column }` | `{ locations: [{ path, range }] }` |
+| `code.hover` | `code:read` | `{ path, line, column }` | `{ markdown? }` |
+
+A `range` is `{ start, end }`, each `{ line, character }`, both counted from 1,
+with the end not included. `severity` is `error`, `warning`, `info` or `hint`.
+Up to 500 locations and 2,000 symbols are returned.
+
+## Open documents
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `editor.documents` | `editor:read` | `{}` | `{ documents: [{ path, version, dirty, language }] }` |
+| `editor.read` | `editor:read` | `{ path }` | `{ text, version, selections }` |
+| `editor.edit` | `editor:write` | `{ path, version, edits: [{ range, text }] }` | `{ version }` |
+| `editor.decorate` | `editor:write` | `{ path, set, items: [{ range, kind, message? }] }` | `{}` |
+
+- `edit` takes the `version` you read, and fails with `conflict` if the document
+  changed since. Up to 10,000 edits.
+- `decorate` replaces your decorations in the named `set`; an empty list clears
+  it. `kind` is `error`, `warning`, `info`, `hint`, `note`, `noteSuccess` or
+  `noteError`. Up to 5,000 items.
+
+## Agents
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `agents.providers` | `agent:read` | `{}` | `{ providers: [{ kind, name, available }] }` |
+| `agents.sessions` | `agent:read` | `{ project? }` | `{ sessions: [{ id, title, provider, status, checkout, updatedAt }] }` |
+| `agents.usage` **0.1.16** | `agent:read` | `{ session }` | Tokens, cost and context |
+| `agents.limits` **0.1.16** | `agent:read` | `{ provider? }` | `{ providers: [{ provider, windows, credits?, error? }] }` |
+| `agents.launch` | `agent:launch` | See below | `{ session }` |
+| `agents.send` | `agent:launch` | `{ session, prompt }` | `{}` |
+| `agents.ask` **0.1.16** | `agent:launch` | `{ prompt, system?, provider?, model? }` | `{ text, provider, model? }` |
+| `agents.transcript` **0.1.16** | `agent:transcripts` | `{ session, limit? }` | `{ session, messages: [{ index, role, text, tool? }] }` |
+| `agents.stop` **0.1.16** | `agent:control` | `{ session }` | `{}` |
+| `agents.archive` **0.1.16** | `agent:control` | `{ session }` | `{}` |
+| `agents.focus` **0.1.16** | `agent:control` | `{ session }` | `{}` |
+
+`agents.launch` takes:
+
+| Param | Meaning |
+|---|---|
+| `prompt` | Required, up to 32 KiB |
+| `project`, `provider`, `model` | The user's defaults when left out |
+| `title` | Up to 160 characters |
+| `checkout` | An existing checkout of the project to work in |
+| `newWorktree` | `{ base? }`: work in a new worktree. Needs `workspace:worktrees`, and excludes `checkout`. |
+| `access` | `readOnly` or `default`. A plugin cannot give more access than the user's default. |
+| `plan` | `true` starts in plan mode |
+| `background` | `true` does not bring the session to the front |
+
+- A session's `status` is `running`, `waiting` or `idle`.
+- `usage` answers `{ session, provider, model?, messages, turns, inputTokens,
+  outputTokens, cacheReadTokens, cacheWriteTokens, costUsd?, contextUsed?,
+  contextWindow? }`.
+- A limit's window is `{ label, usedPercent, resetsAt? }`.
+- `ask` has 120 seconds and returns up to 256 KiB.
+- `transcript` returns the newest 50 messages, or up to 500 with `limit`. Texts
+  are cut at 32 KiB.
+
+## Browser
+
+The browser tabs of the active project. `page` is an id from `browser.tabs`;
+without it, the tab in view counts.
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `browser.tabs` **0.1.16** | `browser:read` | `{}` | `{ tabs: [{ page, url, title, active }] }` |
+| `browser.read` **0.1.16** | `browser:read` | `{ page? }` | `{ page, url, title, markdown }` |
+| `browser.snapshot` **0.1.16** | `browser:read` | `{ page? }` | `{ page, url, title, snapshot }` |
+| `browser.goto` **0.1.16** | `browser:control` | `{ url, page?, newTab? }` | `{ page, url, text }` |
+| `browser.click` **0.1.16** | `browser:control` | `{ ref?, selector?, page? }` | `{ page, url, text }` |
+| `browser.fill` **0.1.16** | `browser:control` | `{ ref?, selector?, value, page? }` | `{ page, url, text }` |
+| `browser.press` **0.1.16** | `browser:control` | `{ key, page? }` | `{ page, url, text }` |
+| `browser.eval` **0.1.16** | `browser:control` | `{ script, page? }` | `{ page, value }` |
+
+Name an element with a `ref` from a snapshot, such as `@e3`, or a CSS
+`selector`. What a page returns is untrusted.
+
+## Databases
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `db.sources` **0.1.16** | `db:read` | `{}` | `{ sources: [{ name, kind, access }] }` |
+| `db.query` **0.1.16** | `db:read` | `{ source, statement, database? }` | `{ columns, rows, truncated }` |
+| `db.execute` **0.1.16** | `db:write` | `{ source, statement, database? }` | `{ affected?, message }` |
+
+`kind` is `postgres` or `mongodb`. A statement is SQL, or a MongoDB call such as
+`db.users.find({})`. Queries run read-only. `execute` works on connections the
+user set to **Read & write**, and the user approves each one.
+
+## Theme and settings of the app
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `app.themes` **0.1.16** | – | `{}` | `{ themes: [{ id, title, plugin? }] }` |
+| `app.theme.get` **0.1.16** | – | `{}` | `{ id, scheme }` |
+| `app.theme.set` **0.1.16** | `app:settings` | `{ id }` | `{}` |
+| `app.settings.get` **0.1.16** | `app:settings` | `{ keys? }` | `{ values }` |
+| `app.settings.set` **0.1.16** | `app:settings` | `{ values }` | `{ applied }` |
+
+| Setting | Values |
+|---|---|
+| `appearance.colorScheme` | `system`, `dark` or `light` |
+| `appearance.uiScale` | A percentage the app offers, such as `90`, `100` or `110` |
+| `appearance.accentColor` | `#rrggbb`, or `null` for the theme's |
+| `appearance.sidebarOpacity` | 15–100 |
+| `appearance.paneGlass` | `true` or `false` |
+| `terminal.fontSize` | 9–20 |
+| `editor.wordWrap` | `true` or `false` |
+| `chat.transcriptLayout` | `full` or `chat` |
+
+## Other plugins
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `plugins.list` **0.1.16** | – | `{}` | `{ plugins: [{ key, name, services: [{ id, description }] }] }` |
+| `plugins.call` **0.1.16** | `plugins:call` | `{ plugin, service, input? }` | `{ result }` |
+
+The capability must name the plugin you call. The input can be 64 KiB and the
+result 1 MiB. Services can call each other up to four deep, and not in a circle.
+Name a plugin you depend on in the manifest's `requires`.
+
+## Views, dialogs and streams
+
+| Method | Capability | Params | Result |
+|---|---|---|---|
+| `ui.confirm` | – | `{ title, body?, confirm?, cancel?, tone? }` | `{ confirmed }` |
+| `ui.dialog` | – | `{ title, message?, actions?, tone? }` | `{ action }` |
+| `stream.open` | – | `{ kind, title?, capacity? }` | `{ stream }` |
+| `panel.post` **0.1.16** | – | `{ view, message }` | `{}` |
+
+- `ui.dialog` shows a button for each action, given as a string or
+  `{ id, label }`. It answers the id, or `null` when the user cancels. An action
+  with the id `cancel` becomes the cancel button. Besides it, there can be up to
+  three.
+- Both dialogs name your plugin. Only one `ui.confirm` per plugin can be open.
+- A stream's `kind` is `log`, `table` or `bytes`. `capacity` is 100,000 lines by
+  default and 1,000,000 at most. In script plugins, prefer
+  `socode.streams.open`.
+- `panel.post` sends up to 64 KiB to an HTML panel. `view` is a view's id, or the
+  panel's id for every open page of it.
+
+## The `socode` object
+
+Script plugins also have these, which are not requests:
+
+| Name | Use |
+|---|---|
+| `commands.handle(id, fn)` | `fn(args, context)` answers a command |
+| `events.on(name, fn)` | `fn(payload)` hears an event |
+| `views.handle(id, fn)` | `fn(view)` returns a render function, or `{ render, dispose?, visibility? }` |
+| `hooks.on(name, fn)` | `fn(payload, { deadlineMs })` answers a hook |
+| `tools.handle(name, fn)` | `fn(input, { session })` answers an agent |
+| `services.handle(id, fn)` | `fn(input, { caller })` answers another plugin |
+| `panels.onMessage(id, fn)` | `fn(message, { view })` answers a page |
+| `editor.provide(kind, fn)` | `fn(params)` answers the editor |
+| `ui.h`, `ui.Fragment` | Make nodes |
+| `ui.table(id)`, `ui.tree(id)` | Sources with `upsert`, `remove` and `clear` |
+| `ui.has(name)` | Whether this SOCode draws a component |
+| `streams.open(options)` | A stream with `write`, `upsert`, `remove`, `bytes`, `end`, `cancel` and `oncancel` |
+| `host.has(method)` | Whether this SOCode has a method |
+| `call(method, params)` | Any method by name |
+| `log.debug`, `log.info`, `log.warn`, `log.error` | Write to the plugin's log |
+| `plugin`, `capabilities`, `settings.values`, `theme.scheme`, `locale` | What SOCode told the plugin at the start |
+| `SocodeError` | The class of failed calls, with `code` |
+
+Register handlers only while `activate` runs.
+
+A `view` has `id`, `contribution`, `area`, `state` and `visible`, and the methods
+`update()`, `saveState(state)`, `setFlags(disabledCommandIds)` and `close()`.

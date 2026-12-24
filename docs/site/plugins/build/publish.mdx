@@ -1,0 +1,136 @@
+---
+title: Publish a plugin
+description: Share a plugin through a Git repository, and prepare it for the SOCode plugin store.
+---
+
+You can share a plugin today by giving people its folder. The store is open for
+plugins made by the SOCode team; other authors can prepare for it now.
+
+## Share it with Git
+
+SOCode installs folders, so the repository should hold everything the plugin
+needs to run:
+
+- Commit the bundle (`dist/main.js`) of a script plugin that has a build step.
+- Commit or attach the compiled programs of a native plugin.
+- Keep `socode-plugin.json` at the root of the repository, or say in the README
+  which folder to pick.
+
+Tell users how to install it:
+
+```bash
+git clone https://github.com/you/diff-size ~/plugins/diff-size
+```
+
+Then **Settings → Plugins → Install from folder…**, and **Turn on**. To update,
+they pull and install the folder again. SOCode has no install from a Git
+address.
+
+<Callout title="Publisher">
+Plugins installed from a folder get the publisher `local`. Two of them with the
+same `id` replace each other, so choose an id that is unlikely to clash.
+</Callout>
+
+## Release a version
+
+<Steps>
+<Step>
+
+### Raise the version
+
+`version` is `MAJOR.MINOR.PATCH`. Add a section for it to `CHANGELOG.md`.
+
+</Step>
+<Step>
+
+### Set the oldest SOCode you support
+
+`engines.socode` must cover every feature you use. Many methods are newer than
+the first release; the [host API](/docs/plugins/reference/host-api) marks them.
+
+</Step>
+<Step>
+
+### Remove what you do not need
+
+Each capability is a line users read. Take out unused ones and narrow folders,
+hosts and programs. New access in an update turns the plugin off until each
+user approves it again.
+
+</Step>
+<Step>
+
+### Check and install it
+
+```bash
+socode-gpui plugin validate ~/plugins/diff-size
+socode-gpui plugin check ~/plugins/diff-size
+```
+
+Install it with **Install from folder…** once, to be sure it works outside your
+development folder.
+
+</Step>
+</Steps>
+
+A plugin folder can have 2,000 files and 50 MiB, not counting native programs,
+which can be 200 MiB each. It cannot contain symbolic links.
+
+## Prepare for the store
+
+The plugins on [socode.dev/plugins](https://socode.dev/plugins) come from the
+[official-plugins](https://github.com/socodehq/official-plugins) repository,
+which holds the SOCode team's own. Proposing a plugin by another author is not
+open yet. What follows is what the store's checks ask for today, so you can
+have your plugin ready.
+
+The store builds plugins from source and has stricter checks. Run them
+yourself:
+
+```bash
+socode-gpui plugin validate ~/plugins/diff-size --store
+```
+
+It lists every problem at once.
+
+| Needed | Details |
+|---|---|
+| `store.json` | A tagline, and how to build the plugin |
+| `icon` | A 512×512 PNG or an SVG file |
+| `screenshots` | At least one if the plugin has a mode, a panel or an editor |
+| `license` | An open-source license from the list below |
+| `reason` on every capability | One sentence, up to 160 characters |
+| `README.md` | At least 80 characters |
+| `CHANGELOG.md` | A `## <version>` section for the manifest's version |
+| `engines.socode` | New enough for every feature used |
+
+```json title="store.json"
+{
+  "tagline": "See the size of your diff while you work.",
+  "build": { "kind": "npm", "node": "22", "script": "build" },
+  "files": ["dist", "images"],
+  "support": "https://github.com/you/diff-size/issues"
+}
+```
+
+| `store.json` field | Rules |
+|---|---|
+| `tagline` | Required, up to 80 characters |
+| `build` | `{ "kind": "none" }`, or `npm`, `go`, `rust` or `zig` with a version. `npm` is for `web` and `script`; the others are for `native`. |
+| `files` | Required with a build: the files to ship |
+| `support` | An `https` or `mailto` address |
+| `maintainers` | GitHub logins, up to 16 |
+| `video` | An `mp4` or `webm` file up to 20 MiB, with a `poster` image |
+| `pricing` | `{ "model": "free" }` is the only choice |
+
+Licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, 0BSD,
+Unlicense, and GPL-3.0, LGPL-3.0 and AGPL-3.0 in their `-only` and `-or-later`
+forms.
+
+## Next
+
+<Cards>
+  <Card title="Manifest" href="/docs/plugins/reference/manifest" description="Icon, cover, screenshots and other fields." />
+  <Card title="Capabilities" href="/docs/plugins/reference/capabilities" description="What users read, and the risk level." />
+  <Card title="Test and debug" href="/docs/plugins/build/test-and-debug" description="Checks before a release." />
+</Cards>

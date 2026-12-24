@@ -1,0 +1,89 @@
+---
+title: Performance
+description: Balance fast replies against memory use with ready agents, sleeping projects and the Memory panel.
+---
+
+Most of the memory in use while you work belongs to agents, language servers,
+terminals and web pages, not to SOCode's window. You decide how much of it
+stays running.
+
+## Keep agents ready
+
+An agent that has finished its turn can stay running, so your next message
+starts at once. **Settings → Performance** sets how many do:
+
+| Setting | Options |
+|---|---|
+| **Keep idle agents ready** | None, 1, 2, 3, 5, 10 or 20 |
+| **Stop idle agents after** | 15 or 30 minutes, 1, 2, 4, 8 or 24 hours, or Never |
+
+Over the limit, the agent that has been idle longest stops first, and the
+conversations on your screen are kept the longest. A stopped agent loses
+nothing. Its next message takes a little longer because the agent starts again
+and continues the same conversation.
+
+Each ready agent uses memory of its own. Choose a lower number if your Mac runs
+short.
+
+## Put a project to sleep
+
+Sleep a project you will come back to later. Right-click it and choose
+**Sleep project**, or choose **Sleep other projects** to keep only the one you
+are in. A project group has **Sleep group**.
+
+| Stops | Stays |
+|---|---|
+| Idle agents | Chats, drafts and queued messages |
+| Terminals and what runs in them | Tabs and splits |
+| Web pages | Unsaved edits |
+| Language servers, runs and debug sessions | Attachments |
+
+SOCode asks first if a terminal still runs something. A project cannot sleep
+while one of its agents works or waits for an approval, and projects on a
+remote machine cannot sleep at all.
+
+A sleeping project is dimmed in the sidebar with a moon beside it. Clicking it
+does not wake it: you see its recent chats and a **Wake project** button.
+Starting work there, such as a new chat, a terminal or an automation, wakes it
+too. It stays asleep when you restart SOCode. After waking, start your runs and
+debug sessions again yourself.
+
+## See what uses memory
+
+Click **Memory** in the footer. Its dot is green, amber or red, and the label
+changes to **Low memory** or **Very low memory** when your Mac runs short.
+
+The panel shows what agents, code tools, terminals, pages, simulators and
+SOCode itself use, compared with your other apps. Below, each project lists
+its processes with a button to stop, end or sleep them. SOCode asks first when
+you would lose work.
+
+- **Review**, beside what you can free, lists idle agents, unused projects and
+  leftover processes. Untick what you want to keep, then free the rest.
+- **All processes** lists everything. Sort it by CPU or memory, or filter it.
+- **Disk usage → Measure** finds build output, worktrees that are already
+  merged and the browser's cache, with a button to clean each one.
+
+<Callout type="warn">
+Cleaning a worktree under **Disk usage** deletes its folder. Read the dialog
+before you confirm it.
+</Callout>
+
+## Other settings that save memory
+
+- **Settings → Browser → Browser memory saver** unloads background pages you
+  have not used for a while. They load again when you open them.
+- **Settings → Browser → Browser battery saver** pauses pages in background
+  tabs when the battery is low. The page you see and pages an agent uses keep
+  running at full speed.
+- **Settings → Terminal → Scrollback** sets how many lines each
+  terminal keeps. 1,000 lines take about 5 MB, so a lower number helps if you
+  keep many terminals open.
+
+## Next
+
+<Cards>
+  <Card title="Parallel work" href="/docs/agents/parallel-work" description="Run several agents at once." />
+  <Card title="Worktrees" href="/docs/projects/worktrees" description="Create, merge and remove worktrees." />
+  <Card title="Troubleshooting" href="/docs/reference/troubleshooting" description="Fix common problems and find the logs." />
+</Cards>

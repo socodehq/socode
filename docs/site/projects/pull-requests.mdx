@@ -1,0 +1,83 @@
+---
+title: Pull requests
+description: Create a GitHub pull request, review its code and checks, and merge it without opening a browser.
+---
+
+SOCode creates pull requests on GitHub through the [GitHub CLI](https://cli.github.com). Install `gh` and run `gh auth login` once. Merge requests from GitLab and pull requests from Azure DevOps can be read in the [Inbox](/docs/projects/inbox), but not created here.
+
+## Create a pull request
+
+<Steps>
+<Step>
+
+### Open the dialog
+
+Choose **Git → New Pull Request…**, or **Create PR** in the **Changes** tab. **Commit, Push and Create PR…** in the commit window leads to the same place.
+
+</Step>
+<Step>
+
+### Check the branches
+
+Set the base branch and the branch to merge. Forks work too. If the branch is not on GitHub yet, the dialog says so and pushes it for you.
+
+</Step>
+<Step>
+
+### Describe the change
+
+Write a title and description, or choose **Write the title and description** to have a model draft both. If the repository has pull request templates, pick one under **Template**.
+
+</Step>
+<Step>
+
+### Create it
+
+Add **Reviewers**, **Assignees** and **Labels** if you want them, then choose **Create Pull Request**. For a draft, open the menu beside the button and choose **Create Draft Pull Request**.
+
+</Step>
+</Steps>
+
+The dialog also lists the commits and file diffs. If you close it, your text is kept for that branch. If the branch already has an open pull request, the dialog offers to view it instead.
+
+The pull request is created with the project's [GitHub account](/docs/projects/github-accounts).
+
+## Review
+
+A new pull request opens in the Inbox, where it has three tabs:
+
+| Tab | What you see |
+| --- | --- |
+| **Summary** | Description, comments, reviewers and labels |
+| **Code** | The changed files, for all commits or the ones you choose |
+| **Checks** | Results of the checks, on GitHub only |
+
+In **Code**, **Whole file** shows a change in its full context, and <Kbd>⌘D</Kbd> opens the file's diff in its own window.
+
+When checks fail, choose **Fix with agent** in the **Checks** tab. It starts a session that already has the failing checks and their links.
+
+## Merge
+
+Choose the merge button on a GitHub pull request. The menu beside it switches between a merge commit, **Squash and merge** and **Rebase and merge**. SOCode asks before it merges.
+
+The other actions are **Checkout branch**, **Ready for review**, **Convert to draft**, **Close pull request** and **Reopen pull request**.
+
+### Resolve conflicts
+
+If the branch conflicts with its base, choose **Resolve conflicts**. SOCode merges the base branch into yours and opens the [conflicts window](/docs/projects/git#resolve-conflicts). When the files are settled, **Commit Merge and Push** updates the pull request.
+
+This happens in your checkout, and the project has to be open. To keep your checkout free, turn on **Settings → Worktrees → Resolve pull request conflicts in a worktree**.
+
+## Update the tracker
+
+If the project has a [sprint board](/docs/projects/sprint-board), its cards can follow the pull request: in review when it opens, done when it is merged. SOCode finds the card from the ID in the branch name, such as `fix-login/#1234` or `eng-123-fix-login`.
+
+**Update items on PR** in **Settings → Integrations → Project board** controls this. By default, SOCode asks the first time.
+
+## Next
+
+<Cards>
+<Card title="Inbox" href="/docs/projects/inbox" description="Follow pull requests and issues from every project." />
+<Card title="Git" href="/docs/projects/git" description="Commit, push and resolve conflicts." />
+<Card title="GitHub accounts" href="/docs/projects/github-accounts" description="Use a different account for each project." />
+</Cards>

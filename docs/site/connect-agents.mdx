@@ -1,0 +1,97 @@
+---
+title: Connect agents
+description: Install and sign in to the coding agents SOCode works with, and point the app to a CLI it did not find.
+---
+
+SOCode does not include an agent. It runs the agent CLIs on your Mac with the accounts you signed in to, so your subscription or API key is used as it would be in a terminal. Install one agent or several, and choose between them in each session.
+
+## Supported agents
+
+Run the install command in a terminal, then the sign-in command. Where there is a link, the agent's own page has the install steps.
+
+| Agent | Install | Sign in |
+|---|---|---|
+| Claude Code | [claude.com](https://claude.com/product/claude-code) | `claude auth login` |
+| Codex | [developers.openai.com](https://developers.openai.com/codex/cli) | `codex login` |
+| Cursor | [cursor.com/cli](https://cursor.com/cli) | `agent login` |
+| Grok Build | `curl -fsSL https://x.ai/cli/install.sh \| bash` | `grok login` |
+| OpenCode | [opencode.ai](https://opencode.ai) | `opencode auth login` |
+| Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | Run `agy` once |
+| Pi | `npm install -g @earendil-works/pi-coding-agent` | See [pi.dev](https://pi.dev) |
+| omp | `curl -fsSL https://omp.sh/install \| sh` | See [omp.sh](https://omp.sh) |
+| fx | `curl -fsSL https://fx.sh/setup.sh \| bash` | `fx login` |
+| Hermes Agent | `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash` | `hermes model` |
+| Devin | `brew install --cask devin-cli` | `devin auth login` |
+
+Restart SOCode after you install an agent while the app is open.
+
+## Check what SOCode found
+
+Open **Settings → Providers → Agent CLIs**. Each agent is marked **INSTALLED** or **NOT INSTALLED**. For an installed agent you can:
+
+- choose the model new sessions start with
+- choose **Use by default** to make it the agent for new sessions
+- turn off **Show in picker** to hide it from the model menu
+
+The menu at the top of the list switches between all projects and one project, so a project can have its own default agent and model.
+
+## How a CLI is found
+
+SOCode looks in these places, in this order, and uses the first match:
+
+1. The path you set in **Settings → Providers**.
+2. An environment variable such as `SOCODE_CLAUDE_BINARY`. See [Environment variables](/docs/reference/environment-variables).
+3. The `PATH` of your login shell.
+4. Common install folders: `~/.local/bin`, `~/.bun/bin`, `~/.npm-global/bin`, `~/.cargo/bin`, `~/n/bin` and the agent's own folder.
+5. `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
+
+A few agents have short names that other programs use too. For Pi, omp, fx and Grok Build, SOCode checks that the program it found is the agent, and skips it if not.
+
+## Set a custom path
+
+Use this when an agent is installed somewhere else, or when you have several versions.
+
+<Steps>
+<Step>
+
+### Find the path
+
+In a terminal, run `which` with the agent's command, for example `which claude`.
+
+</Step>
+<Step>
+
+### Enter it in Settings
+
+In **Settings → Providers → Agent CLIs**, click the folder button in the agent's row. The dialog shows the path and version in use. Enter the full path in **CLI path** and choose **Save path**.
+
+</Step>
+<Step>
+
+### Restart SOCode
+
+The new path is used after a restart. Until then the dialog says **Restart required**.
+
+</Step>
+</Steps>
+
+## If an agent does not start
+
+<Accordions>
+<Accordion title="The agent is not found, but it works in my terminal">
+Restart SOCode first, so it reads your shell's `PATH` again. If the agent is still missing, set its path as described above.
+</Accordion>
+<Accordion title="SOCode asks me to sign in">
+The agent's sign-in is missing or has expired. Choose **Sign in** on the card in the session, or run the sign-in command from the table in a terminal.
+</Accordion>
+<Accordion title="I want to use two accounts">
+Claude Code and Codex can have several accounts in SOCode. See [Accounts and usage](/docs/agents/accounts-and-usage).
+</Accordion>
+</Accordions>
+
+## Next
+
+<Cards>
+  <Card title="Your first session" href="/docs/first-session" description="Give your agent a small task and commit the result." />
+  <Card title="Permissions" href="/docs/agents/permissions" description="Decide what an agent may do without asking." />
+</Cards>

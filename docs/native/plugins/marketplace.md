@@ -757,9 +757,9 @@ Markdown view, links opening in the browser, raw HTML not rendered.
 
 The website's button reads "Install in SOCode" and opens
 `socode://plugins/<publisher>/<id>[@version]`. SOCode registers the
-`socode` scheme with macOS (today `CFBundleURLSchemes` lists only `http` and
-`https`; the in-app browser's internal `socode://` pages must not be
-reachable from outside, so the handler accepts only the `plugins/` path).
+`socode` scheme with macOS. The in-app browser's internal `socode://` pages
+must not be reachable from outside, so the handler accepts only the
+`plugins/` path and `socode://prompt` (docs/native/modes.md).
 A link always opens the plugin page in the Plugins tab; installing still
 takes the user's click on the consent sheet. Without SOCode installed, the
 button falls back to the download page. `socode://plugins/<publisher>/<id>/

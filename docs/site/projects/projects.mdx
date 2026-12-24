@@ -1,0 +1,98 @@
+---
+title: Projects
+description: Open or clone a folder, arrange projects in the sidebar, and put the ones you are not using to sleep.
+---
+
+A project is a folder on your Mac. SOCode keeps its sessions, worktrees, terminals, browser tabs and layout together, so switching projects brings back what you had open there.
+
+## Open or clone a project
+
+To open a folder you already have, press <Kbd>⌘O</Kbd> or choose **File → Open Project…**. The **+** beside **Projects** in the sidebar offers the same as **Open folder…**, next to **Clone repository…** and **Archived projects…**.
+
+To clone a repository:
+
+<Steps>
+<Step>
+
+### Open the clone dialog
+
+Choose **Clone repository…** from the **+** menu, or **Git → Clone Repository…**.
+
+</Step>
+<Step>
+
+### Enter the address and the folder
+
+Paste an HTTPS or SSH address into **Repository URL** and set **Clone into**. **Folder name** is the repository's name unless you type another. If you edit the path by hand, choose **Verify** first.
+
+</Step>
+<Step>
+
+### Clone
+
+Choose **Clone**. The dialog shows the progress, then the folder opens as a project.
+
+</Step>
+</Steps>
+
+Git signs in the way it does in your terminal, with your credential helper or SSH key. The dialog does not ask for a password. A clone that fails or that you cancel leaves no folder behind.
+
+## Work from the sidebar
+
+Each project is a tree of its sessions, worktrees and terminals. The **+** on a project's row starts something in its main checkout:
+
+| Item | Shortcut |
+| --- | --- |
+| **New Session** | <Kbd>⌘T</Kbd> |
+| **New Terminal** | <Kbd>⌘\`</Kbd> |
+| **New Browser** | <Kbd>⌘⌥N</Kbd> |
+
+These shortcuts move between projects and change the sidebar:
+
+| Action | Shortcut |
+| --- | --- |
+| Previous or next project | <Kbd>⌘⇧←</Kbd> / <Kbd>⌘⇧→</Kbd> |
+| Move the project in the list | <Kbd>⌘⌥⇧←</Kbd> / <Kbd>⌘⌥⇧→</Kbd> |
+| Show or hide the sidebar | <Kbd>⌘B</Kbd> |
+
+Right-click a project for everything else: its name, logo, color and mascot, **Theme colors**, **Background image**, **Terminal setup…**, notification muting, **GitHub account…**, **Reveal in Finder** and **New worktree…**.
+
+## Arrange projects
+
+Drag a row to reorder it. **Pin project** in the project's menu moves it to the **Pinned** section at the top.
+
+Groups collect related projects under one header. Choose **New project group** beside **Groups**, or **Move to group → New group…** in a project's menu. Right-click the group's header to rename or color it, to put the whole group to sleep, or to delete it. Deleting a group leaves its projects in the list, ungrouped.
+
+## Sleep a project
+
+Sleeping frees the memory a project uses while you work on something else. Choose **Sleep project** in its menu, or **Sleep other projects** to keep only that one awake.
+
+| Stops | Stays |
+| --- | --- |
+| Terminal shells | Conversations, drafts and queued messages |
+| Idle agent processes | Open tabs |
+| Browser pages | Unsaved edits in the editor |
+| Language servers, runs and debug sessions | The folder each terminal was in |
+
+A project cannot sleep while one of its chats is working or waiting for your approval. If a terminal is running a job, SOCode asks before stopping it.
+
+A sleeping project is dimmed and shows a moon. Selecting it does not wake it: you see how long it has been asleep and its most recent chats under **Pick up a chat**. Choose **Wake project** or a chat to continue. Opening a terminal or starting a chat there also wakes it, and so does a turn started by an automation, a Mono or your phone.
+
+Projects stay asleep when you restart SOCode. After waking, start runs and debug sessions again yourself.
+
+## Archive or delete a project
+
+- **Archive** hides the project and keeps its conversations. Bring it back with **Archived projects…** in the **+** menu.
+- **Delete** removes the project and its saved conversations from SOCode, after a confirmation.
+
+<Callout title="Your files are safe">
+Neither one touches the folder on disk. If you open a deleted project's folder again, it starts without conversations.
+</Callout>
+
+## Next
+
+<Cards>
+<Card title="Worktrees" href="/docs/projects/worktrees" description="Give a task its own branch and folder." />
+<Card title="Git" href="/docs/projects/git" description="Commit, update and push without leaving the project." />
+<Card title="Layout" href="/docs/customize/layout" description="Arrange tabs, panels and the sidebar." />
+</Cards>

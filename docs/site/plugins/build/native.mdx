@@ -1,0 +1,232 @@
+---
+title: Your first native plugin
+description: Run your own program as a plugin, in Go with the SDK or in any language that reads and writes JSON.
+---
+
+A `native` plugin is a program that SOCode starts and talks to over standard
+input and output. Choose it when the sandbox of a `script` plugin cannot do the
+job: heavy work, a library in another language, long connections, or an MCP or
+language server you already have.
+
+<Callout type="warn">
+Users see "Full access: runs its own program with your user's permissions."
+Use a `script` plugin if it can do the same.
+</Callout>
+
+## Python, with no SDK
+
+This plugin has one command and uses only Python's standard library. It shows
+the whole exchange: read a frame, answer it.
+
+```json title="socode-plugin.json"
+{
+  "manifestVersion": 1,
+  "id": "uptime",
+  "name": "Uptime",
+  "version": "0.1.0",
+  "description": "Shows how long this Mac has been running.",
+  "categories": ["other"],
+  "engines": { "socode": ">=0.1.0" },
+  "execution": "native",
+  "pluginApi": 1,
+  "main": "main.py",
+  "runtime": "python3",
+  "contributes": {
+    "commands": [{ "id": "show", "title": "Uptime: Show" }]
+  }
+}
+```
+
+```python title="main.py"
+import json
+import subprocess
+import sys
+
+
+def read():
+    length = 0
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            sys.exit(0)
+        if not line.strip():
+            break
+        name, value = line.split(b":", 1)
+        if name.lower() == b"content-length":
+            length = int(value)
+    return json.loads(sys.stdin.buffer.read(length))
+
+
+def send(message):
+    body = json.dumps({"v": 1, **message}).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+
+
+while True:
+    message = read()
+    if message["kind"] != "req":
+        continue
+    method, answer = message["method"], {}
+    if method == "init":
+        answer = {"protocol": 1, "encoding": "json", "handlers": {"commands": ["show"]}}
+    elif method == "command.invoke":
+        answer = {"message": subprocess.check_output(["uptime"], text=True).strip()}
+    elif method != "shutdown":
+        error = {"code": "unknown_method", "message": method, "retryable": False}
+        send({"kind": "res", "id": message["id"], "error": error})
+        continue
+    send({"kind": "res", "id": message["id"], "result": answer})
+    if method == "shutdown":
+        break
+```
+
+Load it with `socode-gpui plugin dev add <folder>`, choose **Turn on** in
+**Settings → Plugins**, and run **Uptime: Show** from <Kbd>⌘P</Kbd>.
+
+`runtime` can be `python3`, `node`, `bun` or `deno`. The user must have it
+installed. The [protocol reference](/docs/plugins/reference/protocol) covers
+every message, including how to call SOCode's own methods.
+
+## Go, with the SDK
+
+<Steps>
+<Step>
+
+### Create the folder
+
+```bash
+socode-gpui plugin create ~/plugins/hello-go --template native-go --name "Hello Go"
+git clone https://github.com/socodehq/socode ~/src/socode
+```
+
+The clone is for the Go SDK, which is a folder in the SOCode repository and not
+a published module.
+
+</Step>
+<Step>
+
+### Point to the SDK
+
+Add a line to `go.mod` with the path to your clone:
+
+```text title="go.mod"
+replace socode-plugin-go => /Users/you/src/socode/sdk/go
+```
+
+</Step>
+<Step>
+
+### Read the program
+
+```go title="cmd/plugin/main.go"
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sync/atomic"
+
+	socode "socode-plugin-go"
+)
+
+func main() {
+	socode.Run(func(h *socode.Host) error {
+		var count atomic.Int64
+		h.Command("hello", func(ctx context.Context, _ json.RawMessage, _ socode.CommandContext) (string, error) {
+			n := count.Add(1)
+			if err := h.StatusItem.Update(ctx, socode.StatusItemUpdate{
+				ID:   "status",
+				Text: fmt.Sprintf("Hello Go x%d", n),
+			}); err != nil {
+				return "", err
+			}
+			h.Logf(socode.LogInfo, "said hello (%d)", n)
+			return fmt.Sprintf("Hello from Hello Go (%d)", n), nil
+		})
+		return nil
+	})
+}
+```
+
+Register handlers inside `Run`. Commands can run at the same time, so guard
+shared state.
+
+</Step>
+<Step>
+
+### Build and load
+
+```bash
+cd ~/plugins/hello-go
+make
+socode-gpui plugin dev add .
+```
+
+`make` builds one program for each system in the manifest's `main`. Until they
+exist, `plugin validate` reports them as missing. To build for fewer systems,
+remove the others from `main` and the `Makefile`.
+
+</Step>
+</Steps>
+
+## Other languages
+
+Any language works if it can read and write framed JSON. Name one compiled
+program per target:
+
+```json
+{
+  "main": {
+    "darwin-arm64": "bin/darwin-arm64/tool",
+    "darwin-x64": "bin/darwin-x64/tool"
+  }
+}
+```
+
+## Ship only a server
+
+A plugin whose only job is an MCP server or a language server needs no `main`,
+no `pluginApi` and no protocol code:
+
+```json title="socode-plugin.json"
+{
+  "manifestVersion": 1,
+  "id": "issue-tracker",
+  "name": "Issue Tracker",
+  "version": "0.1.0",
+  "description": "Gives agents the issue tracker's MCP server.",
+  "engines": { "socode": ">=0.1.0" },
+  "execution": "native",
+  "contributes": {
+    "mcpServers": [
+      { "name": "issues", "command": "npx", "args": ["-y", "@example/issues-mcp"] }
+    ]
+  }
+}
+```
+
+New Claude Code and Codex sessions get the server.
+
+## Rules for the program
+
+- **Standard output is the protocol.** Print logs to standard error; each line
+  goes to the plugin's log.
+- **Answer `init` within 10 seconds**, and leave slow work for later.
+- **The environment is small.** You get `PATH`, `HOME`, the locale and a few
+  more. List others in the manifest's `env`; users see that you receive them.
+- **Exit on `shutdown`.** SOCode stops the program two seconds later.
+- **Memory and processor have limits**, 2 GiB and one core by default. Raise
+  them with `limits` in the [manifest](/docs/plugins/reference/manifest#limits).
+
+Capabilities still apply to what the program asks SOCode for: a call without
+one fails.
+
+## Next
+
+<Cards>
+  <Card title="Protocol" href="/docs/plugins/reference/protocol" description="Every message on the wire." />
+  <Card title="Views" href="/docs/plugins/build/views" description="Draw panels from any language." />
+  <Card title="Test and debug" href="/docs/plugins/build/test-and-debug" description="Logs, checks and restarts." />
+</Cards>

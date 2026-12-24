@@ -1,0 +1,60 @@
+---
+title: Remote control
+description: Continue a Claude Code session from your phone or another browser with /rc.
+---
+
+With Remote Control you can follow and steer a Claude Code session from the Claude app on your phone or from claude.ai. The agent keeps running on your Mac. This is a feature of Claude Code, and SOCode turns it on for a session.
+
+## Requirements
+
+- A session with Claude Code. Other agents do not have it, and it is not available in [Mono](/docs/monos/overview) chats.
+- Claude Code signed in with a claude.ai account.
+
+## Turn it on
+
+<Steps>
+<Step>
+
+### Send /rc
+
+Type `/rc` in the session, or its long form `/remote-control`. A strip above the composer shows the state. In a new session, Remote Control starts with your first message.
+
+</Step>
+<Step>
+
+### Open it on the other device
+
+When the strip says **Remote Control is on**, choose **Show link** and scan the QR code with your phone. It opens the session in the Claude app. For another computer, use **Copy link**.
+
+</Step>
+<Step>
+
+### Continue there
+
+Send messages from your phone. They and the agent's answers also appear in SOCode, so you can go back to your Mac at any time.
+
+</Step>
+</Steps>
+
+To end it, choose **Turn off** in the strip.
+
+## Keep your Mac reachable
+
+The agent works on your Mac, so SOCode has to stay open and the Mac has to stay awake. Click **Keep awake** in the footer and choose **On**, or **Agent** to stay awake only while an agent is working.
+
+Remote Control is not remembered. After you quit SOCode, send `/rc` again.
+
+<Callout type="warn">
+A remote message has the same access as one you type in SOCode. Check the session's [access mode](/docs/agents/permissions) before you walk away.
+</Callout>
+
+## If it does not start
+
+The strip says **could not start** and gives the reason. If it is about signing in, run `claude auth login` in a terminal, sign in with your claude.ai account, and send `/rc` again.
+
+## Next
+
+<Cards>
+  <Card title="Permissions" href="/docs/agents/permissions" description="Decide what the agent may do while you are away." />
+  <Card title="Notifications" href="/docs/customize/notifications" description="Know when an agent finishes or needs you." />
+</Cards>

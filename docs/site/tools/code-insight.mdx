@@ -1,0 +1,77 @@
+---
+title: Code insight
+description: Set up language servers for completion, errors, navigation and refactoring, and manage Python environments.
+---
+
+Code insight is what the editor knows about your code: errors as you type, completion, definitions, usages and renames. It comes from language servers, separate programs that SOCode starts for you when you open a file.
+
+## Set up your languages
+
+Open the project's menu and choose **Language tools**. The page lists what each language needs, what is already there and an install button for what is missing.
+
+| Language | Code insight | Run and debug |
+| --- | --- | --- |
+| Python | basedpyright, ruff | debugpy, pytest |
+| TypeScript, JavaScript | vtsls | js-debug |
+| Vue | Vue language server | js-debug |
+| Go | gopls | Delve |
+| Rust | rust-analyzer, off by default | |
+
+SOCode never installs a tool on its own. An install runs in a terminal tab, where you can see the command. Python tools go into the project's virtual environment; **Create .venv** makes one.
+
+When a project's tools are missing, a card offers to **Show** the page. **Don't show again** stops it for that project.
+
+[Plugins](/docs/plugins) can add other languages.
+
+## Use it in the editor
+
+| Shortcut | Action |
+| --- | --- |
+| <Kbd>⌃Space</Kbd> | Complete |
+| <Kbd>F1</Kbd> or point at a name | Show its type and docs |
+| <Kbd>⌃⇧Space</Kbd> | Show a function's parameters |
+| <Kbd>⌘B</Kbd>, <Kbd>F12</Kbd> or <Kbd>⌘</Kbd>-click | Go to the definition; on the definition, list its usages |
+| <Kbd>⇧F12</Kbd> | Find usages |
+| <Kbd>⌘F12</Kbd> | Go to the implementation |
+| <Kbd>⇧F6</Kbd> | Rename everywhere |
+| <Kbd>⌥↩</Kbd> | Show fixes and refactorings |
+
+In a file without language tools, <Kbd>⌘B</Kbd> toggles the sidebar.
+
+## Tune the servers
+
+**Code insight** in the project's menu holds the settings for the project:
+
+- **Language servers for this project** turns everything on or off.
+- **Diagnostics** sets how much is reported: **Essential** (the default), **Standard** or **Strict**. A ruff or pyright configuration in the project is followed.
+- Each server has a switch and a field for its path.
+
+SOCode looks for a server at the path you set, then in the project (its virtual environment or `node_modules`), then on your `PATH`.
+
+An unused server stops after 5 minutes, and at most 6 run at once. You can change both.
+
+The **Language servers** button in the footer shows what is running. When code insight stops working, look there first: it can restart a server, copy its error or set its path.
+
+## Manage Python environments
+
+**Python environments** in the project's menu appears for Python projects. It lists the virtual environments in the project and lets you:
+
+- choose the one to **Use** for code insight, runs and debugging
+- **Activate in terminals**, so new terminals start in it
+- create one, with a folder and a Python version
+- install from `requirements.txt` or `pyproject.toml`
+- **Recreate** or **Delete** one
+
+It uses uv when you have it, and Python's own `venv` otherwise. Environments kept outside the project, such as those from Conda, are not listed.
+
+## Give agents the same view
+
+Agents can ask the language servers for errors, definitions and usages, so they can check an edit without guessing. **Settings → Providers → Code tools for agents** is on by default and applies to sessions you start after changing it.
+
+## Next
+
+<Cards>
+  <Card title="Run and debug" href="/docs/tools/run-and-debug" description="Start tests, servers and the debugger." />
+  <Card title="Editor" href="/docs/tools/editor" description="Shortcuts, previews and scratch files." />
+  <Card title="Agent tools" href="/docs/agents/agent-tools" description="What agents can use in a session." />
+</Cards>

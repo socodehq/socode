@@ -1,0 +1,86 @@
+---
+title: The composer
+description: Write messages with files, mentions and commands, choose a model, and steer an agent while it works.
+---
+
+The composer is the message box of a session. Press <Kbd>Enter</Kbd> to send and <Kbd>⇧Enter</Kbd> for a new line.
+
+## Add context
+
+### Mentions
+
+Type `@` to refer to something in the project. <Kbd>⇧Tab</Kbd> switches between the lists.
+
+| List | Adds |
+|---|---|
+| **Files** | A file or folder of the project |
+| **Notes** | One of the project's [notes](/docs/projects/notes) |
+| **Sprint** | A card of the [sprint board](/docs/projects/sprint-board), if the project has one |
+
+### Attachments
+
+Paste an image, drop files on the composer, or choose **Upload file** in the **+** menu. A message can have up to 20 attachments and 20 MB in total. Images can be PNG, JPG, GIF or WebP. A folder you drop is sent as its path.
+
+## Commands and modes
+
+Type `/` for commands. The menu also lists the agent's own commands and your skills. All of SOCode's commands are in [Slash commands](/docs/reference/slash-commands).
+
+| Command | What it does |
+|---|---|
+| `/btw` | Asks a side question that does not enter the conversation |
+| `/compact` | Shortens the history to free up context. Not for Cursor, fx and Hermes Agent |
+| `/stage`, `/commit` | Asks the agent to stage or commit its own changes |
+| `/mcp` | Shows the session's MCP servers. Sign in, reconnect or turn them off here |
+| `/visualize` | Asks for an interactive [visual](/docs/agents/visuals) |
+
+A side question opened with `/btw` can read the conversation but cannot use tools or change anything. It is not available for fx, Hermes Agent and Antigravity.
+
+The **+** menu also has modes. A mode applies to one message and turns off after you send it.
+
+| Mode | The message |
+|---|---|
+| **Plan mode** | Asks for a plan. The agent does not change files |
+| **Operator** | Lets the agent [use SOCode itself](/docs/agents/operator) |
+| **Orchestrator** | Splits the work between [several agents](/docs/agents/parallel-work) |
+| **Draft** | Is saved without being sent |
+
+After a plan, answer with corrections or ask the agent to carry it out.
+
+## Choose a model and a checkout
+
+Click the model name to search all models of your agents, mark favorites, and set the effort and other options a model has. <Kbd>⌘.</Kbd> switches between recent models. You can change to another agent in the middle of a session while it is idle.
+
+New sessions start with the model you used last, unless the project has [its own default](/docs/connect-agents).
+
+The indicator below the composer shows how much of the model's context is used. Point at it for the numbers. When it is nearly full, the agent shortens older turns. For a new task, start a new session instead of filling an old one.
+
+Before the first message, the menu below the composer sets the folder the agent works in: **Current checkout**, **New worktree** or an existing [worktree](/docs/projects/worktrees). It cannot be changed after the first message.
+
+## Write while the agent works
+
+You do not have to wait for the agent to finish. **Settings → Chat → Composer → Follow-up behavior** sets what a new message does:
+
+- **Steer** (the default): the agent reads the message after its current step.
+- **Queue**: the message waits until the agent is done.
+
+Hold <Kbd>⌘</Kbd> while you send to use the other one for a single message. Grok Build, Antigravity, fx and Devin cannot be steered, so their messages are always queued. So are messages with a mode.
+
+Queued messages are listed above the composer, where you can edit, remove or steer them. If you stop the agent, the queue pauses until you choose **Resume**.
+
+If you stop within five seconds of sending, your message goes back into the composer.
+
+## Write from another app
+
+Press <Kbd>⌘⇧Space</Kbd> anywhere on your Mac to open the Quick Composer. <Kbd>Return</Kbd> starts a session in the background, and <Kbd>⌘Return</Kbd> starts it and opens it in SOCode. Its settings are in **Settings → General → Quick composer**.
+
+**Recent prompts**, the clock button beside **Send**, brings back earlier messages. It can also continue a Claude Code, Codex or Antigravity session from its session ID.
+
+A link can start a session too. `socode://prompt?text=Explain%20this%20project` opens SOCode with a new session in the current project and puts the text in its composer, up to 4,000 characters. Nothing is sent until you send it. **Open in SOCode**, in the **Open** menu of these pages, is such a link.
+
+## Next
+
+<Cards>
+  <Card title="Permissions" href="/docs/agents/permissions" description="Set what the agent may do without asking." />
+  <Card title="Review changes" href="/docs/agents/review-changes" description="Check, correct and commit the agent's work." />
+  <Card title="Slash commands" href="/docs/reference/slash-commands" description="Every command and where it works." />
+</Cards>

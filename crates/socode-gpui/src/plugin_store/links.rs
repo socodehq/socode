@@ -1,8 +1,9 @@
 //! `socode://plugins/<publisher>/<id>[@version]` and `…/<id>/rate`
 //! (marketplace.md §9.5): the website's "Install in SOCode" and "Rate in
 //! SOCode". A link only ever opens a plugin's page; installing and rating
-//! take the user's click there. Every other `socode://` address
-//! is the in-app browser's own and is refused here.
+//! take the user's click there. `socode://prompt` is
+//! `shell::prompt_links`'s; every other `socode://` address is the in-app
+//! browser's own and is refused here.
 
 use gpui::{App, Global};
 use socode_core::plugins::socode_plugins::identity;

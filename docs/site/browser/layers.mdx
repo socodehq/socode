@@ -1,0 +1,74 @@
+---
+title: Layers
+description: Customize a website with an agent and keep the change for every visit.
+---
+
+A Layer changes a site for you alone: hide a feed, widen a column, add a button or a shortcut. An agent writes it, you try it on the page, and SOCode applies it to every page of that site from then on.
+
+A Layer can hold CSS, JavaScript and a list of hidden elements.
+
+## Create a Layer
+
+<Steps>
+<Step>
+
+### Open the site
+
+Go to it in [Browser mode](/docs/browser/browser-mode).
+
+</Step>
+<Step>
+
+### Describe the change
+
+Press **Layers** in the bar over the page, then **Create new Layer**. Copilot opens with the start of a prompt. Finish it:
+
+```text
+Create a Layer for this site that hides the sidebar and makes the
+article text wider.
+```
+
+</Step>
+<Step>
+
+### Try the preview
+
+The agent shows a draft on the open page. Ask for changes until it looks right. A preview is gone when you reload.
+
+</Step>
+<Step>
+
+### Approve the save
+
+The agent asks before it saves. The request shows the CSS and JavaScript that will run.
+
+</Step>
+</Steps>
+
+<Callout type="warn" title="Read JavaScript before you approve it">
+A Layer's script runs on every page of the site and can do what you can do there, including on pages where you are signed in.
+</Callout>
+
+## Manage your Layers
+
+The **Layers** button shows a dot when a Layer is on for the current site. Its list puts **This site** first. Each Layer has a switch and these actions:
+
+| Action | What it does |
+| --- | --- |
+| **Edit** | Opens a chat to change it |
+| **Fix** | Appears when the Layer failed; asks the agent to repair it |
+| **Revert** | Goes back to the previous version; press again to undo |
+| **Remove** | Deletes it |
+
+## Limits
+
+- A Layer belongs to one site and one browser user. Other users do not get it.
+- Layers do not run on sites that open with WebKit for protected video.
+- A site can change its pages and break a Layer. Use **Fix** when that happens.
+
+## Next
+
+<Cards>
+  <Card title="Browser mode" href="/docs/browser/browser-mode" description="The sidebar, Command Bar and Copilot." />
+  <Card title="Extensions" href="/docs/browser/extensions" description="Add ready-made tools from the Chrome Web Store." />
+</Cards>

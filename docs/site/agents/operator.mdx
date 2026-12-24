@@ -1,0 +1,93 @@
+---
+title: Operator
+description: Let an agent use SOCode itself to start sessions, manage worktrees, read notes and call saved API requests.
+---
+
+Normally an agent works on your code and knows nothing about the app around it. With `/operator` you let it use SOCode as well: it can start other sessions, read their results, tidy them into folders or write a note.
+
+## Give a session access
+
+Start a message with `/operator` and say what you want:
+
+```text
+/operator Start two background sessions: one updates the dependencies, one fixes the failing tests. Give each its own worktree.
+```
+
+You can also choose **Operator** in the **+** menu of the composer.
+
+The access stays on for later messages in that session, so you do not need to repeat the command. Other sessions do not get it. The agent can use it only while it is working on a turn. To ask what it can do, send `/operator` by itself.
+
+## What the agent can do
+
+| Area | Actions |
+|---|---|
+| Sessions | List, read, start, write to, draft, stop, archive and delete |
+| Models | List the agents and models it can use |
+| Folders | List folders and move sessions into them |
+| Notes | List, read and write the project's [notes](/docs/projects/notes) |
+| Worktrees | List, create, merge and delete [worktrees](/docs/projects/worktrees) |
+| API client | List, read and run saved [requests](/docs/tools/api-client), and import a cURL command |
+
+New sessions start in the background with the access mode of the session that started them. Ask the agent to show one if you want it to open, or to place it to the right or below.
+
+<Callout type="warn">
+An operator session can delete sessions and worktrees in its project. Say clearly what it should leave alone, and use **Full access** with care.
+</Callout>
+
+### Limits
+
+- It works in its own project only.
+- It cannot act on its own session, on [Mono](/docs/monos/overview) chats, or on agents started by `/orchestrator`.
+- It cannot turn on `/operator` for another session.
+
+## Write to another project
+
+With `/connectsession` a session can talk to sessions in a different project. This helps when a change spans two repositories, such as an API and the app that uses it.
+
+```text
+/connectsession backend Ask the session working on the orders API which fields it will rename
+```
+
+Use the folder name of an open project, or a full path in double quotes.
+
+<Steps>
+<Step>
+
+### Confirm the connection
+
+SOCode shows the full path of the other project and asks **Connect this session to another project?** Choose **Connect**. It asks once for each session and project.
+
+</Step>
+<Step>
+
+### The agent sends its message
+
+It can list, read and write to sessions in that project, and nothing else. The other session is told who the message is from.
+
+</Step>
+<Step>
+
+### The reply comes back
+
+When the other session has answered, its reply arrives in your session as a new message.
+
+</Step>
+</Steps>
+
+A session is connected to one project at a time: a new connection replaces the old one. If the other project is asleep, wake it first. Replies that are still on their way when you quit SOCode are not delivered.
+
+## Operator or orchestrator
+
+Both can lead to several sessions working at once.
+
+- **Orchestrator** makes a plan that you approve, then runs the agents and collects their reports. Use it to split up one large task.
+- **Operator** has no fixed procedure. Use it for errands in the app, or when the agent should decide as it goes.
+
+See [Parallel work](/docs/agents/parallel-work) for the orchestrator.
+
+## Next
+
+<Cards>
+  <Card title="Agent tools" href="/docs/agents/agent-tools" description="The tools every session has without a command." />
+  <Card title="Automations" href="/docs/monos/automations" description="Run agent work on a schedule." />
+</Cards>

@@ -1,0 +1,103 @@
+---
+title: Plugin permissions
+description: Read a plugin's access lines, judge its risk, and know what each tier can and cannot reach.
+---
+
+Before a plugin with code runs, SOCode shows its tier and a line for each kind
+of access it wants. Nothing runs until you choose **Turn on**. This page
+explains how to read those lines.
+
+## Start with the tier
+
+| Tier | Line you see |
+|---|---|
+| `data` | "Content only: adds themes, shortcuts or templates. Runs no code." |
+| `web` | "Shows its own pages: editors and panels. They have no network, and an editor sees only the file you open in it." |
+| `script` | "Runs plugin code limited to the access listed below." |
+| `native` | "Full access: runs its own program with your user's permissions." |
+
+For a `script` plugin, the list is the limit. Its code runs in a sandbox with
+no files, no network and no programs except through SOCode, and SOCode checks
+every call against the list.
+
+<Callout type="warn" title="Native plugins are not sandboxed">
+A `native` plugin runs as you. It can read your files, use the network and
+start programs whether or not its lines mention them. Turn one on only if you
+trust the people who made it.
+</Callout>
+
+## Risk levels
+
+The store and `plugin search` sum up a plugin's access in one level.
+
+| Level | Applies to |
+|---|---|
+| Colors only | `data` plugins |
+| Sealed | `web` plugins |
+| Limited | `script` plugins with none of the access below |
+| Network | `script` plugins that connect to hosts |
+| Sensitive | `script` plugins that can change your work, act through agents, or read conversations |
+| Full access | `native` plugins, and any plugin with an MCP server or a language server |
+
+A level is a summary of what a plugin could do. It is not a judgement of the
+plugin.
+
+## Lines worth a second look
+
+| Line | Why it matters |
+|---|---|
+| "Run the programs listed" | A program runs with your permissions, outside the sandbox. |
+| "Change files in the folders listed" | Check which folders. Deleted files go to the Trash. |
+| "Type into terminals it did not open" | It can run commands in your shells. |
+| "Read what terminals show" | Output can hold tokens and passwords. |
+| "Inspect and block agent prompts and tool calls" | It sees what you ask agents, and what they do. |
+| "Read your agent conversations" | It sees whole conversations. |
+| "Start agent sessions with a prompt" | Sessions use your accounts and their limits. It cannot give an agent more access than your default. |
+| "Use the project's browser tabs: go to pages, click, type and run scripts in them" | It can act where you are signed in. |
+| "Change data on connections you set to Read & write (you approve each change)" | SOCode still asks before each change. |
+
+Access that pairs badly is worth noticing: a plugin that reads files or
+conversations and also connects to a host can send what it reads. The host
+list tells you where to.
+
+**Settings → Plugins** shows the kinds of access. To see the exact folders,
+hosts and programs, inspect the plugin's folder:
+
+```bash
+/Applications/SOCode.app/Contents/MacOS/socode-gpui plugin inspect <folder>
+```
+
+A plugin can add a reason to a line, in its own words. The reason is the
+author's claim; SOCode enforces the line, not the reason.
+
+## When SOCode asks again
+
+Your approval covers a plugin as you saw it. SOCode turns the plugin off and
+asks again when an update:
+
+- moves to a higher tier,
+- adds a kind of access, or a new folder, host or program,
+- asks a `native` program for more of your environment variables, or
+- adds something that acts, such as a command, a hook, a button, an agent tool
+  or an MCP server.
+
+Other updates stay on. A development folder does not ask again when its code
+changes, only when its access does.
+
+Agents can create and load plugins, but they cannot approve one.
+
+## What always holds
+
+- A plugin's secrets are in your keychain, and a plugin reads only its own.
+- `web` pages have no network, and each plugin's pages keep their storage
+  apart from your browser and from other plugins.
+- Output from a plugin's agent tool is marked as untrusted data for the agent.
+- Turning a plugin off stops its program and removes what it added.
+
+## Next
+
+<Cards>
+  <Card title="Capabilities" href="/docs/plugins/reference/capabilities" description="Every access line and its risk." />
+  <Card title="Install plugins" href="/docs/plugins/install" description="Turn plugins on, off and remove them." />
+  <Card title="Agent permissions" href="/docs/agents/permissions" description="What agents themselves may do." />
+</Cards>

@@ -1,0 +1,56 @@
+---
+title: Terminal
+description: Open terminals in tabs or a dock, and set the variables and commands each project's shell starts with.
+---
+
+Terminals open in the project's folder, or in its worktree when you work in one. They sit beside your sessions, and runs and agent-started servers appear among them.
+
+## Open a terminal
+
+| Shortcut | Action |
+| --- | --- |
+| <Kbd>⌘\`</Kbd> | New terminal |
+| <Kbd>⌘J</Kbd> | Show or hide the terminal |
+| <Kbd>⌘⇧J</Kbd> | Split the terminal |
+
+New terminals open in a tab. To keep them in a dock instead, set **Settings → Terminal → New terminals open in** to **Terminal dock**. The footer then has a **Terminal** button.
+
+Drop a file from Finder on a terminal to type its path. SOCode asks before it closes a terminal where something is still running.
+
+## Set up a project's shell
+
+Open the project's menu and choose **Terminal setup…**. What you set applies to terminals you open from then on.
+
+| Field | What it does |
+| --- | --- |
+| **Environment variables** | One `NAME=value` per line |
+| **Environment file** | Loads a `.env` file; variables typed above win over it |
+| **Python virtual environment** | Off, found automatically, or a folder you choose |
+| **Startup commands** | One per line, run after the environment is active |
+
+You can also give the variables and the virtual environment to the project's agents. They do not run the startup commands.
+
+<Callout type="warn" title="Do not type secrets here">
+SOCode stores these variables as plain text on your Mac. Keep secrets in the environment file, and that file out of git.
+</Callout>
+
+## Change how terminals behave
+
+**Settings → Terminal**:
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| **Font size** | 13 | |
+| **Scrollback** | 2,000 lines | About 5 MB of memory per 1,000 lines |
+| **Copy on select** | Off | Copies text as soon as you select it |
+| **New terminals open in** | Tab | Or the terminal dock |
+
+Shell scripts can check `TERM_PROGRAM`, which is `SOCode` here.
+
+## Next
+
+<Cards>
+  <Card title="Run and debug" href="/docs/tools/run-and-debug" description="Save commands as actions and start them together." />
+  <Card title="Worktree setup" href="/docs/projects/worktree-setup" description="Prepare each new worktree." />
+  <Card title="Environment variables" href="/docs/reference/environment-variables" description="The variables SOCode sets and reads." />
+</Cards>

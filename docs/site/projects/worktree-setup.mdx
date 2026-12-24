@@ -1,0 +1,94 @@
+---
+title: Worktree setup
+description: Bring dependencies and local files into new worktrees, and run an install script in them.
+---
+
+A new worktree has only tracked files, so `node_modules`, `.env` and similar are missing. Two files at the root of the repository fix that. Commit them, and everyone on the team gets the same setup.
+
+| You want to | Use |
+| --- | --- |
+| Share one folder between all worktrees | `sharedDirectories` in `socode.yaml` |
+| Give each worktree its own copy of a file | `.worktreeinclude` |
+| Run commands in the new worktree | `scripts.setup` in `socode.yaml` |
+
+Both files are read from the main checkout. Every field is described in [Project files](/docs/reference/project-files).
+
+## Share folders
+
+List the folders under `sharedDirectories`:
+
+```yaml title="socode.yaml"
+worktree:
+  sharedDirectories:
+    - node_modules
+    - .cache
+```
+
+Each one becomes a link to the folder in the main checkout, which takes no extra disk space. The folder must exist in the main checkout and be ignored by Git. If the worktree already has something at that path, it is left alone.
+
+<Callout type="warn">
+A shared folder is one folder. If an agent installs or removes a package in one worktree, all the others change too. When branches need different dependencies, use a setup script instead.
+</Callout>
+
+## Copy local files
+
+List files and folders in `.worktreeinclude`, one path per line:
+
+```text title=".worktreeinclude"
+# Local settings
+.env
+config/local.json
+```
+
+They are copied, so changes in one worktree do not reach the others. Existing files are never overwritten.
+
+- Paths are relative to the repository root and must be ignored by Git.
+- Wildcards, `!`, `..` and absolute paths are not supported.
+- One worktree can receive up to 2 GiB and 50,000 files.
+
+## Run a setup script
+
+Add the commands under `scripts.setup`:
+
+```yaml title="socode.yaml"
+worktree:
+  sharedDirectories:
+    - .cache
+scripts:
+  setup: |
+    npm ci
+    npm run codegen
+```
+
+The script runs with bash in a terminal tab named **Setup** inside the new worktree, and stops at the first command that fails. These variables are set:
+
+| Variable | Value |
+| --- | --- |
+| `SOCODE_ROOT_PATH` | The main checkout |
+| `SOCODE_WORKTREE_PATH` | The new worktree |
+| `SOCODE_WORKSPACE_NAME` | The worktree's name |
+
+The script comes from the branch the worktree starts from. If that branch has no script, the main checkout's is used.
+
+<Callout title="When it runs">
+The script runs only for worktrees you create in the **New worktree** dialog. Worktrees created from the composer, a sprint card, an automation or a Mono get the shared and copied files, but no setup script. Tell the agent to install dependencies there.
+</Callout>
+
+### Trust a script
+
+A setup script is code from the repository, so SOCode does not run one you have not seen. When the script is new or has changed, the dialog shows its text, and **Skip** is selected until you choose **Run setup**. Running it trusts that version for the repository. From then on **Run setup** is selected for you, until the script changes.
+
+## When something is skipped
+
+Setup problems never stop a worktree from being created. You see **Worktree created with warnings** and the reason. The usual ones are:
+
+- The path is not ignored by Git, or does not exist in the main checkout.
+- A line in `.worktreeinclude` uses a pattern.
+- The script on the branch differs from the one you were shown, so it was not run.
+
+## Next
+
+<Cards>
+<Card title="Project files" href="/docs/reference/project-files" description="Every field of socode.yaml and .worktreeinclude." />
+<Card title="Worktrees" href="/docs/projects/worktrees" description="Create, merge and delete worktrees." />
+</Cards>

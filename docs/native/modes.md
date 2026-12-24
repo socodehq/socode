@@ -351,6 +351,16 @@ For other apps' links to arrive, the bundle declares the `http` and
 picked as the default browser; `main.rs` passes what macOS opens to
 `browser_links::open_external`.
 
+The bundle also declares `socode`, for links to the app itself.
+`socode://prompt?text=<prompt>` (`shell/prompt_links.rs`; "Open in SOCode" on
+socode.dev/docs) starts a session of the current project with the text unsent
+in its composer: any page can make such a link, so sending it is always the
+user's. Characters that would not show are dropped, a prompt over 4,000
+characters is refused, and a link that comes before the first window, or
+during the onboarding, waits. A click on such a link in the in-app browser
+takes the same way (`BrowserEvent::AppLink`). The browser's own `socode://`
+pages cannot be reached from outside.
+
 ### Link routing
 
 Where a web link opens, as SOCode's Air Traffic Control

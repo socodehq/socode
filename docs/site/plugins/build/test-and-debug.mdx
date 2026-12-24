@@ -1,0 +1,108 @@
+---
+title: Test and debug
+description: Load a plugin from its folder, reload it as you save, read its log, and test it without the app.
+---
+
+Work on a plugin in a development folder. SOCode runs it from where it is,
+reloads it when you save and keeps its log. The commands use the alias from
+[Build a plugin](/docs/plugins/build/overview#set-up-the-command).
+
+## Load the folder
+
+```bash
+socode-gpui plugin dev add ~/plugins/diff-size
+```
+
+Or choose **Add development folder…** in **Settings → Plugins**. A plugin with
+code waits for you there: read its access lines and choose **Turn on**.
+
+When you save, SOCode reads the folder again and restarts the plugin if its
+files changed. It asks for approval again only when the access grows. If a save
+does not show up, press **Reload** in **Settings → Plugins**.
+
+A bundled plugin reloads when the bundle changes, so keep your bundler in watch
+mode.
+
+## Watch what happens
+
+```bash
+socode-gpui plugin dev watch ~/plugins/diff-size
+```
+
+This prints one JSON object per line until you stop it: reloads, manifest
+errors with their place in the file, state changes and log lines. SOCode must
+be open.
+
+| Command | Shows |
+|---|---|
+| `plugin logs <folder> --follow` | The log: your messages, errors and refused trees |
+| `plugin status <folder>` | State, last error, and the program's memory and processor use |
+| `plugin restart <folder>` | Nothing; it starts the plugin's code again |
+| `plugin open <folder> --view <id>` | Nothing; it opens a mode or panel in the app |
+
+In a script plugin, `console.log` writes to the log. In a native plugin, write
+to standard error. The log keeps the latest 200 lines.
+
+## Test without clicking
+
+Send an event, call an agent tool or run a hook in the open app:
+
+```bash
+socode-gpui plugin dev emit ~/plugins/diff-size editor.saved --data '{"path":"/tmp/a.ts","language":"typescript"}'
+```
+
+`dev tool` and `dev hook` work the same way; see
+[Agent tools and hooks](/docs/plugins/build/agent-tools-and-hooks#try-it-without-an-agent).
+
+Two commands need no app and suit a CI job. Both exit with 1 when something is
+wrong:
+
+- `plugin validate <folder>` checks the manifest and every file it names.
+- `plugin check <folder>` starts a script or native plugin, opens its views and
+  prints what they draw. With scenarios it also answers host calls and presses
+  buttons. See [Views](/docs/plugins/build/views#check-it-without-the-app).
+
+`check` does not cover `data` and `web` plugins. It runs your code for real: a
+`fs.writeText` call writes, and a native program does what it does.
+
+## Let an agent write it
+
+Every agent session in SOCode has plugin tools: it can create a plugin from a
+template, check it, load it, send it events and read its log. Ask in plain
+words:
+
+```text
+Make a SOCode plugin in ~/plugins/standup: a right panel that lists
+today's commits in this project, with a button that copies them.
+Run the plugin check after each change.
+```
+
+The agent stops when the plugin needs approval. Read the access lines in
+**Settings → Plugins** and turn it on yourself. Agents are told never to run
+the approval command for you.
+
+## Common problems
+
+| You see | Cause |
+|---|---|
+| **Can't load** | The manifest is not valid. `plugin validate` names the field. |
+| `capability_denied` | The capability is missing, or the path, host or program is not in its list. |
+| `unknown_method` | This SOCode does not have the method. Test with `socode.host.has("…")` and raise `engines.socode`. |
+| `not_found` from `statusItem.update` | The `id` is not in `statusItems`. |
+| A registration error at start | A handler has an id the manifest does not declare, or was registered after `activate` returned. |
+| An error band over a view | `render` threw. The last good content stays; the log has the message. |
+| `too_large` | A request is over 64 KiB, a result over 1 MiB, or a view over 5,000 nodes. |
+| `rate_limited` | Too many messages. Batch them, or use a stream. |
+| The plugin stops by itself | It was idle for five minutes, or used too much memory. The log says which. |
+
+A plugin with status items or hooks starts again after a crash, up to three
+times. After that, turn it off and on to try again. Other plugins start
+again the next time something needs them.
+
+## Next
+
+<Cards>
+  <Card title="Publish a plugin" href="/docs/plugins/build/publish" description="Share it with others." />
+  <Card title="Command line" href="/docs/plugins/reference/cli" description="Every command and its output." />
+  <Card title="Host API" href="/docs/plugins/reference/host-api" description="Methods, limits and errors." />
+</Cards>

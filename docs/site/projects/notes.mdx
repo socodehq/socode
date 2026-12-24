@@ -1,0 +1,53 @@
+---
+title: Notes
+description: Save answers, snippets and plans with a project, and track your own tasks on a small kanban board.
+---
+
+Notes hold what you want to keep from your work: an agent's answer, a code snippet, a plan. They belong to a project, stay on your Mac and are not written to the repository.
+
+Open them with **View → Notes** or **Notes** in the sidebar. If they are missing, turn on **Settings → General → Notes**.
+
+## Create a note
+
+- **New note** creates an empty Markdown note.
+- **New note of a type…** creates a code note in the language you pick.
+- **Save as note** under an agent's reply keeps the whole reply.
+- **Add to notes** keeps only the text you selected in a conversation.
+
+A note from a conversation links back to it with **Source conversation**.
+
+Write in **Source** and read in **Preview**. To add an image, drop a PNG, JPG, GIF, WebP or SVG file on the note. A note can hold up to 1,000,000 characters and 20 tags.
+
+## Find and use notes
+
+The list shows the current project's notes. Turn on **All** to see every project, or search. You can move a note to another project from the note itself.
+
+To give a note to an agent, choose **Add to chat**, or type `@` in the composer and open the **Notes** tab. Code notes are added as a code block.
+
+## Kanban
+
+A kanban board is a note for your own tasks. Create one with **New kanban board**. Its columns are **Backlog**, **This Week**, **Today** and **Done**.
+
+Add a task with **ADD TASK**. You can write the time and the column in the same line:
+
+```text
+Write the release report 1h30m @today
+```
+
+| Text | Column |
+| --- | --- |
+| `@backlog` | **Backlog** |
+| `@week` | **This Week** |
+| `@today` | **Today** |
+| `@done` | **Done** |
+
+Drag a task to move it, or use the arrows on it. The checkbox marks it as done. Click a task to edit its title, estimated time, time taken and notes. **This Week** and **Today** show a progress bar.
+
+Tasks sent from a [sprint board](/docs/projects/sprint-board) keep a link to their card. Moving the task does not change the card.
+
+## Next
+
+<Cards>
+<Card title="Composer" href="/docs/agents/composer" description="Mention notes and files in a message." />
+<Card title="Sprint board" href="/docs/projects/sprint-board" description="Work with your team's cards." />
+</Cards>

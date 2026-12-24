@@ -1,0 +1,90 @@
+---
+title: Automations
+description: Start an agent session on a schedule, or when an issue, ticket or pull request arrives.
+---
+
+An automation is a saved prompt with a trigger. Each time it runs, it starts a session in the project you chose, and you can open that session like any other.
+
+Use an automation for work that starts fresh each time, such as reviewing every new pull request. For recurring work that builds on a conversation, use a Mono's [habits](/docs/monos/habits-and-heartbeat).
+
+## Create an automation
+
+<Steps>
+<Step>
+
+### Start from a template
+
+Open **Automations** in the sidebar and choose **New automation**. Pick a template, such as **Review pull requests** or **Weekly changelog**, or choose **Start from scratch**.
+
+</Step>
+<Step>
+
+### Add a trigger
+
+Add one or more triggers, up to 20. Without a trigger, the automation runs only when you start it.
+
+</Step>
+<Step>
+
+### Write the instructions
+
+Describe the task as you would in the composer. You can use skills and mention files with `@`. Then choose the model and the access level.
+
+</Step>
+<Step>
+
+### Test it
+
+Choose **Create**, then **Run now**. When you are happy with the result, leave the automation set to active.
+
+</Step>
+</Steps>
+
+## Triggers
+
+| Source | Runs when |
+| --- | --- |
+| Schedule | Hourly, daily, on weekdays or weekly, at the time you set |
+| GitHub | A draft, a pull request or an issue is opened |
+| GitLab | A merge request or an issue is opened |
+| Azure DevOps | A pull request or a work item appears |
+| Linear | An issue is created |
+| Jira | An issue appears |
+| monday.com | An item appears |
+
+Connect a service in the [Inbox](/docs/projects/inbox#connect-a-service) before you use its triggers.
+
+**Repositories** limits a trigger to the ones you list, separated by commas: `owner/name` for a repository, the team key for Linear or the project key for Jira. Leave the person filter at **Anyone**.
+
+SOCode looks for new items every few minutes, so a run can start a little after the item was opened. Items that existed before you created the automation do not trigger it, and each item triggers it once. Its reference, title and address are added to your instructions.
+
+## Where it runs
+
+| Setting | Options |
+| --- | --- |
+| **Working copy** | **Fresh worktree** (default) keeps the run away from your files. **Current** works in your checkout. |
+| **Conversation** | **Start fresh** (default), or **Continue last** to add to the previous run's session. Continuing needs the current working copy. |
+| **Session folder** | The sidebar folder where its sessions are put |
+| Access | Supervised, auto-accept edits, Auto (default) or full access |
+
+A fresh worktree starts from the project's current commit, without your uncommitted changes.
+
+<Callout title="Nobody is there to approve">
+With supervised access, a run waits until you approve what it asks. For work that should finish while you are away, choose a level that needs fewer approvals. See [Permissions](/docs/agents/permissions).
+</Callout>
+
+## Runs
+
+**Run history** lists up to 100 runs with their status: pending, running, succeeded, failed, skipped or cancelled. Open a run to see its session.
+
+Automations run only while SOCode is open. If it was closed at the scheduled time, **Missed-run grace** under **Advanced** decides how late a run may still start. The default is 12 hours. A run that is later than that is marked as skipped.
+
+To stop an automation for a while, set it to inactive. Deleting it also deletes its run history.
+
+## Next
+
+<Cards>
+<Card title="Habits and heartbeat" href="/docs/monos/habits-and-heartbeat" description="Recurring work done by a Mono." />
+<Card title="Inbox" href="/docs/projects/inbox" description="Connect the services that trigger automations." />
+<Card title="Worktrees" href="/docs/projects/worktrees" description="Find and merge what a run changed." />
+</Cards>

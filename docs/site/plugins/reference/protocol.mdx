@@ -1,0 +1,254 @@
+---
+title: Protocol
+description: The messages between SOCode and a native plugin, from the frame format to streams, limits and errors.
+---
+
+SOCode starts a `native` plugin's program and exchanges JSON messages with it
+over standard input and output. You need this page to write a plugin without
+the Go SDK, or an SDK of your own. `script` plugins use the same messages
+through the `socode` object.
+
+A complete program in Python is in
+[Your first native plugin](/docs/plugins/build/native#python-with-no-sdk).
+
+## Frames
+
+Each message is one frame: a header with the length in bytes, an empty line,
+and UTF-8 JSON. Lines end in `\r\n`.
+
+```text
+Content-Length: 73
+
+{"v":1,"kind":"req","id":1,"method":"storage.get","params":{"key":"x"}}
+```
+
+Standard error is not part of the protocol. Each line there goes to the
+plugin's log.
+
+## Messages
+
+| `kind` | Fields | Meaning |
+|---|---|---|
+| `req` | `id`, `method`, `params?` | A request. It gets one `res`. |
+| `res` | `id`, and `result` or `error` | The answer |
+| `evt` | `event`, `payload?` | A notice without an answer |
+| `cancel` | `id` | The sender no longer needs the answer |
+
+Every message has `"v": 1`. Each side numbers its own requests, so both can have
+a request 3 open at the same time. Requests can arrive while you wait for an
+answer: keep reading.
+
+```json
+{ "v": 1, "kind": "req", "id": 12, "method": "terminal.open", "params": { "cwd": "/Users/you/app" } }
+```
+
+```json
+{ "v": 1, "kind": "res", "id": 12, "result": { "terminal": "t-4" } }
+```
+
+## Errors
+
+```json
+{ "v": 1, "kind": "res", "id": 12, "error": { "code": "capability_denied", "message": "…", "retryable": false } }
+```
+
+| Code | Meaning | Try again |
+|---|---|---|
+| `invalid_params` | The parameters do not fit the method | No |
+| `unknown_method` | This SOCode does not have the method | No |
+| `capability_denied` | The capability is missing, or the target is outside its list | No |
+| `consent_required` | The user has not approved the plugin as it is now | No |
+| `not_permitted` | Not allowed on this tier, or the user said no | No |
+| `not_found` | The file, key, view or terminal does not exist | No |
+| `too_large` | Over a size limit | No |
+| `cancelled` | The caller cancelled | No |
+| `action_failed` | Anything else; `message` says what | No |
+| `conflict` | Something changed in between, or already exists | Yes |
+| `timeout` | Too late | Yes |
+| `rate_limited` | Too many messages; wait `retryAfterMs` | Yes |
+| `unavailable` | Not possible right now | Yes |
+
+An error can also have `data` with details.
+
+## Start
+
+SOCode sends `init` first. Answer within 10 seconds, and send no other request
+before you do.
+
+```json
+{
+  "protocol": 1,
+  "encodings": ["json"],
+  "app": { "name": "SOCode", "version": "0.1.22" },
+  "pluginApi": 1,
+  "plugin": {
+    "key": "local.uptime",
+    "version": "0.1.0",
+    "root": "/Users/you/plugins/uptime",
+    "dataDir": "/Users/you/Library/Application Support/SOCode/Plugin Data/local.uptime",
+    "development": true
+  },
+  "capabilities": [{ "kind": "storage:own" }],
+  "methods": ["storage.get", "storage.set"],
+  "ui": { "catalog": 1 },
+  "settings": {},
+  "theme": { "scheme": "dark" },
+  "locale": "en_US.UTF-8"
+}
+```
+
+`methods` lists every method this SOCode has. `settings` holds the current
+values, without secrets. The result names what you handle:
+
+```json
+{
+  "protocol": 1,
+  "encoding": "json",
+  "sdk": { "name": "my-sdk", "version": "1.0.0" },
+  "handlers": { "commands": ["show"], "events": [], "views": ["board"] }
+}
+```
+
+`handlers` can have `commands`, `events`, `views`, `agentTools`, `hooks`,
+`services`, `providers` and `panels`. Naming something the manifest does not
+declare stops the plugin. `sdk` is optional.
+
+## Requests from SOCode
+
+| Method | Params | Result | Time |
+|---|---|---|---|
+| `init` | See above | See above | 10 s |
+| `command.invoke` | `{ command, args?, context }` | `{ message?, insertText? }` | 30 s |
+| `event.deliver` | `{ event, payload }` | `{}` | 5 min |
+| `view.open` | `{ contribution, view, area, state?, visible }` | `{}`, then send `ui.render` | 10 s |
+| `ui.event` | `{ view, rev, cb, args, edit? }` | `{}` | 30 s |
+| `hook.run` | `{ hook, payload, deadlineMs }` | `{ decision?, changes?, reason? }` | `deadlineMs` |
+| `tool.call` | `{ tool, input, session? }` | `{ content: [{ type: "text", text }], isError? }` | 120 s |
+| `service.call` | `{ service, input, caller }` | `{ result }` | 30 s |
+| `panel.message` | `{ contribution, view, message }` | `{ result }` | 30 s |
+| `provider.request` | `{ kind, params }` | The answer for that kind | 1.5–3 s |
+| `shutdown` | `{ reason }` | `{}`, then exit | 2 s |
+
+`reason` is `quit`, `idle`, `disabled`, `update` or `restart`. Payloads of
+events, hooks and providers are in
+[Contribution points](/docs/plugins/reference/contribution-points).
+
+## Events from SOCode
+
+| Event | Payload | Meaning |
+|---|---|---|
+| `ui.ack` | `{ view, rev, accepted, reason? }` | A tree was taken or refused |
+| `ui.resync` | `{ view }` | A patch did not fit; send a whole `ui.render` |
+| `view.visibility` | `{ view, visible }` | The view was shown or hidden |
+| `view.close` | `{ view }` | The view is gone |
+| `stream.credit` | `{ stream, bytes }` | You may send this many more bytes |
+| `stream.cancel` | `{ stream }` | Nobody watches; stop producing |
+| `data.changed` | `{ area, keys }` | `settings` or `secrets` changed outside the plugin |
+
+## Requests to SOCode
+
+Every method of the [host API](/docs/plugins/reference/host-api) is a request
+with the method's name and its parameters.
+
+## Events to SOCode
+
+| Event | Payload | Meaning |
+|---|---|---|
+| `log` | `{ level, message }` | A log line; `level` is `debug`, `info`, `warn` or `error` |
+| `ui.render` | `{ view, rev, tree }` | A whole tree |
+| `ui.patch` | `{ view, rev, base, ops }` | Changes to the tree with the revision `base` |
+| `ui.error` | `{ view, message, stack? }` | Drawing failed; the last tree stays, with an error band |
+| `view.saveState` | `{ view, state }` | Up to 64 KiB, given back in the next `view.open` |
+| `view.setFlags` | `{ view, disabled }` | Ids of commands that are off in this view |
+| `table.patch`, `tree.patch` | `{ source, ops }` | Rows of a `Table`, or items of a `Tree` |
+| `stream.data` | `{ stream, seq, … }` | Data of a stream |
+| `stream.end` | `{ stream, reason, message? }` | `reason` is `done` or `error` |
+| `stream.cancel` | `{ stream }` | Discard the stream |
+
+## Trees
+
+A node has a `type`, a `key`, `props` and `children`. A callback is an id you
+choose, and it comes back as `cb` in `ui.event`:
+
+```json
+{
+  "view": "v1",
+  "rev": 1,
+  "tree": {
+    "type": "Stack",
+    "key": "root",
+    "props": { "gap": "s", "padding": "s" },
+    "children": [
+      { "type": "Heading", "key": "title", "props": { "level": 2 }, "children": ["Uptime"] },
+      { "type": "Button", "key": "go", "props": { "label": "Refresh", "onPress": { "$cb": "refresh" } } }
+    ]
+  }
+}
+```
+
+`rev` goes up with every render or patch. Keep the callbacks of a revision until
+SOCode accepts a newer one, since a click can still refer to the old tree.
+
+A control the user edits sends `edit` with its event. Put the same number in the
+control's `$edit` prop when you render the value back, so newer typing is not
+overwritten.
+
+Patch operations address nodes by their keys, joined with `/`:
+
+| `op` | Fields |
+|---|---|
+| `props` | `path`, `set`, `unset` |
+| `insert` | `parent`, `index`, `node` |
+| `remove` | `path` |
+| `move` | `path`, `parent`, `index` |
+| `replace` | `path`, `node` |
+
+Patches are optional. Sending a whole `ui.render` each time is correct.
+
+## Rows and items
+
+```json
+{
+  "source": "pods",
+  "ops": [
+    { "op": "upsert", "rows": [{ "key": "api-1", "cells": { "name": "api-1", "state": "Ready" } }] },
+    { "op": "remove", "keys": ["api-0"] }
+  ]
+}
+```
+
+`tree.patch` has `items` in place of `rows`. `{ "op": "clear" }` empties the
+source.
+
+## Streams
+
+Open a stream with the method `stream.open`, then send `stream.data` with `seq`
+counting from 1 without gaps.
+
+| Stream kind | Field of `stream.data` |
+|---|---|
+| `log` | `lines`: `[{ text, level?, ts? }]` |
+| `table` | `ops`, as in `table.patch` |
+| `bytes` | `data`: base64 |
+
+A stream starts with 1 MiB of credit. Count the bytes you send and stop at zero
+until `stream.credit` adds more. SOCode cancels a stream nobody has shown for
+30 seconds.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| A request | 64 KiB |
+| A result or any other frame | 1 MiB |
+| A tree | 512 KiB, 5,000 nodes, 64 levels |
+| Messages from the plugin | 500 a second and 2 MiB a second, over ten seconds |
+| Host calls at the same time | 64 |
+| Events waiting | 64 |
+| Open streams | 64 |
+| A log line in a stream | 16 KiB |
+| A `log` message | 8 KiB; the log keeps 200 lines |
+
+Over the message limit, requests fail with `rate_limited` and events are
+dropped. A plugin that stays over it for 30 seconds is stopped, and so is one
+that sends a frame over 1 MiB.

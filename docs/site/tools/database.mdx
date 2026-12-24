@@ -1,0 +1,101 @@
+---
+title: Database
+description: Query and edit PostgreSQL and MongoDB, connect through tunnels, and decide what agents may do with your data.
+---
+
+The **Database** view connects to PostgreSQL and MongoDB. You can browse tables, run queries and edit rows, and let agents query the same sources within limits you set. Open it from the project's apps in the sidebar.
+
+<AppWindow scene="database" caption="A console and its results in the Database view." />
+
+## Connect to a database
+
+<Steps>
+<Step>
+
+### Add a data source
+
+Press **New data source** and choose the kind. Enter the host, port, user and database. MongoDB also takes a connection string.
+
+</Step>
+<Step>
+
+### Choose how careful to be
+
+**Read-only** is on by default, and SOCode then refuses every write. Leave it on for a live database unless you need to change data.
+
+</Step>
+<Step>
+
+### Test and save
+
+Press **Test Connection**, then save. With **Save password** on, the password goes to the macOS Keychain.
+
+</Step>
+</Steps>
+
+A source can belong to all projects or to those you choose. **Databases** in the footer connects and disconnects them. Its **Find existing connections…** looks for databases in your shell aliases and running proxies.
+
+### Use a tunnel
+
+When a database is not reachable directly, set a tunnel in the data source: AlloyDB, Cloud SQL, kubectl or a command of your own. SOCode asks before it opens one. A tunnel keeps running after you quit SOCode; stop it from **Databases** in the footer, which can also show its log.
+
+## Run queries
+
+Open a table to see its rows, or press <Kbd>⌘T</Kbd> for a new console.
+
+| Shortcut | Action |
+| --- | --- |
+| <Kbd>⌘↩</Kbd> | Run the statement at the caret |
+| <Kbd>⌘⇧↩</Kbd> | Run all |
+| <Kbd>Esc</Kbd> | Stop |
+| <Kbd>⌘⌥L</Kbd> | Format |
+| <Kbd>⌘J</Kbd> | Show or hide the results |
+| <Kbd>⌘</Kbd>-click a table | Open its definition |
+
+**Explain** shows a query's plan. **Analyze** runs the query to measure it, and works for reads only. SOCode warns you before a `DROP`, a `TRUNCATE`, or an `UPDATE` or `DELETE` without a `WHERE`.
+
+Results load 500 rows at a time by default. Export them as CSV, TSV, JSON, SQL inserts or Markdown: the rows you loaded, or all of them to a file.
+
+You can also run SQL from a `.sql` file in the editor with <Kbd>⌘↩</Kbd>.
+
+## Edit rows
+
+You can edit the rows of one PostgreSQL table when the source is not read-only and the result includes the table's whole primary key.
+
+| Shortcut | Action |
+| --- | --- |
+| <Kbd>↩</Kbd> | Edit the cell |
+| <Kbd>⌫</Kbd> | Set to NULL |
+| <Kbd>⌘N</Kbd> / <Kbd>⌘D</Kbd> / <Kbd>⌘⌫</Kbd> | Add / clone / delete a row |
+| <Kbd>⌘Z</Kbd> / <Kbd>⌘⇧Z</Kbd> | Undo / redo a change |
+| <Kbd>⌘⇧P</Kbd> | Preview the SQL |
+| <Kbd>⌘↩</Kbd> | Submit |
+
+Nothing reaches the database until you press **Submit**. All changes go in one transaction, which fails if someone else changed a row in the meantime. **Undo last submit** reverses it.
+
+## Decide what agents may do
+
+Each data source has its own agent access:
+
+| Access | What agents can do |
+| --- | --- |
+| **Off** | Nothing |
+| **Read** (default) | Look at the schema and run read-only queries |
+| **Read & write, ask first** | Also write, with your approval for each statement |
+| **Read & write, never ask** | Also write, without asking |
+
+SOCode asks before an agent connects to a source for the first time. Your answer holds until you disconnect or quit. With **ask first**, you approve every write, whatever the session's access mode is.
+
+What agents run appears in the source's **Agent** console.
+
+<Callout type="warn" title="Query results go to the model">
+An agent's query results become part of its conversation and are sent to its provider. Set access to **Off** for data that must not leave your Mac.
+</Callout>
+
+## Next
+
+<Cards>
+  <Card title="Redis" href="/docs/tools/redis" description="Browse keys and watch a Redis server." />
+  <Card title="Permissions" href="/docs/agents/permissions" description="Access modes and approvals in a session." />
+  <Card title="Agent tools" href="/docs/agents/agent-tools" description="The tools agents get in every session." />
+</Cards>
