@@ -33,6 +33,9 @@ process, over Claude Code's control channel, before the prompt is sent:
 | Effort level (ultracode included) and Fast mode | `apply_flag_settings` (`effortLevel`, `ultracode`, `fastMode`), Claude Code 2.1.50 and later |
 | Plan mode, and Supervised, Auto-accept edits and Auto access | `set_permission_mode` |
 
+A process is also stopped when its session went on outside the app: it knows
+only what it read when it started ([sessions](tab-groups.md)).
+
 These still start a new process, because only a launch sets them: read-only
 access (it narrows the tools), full access (it allows bypassing
 permissions), going from no effort level to one or back (ultrathink counts

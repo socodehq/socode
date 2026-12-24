@@ -196,7 +196,7 @@ fn language(path: &str) -> Option<&'static Language> {
         "go" => &GO,
         "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "m" | "mm" | "java" | "kt" | "kts"
         | "cs" | "swift" | "scala" | "dart" | "zig" | "php" => &C_LIKE,
-        "rb" | "sh" | "bash" | "zsh" | "fish" => &HASH_LIKE,
+        "rb" | "ex" | "exs" | "sh" | "bash" | "zsh" | "fish" => &HASH_LIKE,
         _ => return None,
     })
 }

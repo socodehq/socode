@@ -148,6 +148,7 @@ impl Conversation {
                         this.run_history_actions(cx);
                         this.pump_follow_ups(cx);
                         this.mono_flush_external(cx);
+                        this.catch_up(cx);
                     }
                     Err(error) => this.status = error,
                 }

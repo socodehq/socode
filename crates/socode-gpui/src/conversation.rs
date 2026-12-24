@@ -3,6 +3,7 @@ mod approvals;
 mod attachment_drop;
 mod background_tasks;
 mod btw;
+pub(crate) mod catch_up;
 mod changes_shelf;
 mod commands;
 pub(crate) mod composer_features;
@@ -198,6 +199,10 @@ pub(crate) struct Conversation {
     history_actions: std::collections::VecDeque<history::HistoryAction>,
     pending_search: Option<(usize, String)>,
     loading: bool,
+    /// Looks for turns said elsewhere (`catch_up.rs`).
+    catching_up: Option<gpui::Task<()>>,
+    /// Watches for them while the chat is on screen.
+    following: Option<gpui::Task<()>>,
     pub(crate) busy: bool,
     /// The UI is idle; serialize the next launch behind the worker's last save.
     stopping: bool,
@@ -682,6 +687,8 @@ impl Conversation {
             status: "Loading conversation…".into(),
             loaded: false,
             history_unloaded: false,
+            catching_up: None,
+            following: None,
             history_actions: Default::default(),
             pending_search: None,
             loading: false,
@@ -784,12 +791,21 @@ impl Conversation {
         let store = self.store.clone();
         let id = self.summary.id;
         let mono = self.settings.mono.is_some();
+        let summary = self.summary.clone();
         let work = cx.background_executor().spawn(async move {
             let settings = locked(&store).and_then(|s| s.agent_settings(id));
+            let history = locked(&store).and_then(|s| s.load(id)).map(|mut history| {
+                let settings = settings.clone().ok().flatten().unwrap_or_default();
+                if !mono && let Some(chat) = catch_up::claude_chat(&summary, &settings, &store) {
+                    let shown = history.rows.len();
+                    (history.rows).extend(catch_up::catch_up(&chat, &store, shown, false));
+                }
+                history
+            });
             (
-                locked(&store)
-                    .and_then(|s| {
-                        let history = s.load(id)?;
+                history
+                    .and_then(|history| {
+                        let s = locked(&store)?;
                         let edits = if mono {
                             Vec::new()
                         } else {

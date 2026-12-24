@@ -129,6 +129,7 @@ impl AssetSource for Assets {
    "pencil-edit"=>include_bytes!("../assets/hugeicons/pencil-edit.svg"),
    "pin"=>include_bytes!("../assets/hugeicons/pin.svg"),
    "pin-off"=>include_bytes!("../assets/hugeicons/pin-off.svg"),
+   "puzzle"=>include_bytes!("../assets/hugeicons/puzzle.svg"),
    "share"=>include_bytes!("../assets/hugeicons/share.svg"),
    "shield-alert"=>include_bytes!("../assets/hugeicons/shield-alert.svg"),
    "sliders"=>include_bytes!("../assets/hugeicons/sliders.svg"),

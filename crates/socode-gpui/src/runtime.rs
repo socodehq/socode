@@ -1,3 +1,4 @@
+use crate::conversation::catch_up;
 use socode_core::agent::{Approval, Control, Settings};
 use socode_core::{
     provider::{self, Event, Kind, Request},
@@ -9,6 +10,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
+#[cfg(all(test, unix))]
+mod catch_up_tests;
 pub(crate) mod contributions;
 #[cfg(all(test, unix))]
 mod follow_up_tests;
@@ -289,6 +292,10 @@ fn run_turn_using(
         socode_core::plugin_hooks::link_session(id, summary.id);
     }
     let mut turn_start = 0;
+    // Where the view's rows end: before the ones added from elsewhere.
+    let mut view_start = 0;
+    // The settings the provider was started with.
+    let mut launched = settings.clone();
     let mut turn_receipt: Option<(usize, socode_core::agent::TurnInfo)> = None;
     let mut mono_fingerprint = None;
     let mut visual_introduction = None;
@@ -331,6 +338,17 @@ fn run_turn_using(
         }
         transcript = locked(&store)?.load(summary.id)?;
         history_loaded = true;
+        view_start = transcript.rows.len();
+        // Said elsewhere since: the agent resumes with it, and it goes before
+        // this prompt.
+        if settings.remote_turn == socode_core::agent::RemoteTurn::default()
+            && let Some(chat) = catch_up::claude_chat(&summary, &settings, &store)
+        {
+            let missing = catch_up::catch_up(&chat, &store, view_start, true);
+            transcript.rows.extend(missing);
+            // Without it the turn still runs.
+            let _ = locked(&store)?.claude_turn_started(summary.id);
+        }
         turn_start = transcript.rows.len();
         settings.operator_enabled |= settings.operator;
         let mut persisted = settings.clone();
@@ -412,8 +430,8 @@ fn run_turn_using(
                 follow_up_withdrawn: Vec::new(),
                 follow_up_errors: Vec::new(),
                 delivered: settings.mono_message_id.clone(),
-                start,
-                rows: transcript.rows[start..].to_vec(),
+                start: view_start.min(start),
+                rows: transcript.rows[view_start.min(start)..].to_vec(),
                 provider_id: None,
                 model: None,
                 config_model: None,
@@ -820,6 +838,7 @@ fn run_turn_using(
                 prompt = discovery.prepend(prompt);
             }
         }
+        launched = settings.clone();
         let request = Request {
             kind,
             binary,
@@ -1289,7 +1308,7 @@ fn run_turn_using(
     // unseen by the UI. Replay the turn on failure before sending an error or
     // settled tools; starting after those missing rows would abort in patch().
     let mut final_start = if result.is_err() {
-        turn_start
+        view_start
     } else {
         transcript.rows.len()
     };
@@ -1386,6 +1405,15 @@ fn run_turn_using(
         info.completed_at = info.started_at.map(|_| completed);
         if let Err(error) = persistence::save_turn_receipt(&store, summary.id, turn, info) {
             status = format!("{status} · Saving turn metadata failed: {error}");
+        }
+    }
+    // The provider's lines of this turn are in its file by now.
+    if history_loaded {
+        let mut summary = summary.clone();
+        summary.provider_id = provider_id.clone();
+        if let Some(chat) = catch_up::claude_chat(&summary, &launched, &store) {
+            let caught_up = chat.caught_up();
+            let _ = locked(&store).and_then(|s| s.claude_turn_ended(summary.id, &caught_up));
         }
     }
     if let Err(error) = handoff_save {

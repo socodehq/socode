@@ -43,7 +43,7 @@ pub(crate) fn app_loads(url: &str) {
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -130,8 +130,12 @@ pub(crate) enum Work {
 pub(crate) struct Runtime {
     pub app: AsyncApp,
     pub registry: Arc<Mutex<Registry>>,
+    /// The root of the browser profiles, which Chromium starts on.
+    pub profiles: PathBuf,
     /// Enabled extensions, by id.
     pub exts: HashMap<String, Arc<Ext>>,
+    /// Those whose buttons show only in the extensions menu.
+    pub unpinned: HashSet<String>,
     pub instances: HashMap<InstanceKey, instance::Instance>,
     pub tabs: tabs::Tracker,
     pub pages: pages::Pages,
@@ -199,7 +203,9 @@ pub(crate) fn init(data_dir: Option<PathBuf>, cx: &mut App) {
         *r.borrow_mut() = Some(Runtime {
             app: cx.to_async(),
             registry: Arc::new(Mutex::new(registry)),
+            profiles: data_dir.join("Browser"),
             exts: HashMap::new(),
+            unpinned: HashSet::new(),
             instances: HashMap::new(),
             tabs: tabs::Tracker::default(),
             pages: pages::Pages::default(),
@@ -241,6 +247,10 @@ pub(crate) fn reload_exts() {
     };
     let enabled = registry.lock().unwrap().enabled();
     let mut exts = HashMap::new();
+    let unpinned: HashSet<String> = (enabled.iter())
+        .filter(|(installed, _)| !installed.pinned)
+        .map(|(installed, _)| installed.id.clone())
+        .collect();
     for (installed, dir) in enabled {
         match Manifest::load(&dir, &locale) {
             Ok(manifest) => {
@@ -273,6 +283,7 @@ pub(crate) fn reload_exts() {
             .map(|(key, _)| key.clone())
             .collect();
         rt.exts = exts;
+        rt.unpinned = unpinned;
         stale
     })
     .unwrap_or_default();
@@ -381,6 +392,24 @@ pub(crate) fn set_enabled(id: &str, enabled: bool) {
         set_work(Work::Failed(e));
     }
     reload_exts();
+}
+
+/// Shows the extension's button in the toolbar, or only in the menu. The
+/// extension itself runs on as it was.
+pub(crate) fn set_pinned(id: &str, pinned: bool) {
+    let Some(registry) = with(|rt| rt.registry.clone()) else {
+        return;
+    };
+    let result = registry.lock().unwrap().set_pinned(id, pinned);
+    if let Err(e) = result {
+        log::warn!("browser: extension {id}: pin: {e}");
+        return;
+    }
+    with(|rt| match pinned {
+        true => rt.unpinned.remove(id),
+        false => rt.unpinned.insert(id.to_owned()),
+    });
+    changed();
 }
 
 pub(crate) fn uninstall(id: &str) {

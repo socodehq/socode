@@ -47,6 +47,7 @@ impl Document {
                     Part::Code { fence, lines } => div()
                         .id(row_id)
                         .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
                         .rounded_md()
                         .bg(content(0.05))
                         .py_1()

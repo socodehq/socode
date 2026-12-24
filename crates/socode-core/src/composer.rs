@@ -210,6 +210,22 @@ pub fn image_data(path: &Path) -> Result<String, String> {
     }
     Ok(base64::engine::general_purpose::STANDARD.encode(data))
 }
+/// The bytes of an image file that a conversation names. Only a regular file is
+/// opened, since a pipe would never end, and only up to the attachment limit.
+pub fn read_image(path: &Path) -> Result<Vec<u8>, String> {
+    let meta = path.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Not a file.".into());
+    }
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_EMBED_BYTES + 1).read_to_end(&mut data))
+        .map_err(|e| e.to_string())?;
+    if data.len() as u64 > MAX_EMBED_BYTES {
+        return Err("Image is larger than 20 MB.".into());
+    }
+    Ok(data)
+}
 /// Decode a saved desktop image attachment off the UI thread.
 pub fn decode_image_data(data: &str) -> Result<Vec<u8>, String> {
     use base64::Engine;

@@ -59,6 +59,7 @@ tree-sitter-yaml = "0.7"
 tree-sitter-toml-ng = "0.7"
 tree-sitter-ruby = "0.23"
 tree-sitter-zig = "1.1"
+tree-sitter-elixir = "0.3"
 # The Remote Control dialog draws its link code from the module matrix.
 qrcode = { version = "0.14", default-features = false }
 
@@ -111,7 +112,7 @@ resolver = "2"
 members = [".", "../socode-core", "../socode-cef", "../socode-browser", "../socode-ai", "../socode-plugins", "../socode-catalog", "../socode-emulator"]
 
 [workspace.package]
-version = "0.1.21"
+version = "0.1.22"
 edition = "2021"
 license = "Apache-2.0"
 

@@ -1506,6 +1506,15 @@ impl Store {
         sql(tx.commit())?;
         Ok(fired)
     }
+    pub(super) fn shared_changed_at(&self, id: i64) -> Result<u64, String> {
+        let id = self.persisted_session_id(id)?;
+        let at = self
+            .conn
+            .query_row("SELECT updated_at FROM sessions WHERE id=?1", [id], |r| {
+                r.get::<_, i64>(0)
+            });
+        Ok(sql(at)?.max(0) as u64)
+    }
     pub(super) fn shared_delete(&self, id: i64) -> Result<(), String> {
         self.shared_writable()?;
         let original = self.persisted_session_id(id)?;
@@ -1531,6 +1540,8 @@ impl Store {
             .conn
             .execute("DELETE FROM sessions WHERE id=?1", [original]))?;
         sql(tx.commit())?;
+        // Kept apart from the session's own row, and of no use without it.
+        let _ = self.shared_delete_setting(&super::claude_catch_up::key(id));
         self.shared
             .as_ref()
             .unwrap()

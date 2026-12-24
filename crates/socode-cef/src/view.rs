@@ -220,6 +220,10 @@ fn string(value: Option<&CefString>) -> String {
 struct Live {
     browser: Browser,
     closing: Arc<AtomicBool>,
+    /// CEF's view, which can go before `OnBeforeClose`; the browser's window
+    /// handle dangles from then on.
+    #[cfg(target_os = "macos")]
+    view: crate::mac::view::WeakView,
 }
 
 thread_local! {
@@ -253,7 +257,12 @@ pub(crate) fn close_all() {
             if !asked {
                 host.close_browser(1);
             }
-            crate::mac::view::detach(host.window_handle());
+            // Looked up only now: the view may be gone already, with a close
+            // asked for earlier or by the one above.
+            let view = LIVE.with(|l| l.borrow().get(&id).and_then(|live| live.view.load()));
+            if let Some(view) = view {
+                view.removeFromSuperview();
+            }
         }
     });
     #[cfg(not(target_os = "macos"))]
@@ -420,6 +429,12 @@ wrap_life_span_handler! {
             let live = Live {
                 browser: browser.clone(),
                 closing: self.state.closing.clone(),
+                #[cfg(target_os = "macos")]
+                view: crate::mac::view::WeakView::new(
+                    browser
+                        .host()
+                        .map_or(std::ptr::null_mut(), |host| host.window_handle()),
+                ),
             };
             LIVE.with(|l| l.borrow_mut().insert(browser.identifier(), live));
             if let Some(key) = self.state.popup {

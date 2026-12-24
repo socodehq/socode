@@ -687,7 +687,8 @@ impl Shell {
         }
     }
 
-    /// Keeps in `ids` (newest first) the sessions the tree lists under `key`,
+    /// Puts the pinned sessions of `ids` (newest first) first, then keeps the
+    /// sessions the tree lists under `key`,
     /// a project or worktree folder: the first `base`, those "N more…" added,
     /// and the one in front of the user or any working, so those always have
     /// their row. Other open tabs do not count: they pile up, and the list
@@ -707,6 +708,7 @@ impl Shell {
             .workspace
             .active
             .map(|pane| self.workspace.session_for_pane(pane));
+        ids.sort_by_key(|id| !self.session_metadata(*id, cx).summary.pinned);
         let (mut seen, mut hidden) = (0, 0);
         ids.retain(|id| {
             seen += 1;
@@ -848,7 +850,7 @@ impl Shell {
         plate: Option<WorktreePlate>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (title, updated, provider, approval, working, archived) = {
+        let (title, updated, provider, approval, working, archived, pinned) = {
             let meta = self.session_metadata(id, cx);
             (
                 meta.display_title(),
@@ -857,6 +859,7 @@ impl Shell {
                 meta.needs_approval(),
                 meta.responding() || meta.busy,
                 meta.summary.archived,
+                meta.summary.pinned,
             )
         };
         let done = self.unseen_finished.contains(&id);
@@ -994,6 +997,17 @@ impl Shell {
                     )
                     .when_some(subagents, |d, (count, chevron)| {
                         d.child(count).child(chevron)
+                    })
+                    .when(pinned, |d| {
+                        d.child(
+                            div()
+                                .id(("rail-session-pin", id as u64 as usize))
+                                .debug_selector(move || format!("rail-session-pin-{id}"))
+                                .role(Role::Image)
+                                .aria_label("Pinned")
+                                .flex_shrink_0()
+                                .child(icon("pin", 12.).text_color(content(0.45))),
+                        )
                     })
                     .child(
                         div()
@@ -1413,6 +1427,51 @@ mod tests {
                 assert!(shell.sessions.len() <= loaded);
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_pinned_session_leads_its_project_with_a_pin(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, a, _) = window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let other = "/work/another-project";
+        // Enough newer sessions that the oldest is under "N more…".
+        let newest = window
+            .update(visual, |shell, _, cx| {
+                let mut newest = a;
+                for n in 1..=MAX_SESSIONS as u64 {
+                    let mut summary = locked(&shell.store)
+                        .unwrap()
+                        .create("codex", other)
+                        .unwrap();
+                    summary.has_messages = true;
+                    summary.updated_at = socode_core::time::now_ms() + n;
+                    newest = summary.id;
+                    let copy = summary.clone();
+                    shell.add(summary, cx);
+                    shell.session_summaries.insert(newest, copy);
+                }
+                newest
+            })
+            .unwrap();
+        tree(window, visual, &[other]);
+        assert!(at(visual, format!("rail-session-{a}")).is_none());
+        let pin = |visual: &mut VisualTestContext| {
+            window
+                .update(visual, |shell, window, cx| {
+                    shell.run_menu(MenuTarget::Session(a), "pin", None, window, cx)
+                })
+                .unwrap();
+            visual.run_until_parked();
+        };
+        pin(visual);
+        let row = at(visual, format!("rail-session-{a}")).expect("pinned: listed");
+        let next = at(visual, format!("rail-session-{newest}")).unwrap();
+        assert!(row.top() < next.top(), "{row:?} over {next:?}");
+        assert!(at(visual, format!("rail-session-pin-{a}")).is_some());
+        assert!(at(visual, format!("rail-session-pin-{newest}")).is_none());
+        pin(visual);
+        assert!(at(visual, format!("rail-session-{a}")).is_none());
     }
 
     #[gpui::test]

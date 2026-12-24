@@ -163,6 +163,8 @@ impl NewSessionDefaults {
         worktree_cwd: Option<String>,
         history: Option<SessionHistory>,
     ) -> Result<(Session, socode_core::agent::Settings), String> {
+        let resumed = self.resume.clone().filter(|r| r.kind == Kind::Claude);
+        let end = history.as_ref().map(|history| history.end);
         let (mut summary, settings) = self.create(store, cwd, worktree_cwd)?;
         if let Some(history) = history.filter(|history| !history.rows.is_empty())
             && store.write_rows(summary.id, 0, &history.rows).is_ok()
@@ -172,6 +174,10 @@ impl NewSessionDefaults {
                 && store.title(summary.id, &title).is_ok()
             {
                 summary.title = title;
+            }
+            // Without this mark, what came after this moment is still found.
+            if let (Some(session), Some(end)) = (resumed, end) {
+                let _ = store.resumed_claude(summary.id, &session, end);
             }
         }
         Ok((summary, settings))

@@ -56,6 +56,22 @@ impl Shell {
             SiteAsk::BrowserSettings => {
                 self.open_settings(crate::settings::Section::Browser, window, cx)
             }
+            SiteAsk::ManageExtensions => {
+                self.open_settings(crate::settings::Section::Browser, window, cx);
+                if let Some(settings) = self.settings.clone() {
+                    settings.update(cx, |view, cx| {
+                        view.reveal_setting("browser-extensions-installed", cx)
+                    });
+                }
+            }
+            SiteAsk::OpenExtension(id) => {
+                let Some(page) = self.browser_page(pane, cx) else {
+                    return;
+                };
+                self.after_browse_overlay(window, cx, move |window, cx| {
+                    page.read(cx).open_extension(&id, window)
+                });
+            }
         }
     }
 

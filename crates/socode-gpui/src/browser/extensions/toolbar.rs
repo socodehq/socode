@@ -21,11 +21,16 @@ use serde_json::{Value, json};
 use socode_core::browser::{CdpClient, extensions::api};
 
 use super::{Ext, InstanceKey, spawn, with};
-use crate::theme::content;
+use crate::{
+    browser::{Engine, EngineState},
+    theme::content,
+};
 
 /// Chrome's popup size limits.
 const MIN: (i32, i32) = (25, 25);
 const MAX: (i32, i32) = (800, 600);
+/// How long a click waits for Chromium to start.
+const ENGINE_START: Duration = Duration::from_secs(20);
 /// A click this soon after a blur closed the popup is that same close.
 const REOPEN_GRACE: Duration = Duration::from_millis(400);
 
@@ -265,9 +270,44 @@ pub(crate) fn close_popup(key: &InstanceKey) {
     }
 }
 
+/// Chromium starts with the first page: on an empty tab a click may come
+/// before it, so it starts for the popup, which opens once it runs.
+fn start_engine_and_open(key: InstanceKey, tab: Option<i64>) {
+    thread_local!(static STARTING: Cell<bool> = const { Cell::new(false) });
+    if STARTING.replace(true) {
+        return;
+    }
+    let Some((app, profiles)) = with(|rt| (rt.app.clone(), rt.profiles.clone())) else {
+        STARTING.set(false);
+        return;
+    };
+    spawn(async move {
+        let engine = app.update(|cx| {
+            let engine = Engine::global(cx);
+            engine.update(cx, |engine, cx| engine.ensure(profiles, cx));
+            engine
+        });
+        let deadline = Instant::now() + ENGINE_START;
+        while Instant::now() < deadline
+            && engine.read_with(&app, |engine, _| engine.state == EngineState::Idle)
+        {
+            super::sleep(Duration::from_millis(50)).await;
+        }
+        STARTING.set(false);
+        // A failed start is in the log.
+        if crate::browser::engine_started() {
+            open_popup(&key, tab);
+        }
+    });
+}
+
 /// The button's click (or `action.openPopup`): opens the popup, or closes
 /// it if open. Without a popup page, `action.onClicked` fires instead.
 pub(crate) fn open_popup(key: &InstanceKey, tab: Option<i64>) {
+    if !crate::browser::engine_started() {
+        start_engine_and_open(key.clone(), tab);
+        return;
+    }
     if !super::instance::ensure(key) {
         return;
     }
@@ -461,16 +501,71 @@ fn dev_attach(
 
 /// The action buttons for a page of `profile` (its tab `tab`).
 pub(crate) fn buttons(profile: &socode_cef::Profile, tab: i64) -> Vec<AnyElement> {
+    draw_buttons(shown(profile, tab), tab)
+}
+
+/// [`buttons`], of the pinned extensions only.
+pub(crate) fn pinned_buttons(profile: &socode_cef::Profile, tab: i64) -> Vec<AnyElement> {
+    let mut list = shown(profile, tab);
+    list.retain(|s| s.pinned);
+    draw_buttons(list, tab)
+}
+
+/// An enabled extension in the extensions menu.
+pub(crate) struct MenuRow {
+    pub id: String,
+    pub name: String,
+    pub icon: AnyElement,
+    /// It has a button: a press opens it, and it can be pinned.
+    pub action: bool,
+    pub pinned: bool,
+}
+
+pub(crate) fn menu_rows(profile: &socode_cef::Profile, tab: i64) -> Vec<MenuRow> {
+    (shown(profile, tab).into_iter())
+        .map(|s| MenuRow {
+            id: s.ext.id.clone(),
+            name: s.ext.manifest.name.clone(),
+            icon: action_icon(&s.ext, &s.props),
+            action: s.ext.manifest.action.is_some(),
+            pinned: s.pinned,
+        })
+        .collect()
+}
+
+/// Opens the extension's popup under `bounds` of `window`, as a press on
+/// a button drawn there would.
+pub(crate) fn open_under(
+    profile: &socode_cef::Profile,
+    id: &str,
+    tab: i64,
+    bounds: Option<Bounds<Pixels>>,
+    window: &Window,
+) {
+    let Some(profile) = super::profile_key(profile) else {
+        return;
+    };
+    place(id, bounds, window);
+    let id = id.to_owned();
+    open_popup(&InstanceKey { profile, id }, Some(tab));
+}
+
+/// An enabled extension as a page shows it.
+struct Shown {
+    key: InstanceKey,
+    ext: Arc<Ext>,
+    props: Props,
+    open: bool,
+    pinned: bool,
+}
+
+/// The enabled extensions for a page of `profile`, by name.
+fn shown(profile: &socode_cef::Profile, tab: i64) -> Vec<Shown> {
     let Some(profile) = super::profile_key(profile) else {
         return Vec::new();
     };
-    let list: Vec<(InstanceKey, Arc<Ext>, Props, bool)> = with(|rt| {
-        let mut exts: Vec<Arc<Ext>> = rt
-            .exts
-            .values()
-            .filter(|e| e.manifest.action.is_some())
-            .cloned()
-            .collect();
+    with(|rt| {
+        let mut exts: Vec<Arc<Ext>> = rt.exts.values().cloned().collect();
         exts.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
         exts.into_iter()
             .map(|ext| {
@@ -482,15 +577,56 @@ pub(crate) fn buttons(profile: &socode_cef::Profile, tab: i64) -> Vec<AnyElement
                     Some(i) => (i.action.for_tab(Some(tab)), i.popup.is_some()),
                     None => (Props::default(), false),
                 };
-                (key, ext, props, open)
+                let pinned = !rt.unpinned.contains(&ext.id);
+                Shown {
+                    key,
+                    ext,
+                    props,
+                    open,
+                    pinned,
+                }
             })
             .collect()
     })
-    .unwrap_or_default();
+    .unwrap_or_default()
+}
+
+fn draw_buttons(list: Vec<Shown>, tab: i64) -> Vec<AnyElement> {
     list.into_iter()
+        .filter(|s| s.ext.manifest.action.is_some())
         .enumerate()
-        .map(|(n, (key, ext, props, open))| button(n, key, ext, props, open, tab))
+        .map(|(n, s)| button(n, s.key, s.ext, s.props, s.open, tab))
         .collect()
+}
+
+fn action_icon(ext: &Ext, props: &Props) -> AnyElement {
+    match &props.icon {
+        Some(Icon::Png(image)) => img(image.clone()).size(px(16.)).into_any_element(),
+        Some(Icon::Path(p)) => img(ext.dir.join(p)).size(px(16.)).into_any_element(),
+        None => match ext.manifest.icon(32) {
+            Some(p) => img(ext.dir.join(p)).size(px(16.)).into_any_element(),
+            None => div()
+                .size(px(16.))
+                .rounded_sm()
+                .bg(content(0.3))
+                .into_any_element(),
+        },
+    }
+}
+
+/// Notes where the extension's popup opens: under `bounds` of `window`.
+fn place(id: &str, bounds: Option<Bounds<Pixels>>, window: &Window) {
+    let zoom = f64::from(window.content_zoom());
+    if let Some(b) = bounds
+        && let Some(view) = window_view(window)
+    {
+        let placed = Placed {
+            view,
+            right: f64::from(f32::from(b.right())) * zoom,
+            bottom: f64::from(f32::from(b.bottom())) * zoom + 4.,
+        };
+        PLACED.with(|p| p.borrow_mut().insert(id.to_owned(), placed));
+    }
 }
 
 fn rgba(c: [u8; 4]) -> gpui::Rgba {
@@ -516,18 +652,7 @@ fn button(
         .or_else(|| ext.manifest.action.as_ref().and_then(|a| a.title.clone()))
         .unwrap_or_else(|| ext.manifest.name.clone());
     let enabled = props.enabled.unwrap_or(true);
-    let icon: AnyElement = match &props.icon {
-        Some(Icon::Png(image)) => img(image.clone()).size(px(16.)).into_any_element(),
-        Some(Icon::Path(p)) => img(ext.dir.join(p)).size(px(16.)).into_any_element(),
-        None => match ext.manifest.icon(32) {
-            Some(p) => img(ext.dir.join(p)).size(px(16.)).into_any_element(),
-            None => div()
-                .size(px(16.))
-                .rounded_sm()
-                .bg(content(0.3))
-                .into_any_element(),
-        },
-    };
+    let icon = action_icon(&ext, &props);
     let badge = props
         .badge_text
         .clone()
@@ -554,7 +679,6 @@ fn button(
         });
     let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
     let record = bounds.clone();
-    let id = key.id.clone();
     div()
         .id(ElementId::NamedInteger(
             "browser-extension".into(),
@@ -562,6 +686,7 @@ fn button(
         ))
         .role(gpui::Role::Button)
         .aria_label(gpui::SharedString::from(title.clone()))
+        .tooltip(crate::theme::tip(title))
         .relative()
         .flex()
         .flex_shrink_0()
@@ -586,17 +711,7 @@ fn button(
             .size_full(),
         )
         .on_click(move |_, window, _| {
-            let zoom = f64::from(window.content_zoom());
-            if let Some(b) = bounds.get()
-                && let Some(view) = window_view(window)
-            {
-                let placed = Placed {
-                    view,
-                    right: f64::from(f32::from(b.right())) * zoom,
-                    bottom: f64::from(f32::from(b.bottom())) * zoom + 4.,
-                };
-                PLACED.with(|p| p.borrow_mut().insert(id.clone(), placed));
-            }
+            place(&key.id, bounds.get(), window);
             open_popup(&key, Some(tab));
         })
         .into_any_element()

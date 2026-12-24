@@ -686,6 +686,9 @@ pub(super) fn prewarm(
         };
         drop(replaced);
     }
+    let resumes = (request.provider_id.is_some()).then(|| Binding::request(&request));
+    let epoch = |binding: &Binding| epochs().lock().unwrap().get(binding).copied();
+    let started = resumes.as_ref().and_then(epoch);
     let Ok(mut wire) = Wire::spawn(&mut command, &request) else {
         return;
     };
@@ -695,8 +698,15 @@ pub(super) fn prewarm(
     if session.is_some() {
         request.provider_id = session;
     }
-    process::mark_idle(wire.child.id(), true);
     let live = LiveOptions::of(&request);
+    // Forgotten while it started: it read the session before what made the
+    // app forget it. The lock is held through the insertion, as in
+    // `park_cancelled`.
+    let epochs = epochs().lock().unwrap();
+    if resumes.is_some_and(|binding| epochs.get(&binding).copied() != started) {
+        return;
+    }
+    process::mark_idle(wire.child.id(), true);
     idle_pool().lock().unwrap().push(Parked {
         wire,
         protocol: Protocol::new(request),
@@ -706,6 +716,7 @@ pub(super) fn prewarm(
         at: Instant::now(),
         owner: process::owner(),
     });
+    drop(epochs);
     enforce_idle_limit();
     watch();
 }

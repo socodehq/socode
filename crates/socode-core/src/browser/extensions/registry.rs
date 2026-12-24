@@ -30,6 +30,9 @@ pub struct Installed {
     pub id: String,
     pub version: String,
     pub enabled: bool,
+    /// Its button shows in the browser's toolbar, not only in the menu.
+    #[serde(default = "pinned_by_default")]
+    pub pinned: bool,
     #[serde(default)]
     pub from_store: bool,
     /// Seconds since the epoch.
@@ -44,6 +47,10 @@ pub struct Installed {
     pub granted_hosts: Vec<String>,
     #[serde(default)]
     pub held: Option<Held>,
+}
+
+fn pinned_by_default() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -198,6 +205,7 @@ impl Registry {
                     id: id.clone(),
                     version: version.clone(),
                     enabled: true,
+                    pinned: true,
                     from_store: verified.from_store,
                     installed_at: now(),
                     updated_at: now(),
@@ -279,6 +287,12 @@ impl Registry {
         self.save()
     }
 
+    pub fn set_pinned(&mut self, id: &str, pinned: bool) -> Result<(), String> {
+        let entry = self.get_mut(id).ok_or("not installed")?;
+        entry.pinned = pinned;
+        self.save()
+    }
+
     /// Removes the extension, its files and its data in every profile.
     pub fn uninstall(&mut self, id: &str) -> Result<(), String> {
         if !super::is_valid_id(id) {
@@ -335,6 +349,9 @@ mod tests {
             .unwrap();
         assert_eq!(outcome, Outcome::Installed("1.0".into()));
         assert!(reg.dir(&id).unwrap().join("background.js").exists());
+        // Pinned until the user says otherwise, which updates keep.
+        assert!(reg.get(&id).unwrap().pinned);
+        reg.set_pinned(&id, false).unwrap();
         assert_eq!(
             reg.install_crx(&package(&key, "1.0", &["storage"]), Some(&id), false)
                 .unwrap(),
@@ -369,6 +386,7 @@ mod tests {
         assert_eq!(reg.get(&id).unwrap().held.as_ref().unwrap().version, "1.2");
         assert_eq!(reg.approve_held(&id).unwrap().as_deref(), Some("1.2"));
         assert_eq!(reg.get(&id).unwrap().version, "1.2");
+        assert!(!reg.get(&id).unwrap().pinned);
         assert!(reg
             .get(&id)
             .unwrap()

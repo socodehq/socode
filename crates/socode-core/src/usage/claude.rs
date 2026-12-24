@@ -159,6 +159,34 @@ fn keychain_service(config: Option<&std::path::Path>) -> String {
 #[cfg(target_os = "macos")]
 /// The raw Keychain secret, or None when there is no item (or it cannot be read).
 fn keychain(config: Option<&std::path::Path>) -> Option<String> {
+    let service = keychain_service(config);
+    let account = crate::scm::shell::login_username();
+    login_item(account.as_deref(), |account| {
+        read_keychain(&service, account)
+    })
+}
+
+/// The CLI stores its login under the user's login name. An item of the same
+/// service under another name can come first in a search by service alone, so
+/// that search is only for when there is no item under the login name.
+#[cfg(target_os = "macos")]
+fn login_item(
+    account: Option<&str>,
+    read: impl Fn(Option<&str>) -> Result<Option<String>, ()>,
+) -> Option<String> {
+    if account.is_some() {
+        match read(account) {
+            Ok(None) => {}
+            // One that is there but cannot be read has no stand-in.
+            found => return found.ok().flatten(),
+        }
+    }
+    read(None).ok().flatten()
+}
+
+/// `Ok(None)` when there is no such item, an error when it cannot be read.
+#[cfg(target_os = "macos")]
+fn read_keychain(service: &str, account: Option<&str>) -> Result<Option<String>, ()> {
     use crate::process;
     use std::{
         process::{Command, Stdio},
@@ -167,17 +195,17 @@ fn keychain(config: Option<&std::path::Path>) -> Option<String> {
         time::Instant,
     };
 
-    let service = keychain_service(config);
     let mut command = Command::new("/usr/bin/security");
     command
-        .args(["find-generic-password", "-s", &service, "-w"])
+        .args(["find-generic-password", "-s", service, "-w"])
+        .args(account.iter().flat_map(|account| ["-a", account]))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     process::isolate(&mut command);
-    let mut child = process::spawn(&mut command).ok()?;
+    let mut child = process::spawn(&mut command).map_err(|_| ())?;
     let _registration = process::register(child.id());
-    let output = child.stdout.take()?;
+    let output = child.stdout.take().ok_or(())?;
     // Drain concurrently: waiting before reading can fill the pipe and hang.
     let (tx, rx) = mpsc::sync_channel(1);
     let reader = thread::spawn(move || {
@@ -192,10 +220,14 @@ fn keychain(config: Option<&std::path::Path>) -> Option<String> {
                 break rx
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     .ok()
-                    .flatten();
+                    .flatten()
+                    .map(Some)
+                    .ok_or(());
             }
-            Ok(Some(_)) | Err(_) => break None,
-            Ok(None) if Instant::now() >= deadline => break None,
+            // errSecItemNotFound, as `security` exits with it.
+            Ok(Some(status)) if status.code() == Some(44) => break Ok(None),
+            Ok(Some(_)) | Err(_) => break Err(()),
+            Ok(None) if Instant::now() >= deadline => break Err(()),
             Ok(None) => thread::sleep(Duration::from_millis(20)),
         }
     };
@@ -216,6 +248,25 @@ mod tests {
         let wiped = serde_json::json!({"accessToken":"","refreshToken":"","expiresAt":0});
         assert!(expired_error(&wiped).unavailable);
         assert!(expired_error(&serde_json::json!({"accessToken":"a"})).unavailable);
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_login_names_keychain_item_comes_before_others_of_the_service() {
+        let item = |text: &str| Ok(Some(text.to_owned()));
+        let any = |mine: Result<Option<String>, ()>| {
+            login_item(Some("me"), |account| match account {
+                Some("me") => mine.clone(),
+                Some(_) => unreachable!(),
+                None => item("other"),
+            })
+        };
+        assert_eq!(any(item("mine")).as_deref(), Some("mine"));
+        assert_eq!(any(Ok(None)).as_deref(), Some("other"));
+        assert_eq!(any(Err(())), None, "a locked item is not another's login");
+        assert_eq!(
+            login_item(None, |_| item("other")).as_deref(),
+            Some("other")
+        );
     }
     #[test]
     fn accepts_nested_and_legacy_credentials_without_logging_secrets() {

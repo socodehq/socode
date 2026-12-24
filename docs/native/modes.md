@@ -212,6 +212,16 @@ trusted connection, "Fill as …" while a sign-in field has the focus
 , the picker while Grab is on, and the downloads while one is coming.
 A page in Developer Mode has SOCode's developer bar over it instead.
 
+The puzzle button at the field's end (`browser/extensions_menu.rs`) shows at
+all times while a tab is open: its menu lists the enabled extensions. A
+press on one opens its popup, the pin beside it shows or hides its button in
+the row under the field, and **Manage Extensions** opens Settings → Browser
+at the installed ones. Extensions are pinned until unpinned
+(`extensions.json`). In Dev mode the page's toolbar has the pinned buttons
+and the puzzle button. A popup opened from the menu waits until the child
+window is gone (`Shell::after_browse_overlay`), which would take the
+keyboard from it.
+
 ### Site Control Center
 
 As SOCode's (`browser/site_controls.rs`): a 236-point panel under the
@@ -239,8 +249,8 @@ address field's Site Controls button, also opened by the Command Bar's
   with every storage type, as SOCode's), **All Site Settings…** (Settings →
   Browser). Both clears are Command Bar commands too.
 
-The panel, the site's details, the downloads, the saved passwords and
-Capture are the page's popovers (`BrowserPage::page_popovers`): in Browser
+The panel, the site's details, the downloads, the extensions menu, the saved
+passwords and Capture are the page's popovers (`BrowserPage::page_popovers`): in Browser
 mode they draw in the child window over the live page (§Overlays), and the
 page leaves them out (`popovers_elsewhere`). A press beside them or Esc
 closes them; the panel also closes when the page leaves its site.

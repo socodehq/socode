@@ -23,7 +23,7 @@ pub(super) fn link_urls(block: &mut Block) {
 /// Runs a link may be cut from: text with no link, code or other marker.
 fn plain(run: &InlineRun) -> bool {
     let style = &run.style;
-    style.link.is_none() && !style.code && !style.math && style.task.is_none()
+    style.link.is_none() && !style.code && style.task.is_none()
 }
 
 fn link_runs(runs: &mut Vec<InlineRun>) {

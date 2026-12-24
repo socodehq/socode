@@ -179,10 +179,13 @@ pub(crate) enum Part {
         last: bool,
     },
     Rule,
-    Math(String),
     Visual {
         id: String,
         caption: String,
+    },
+    Image {
+        url: String,
+        alt: String,
     },
 }
 #[derive(Clone, PartialEq)]
@@ -296,11 +299,17 @@ fn flatten(
             }
         }
         Block::Rule => add(Part::Rule, 24.),
-        Block::Math { tex } => add(Part::Math(tex.clone()), 16.),
         Block::Visual { id, caption } => add(
             Part::Visual {
                 id: id.clone(),
                 caption: caption.clone(),
+            },
+            16.,
+        ),
+        Block::Image { url, alt } => add(
+            Part::Image {
+                url: url.clone(),
+                alt: alt.clone(),
             },
             16.,
         ),
@@ -385,7 +394,7 @@ fn split_runs(runs: &[InlineRun]) -> Vec<Vec<InlineRun>> {
 pub(crate) fn word_count(row: &MarkdownRow) -> usize {
     let count = |runs: &[InlineRun]| {
         runs.iter()
-            .filter(|r| !r.style.code && !r.style.math && r.style.link.is_none())
+            .filter(|r| !r.style.code && r.style.link.is_none())
             .map(|r| r.text.split_whitespace().count())
             .sum::<usize>()
     };
@@ -599,7 +608,7 @@ fn rich_inline(
         for (part_ix, part) in run.text.split_inclusive(char::is_whitespace).enumerate() {
             let text = part.trim_end_matches(char::is_whitespace);
             if !text.is_empty() {
-                let alpha = if style.link.is_some() || style.math {
+                let alpha = if style.link.is_some() {
                     1.
                 } else {
                     let value = fade.map_or(1., |fade| fade.opacity(word));
@@ -762,6 +771,7 @@ pub(crate) fn resolve_file_links(row: &mut MarkdownRow, base: &str) {
                 resolve(runs, base);
             }
         }
+        Part::Image { url, .. } => *url = crate::file_editor::file_location(url, base).0,
         _ => {}
     }
 }
@@ -857,20 +867,15 @@ pub(crate) fn body_selected(
                 caption.clone()
             })
             .into_any_element(),
-        Part::Math(tex) => {
-            let styled = StyledText::new(tex.clone());
-            let layout = styled.layout().clone();
-            let child = styled.into_any_element();
-            let child = if let Some(selection) = selection {
-                selection.wrap(tex.clone().into(), layout, child)
+        // Only the transcript draws an answer's images, too.
+        Part::Image { url, alt } => body
+            .text_color(content(0.5))
+            .child(if alt.trim().is_empty() {
+                url.clone()
             } else {
-                child
-            };
-            body.font_family(crate::fonts::mono())
-                .text_color(content(0.78))
-                .child(child)
-                .into_any_element()
-        }
+                alt.clone()
+            })
+            .into_any_element(),
         Part::Table {
             cells,
             columns,
@@ -880,6 +885,7 @@ pub(crate) fn body_selected(
         } => body
             .id(id.clone())
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .rounded_t(px(if *header { 10. } else { 0. }))
             .rounded_b(px(if *last { 10. } else { 0. }))
             .border_1()

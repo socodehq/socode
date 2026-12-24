@@ -122,6 +122,10 @@ impl ProjectGit {
     pub(crate) fn project(&self) -> &str {
         &self.project
     }
+    /// Whether a change to `checkout`'s files or index is reported here soon.
+    pub(crate) fn watches(&self, checkout: &str) -> bool {
+        self.poll.is_some() && self.project == checkout
+    }
     pub(crate) fn available(&self) -> bool {
         !self.project.is_empty() && self.project != "~"
     }

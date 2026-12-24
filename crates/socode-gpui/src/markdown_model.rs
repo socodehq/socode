@@ -10,7 +10,6 @@ pub(crate) struct InlineStyle {
     pub strikethrough: bool,
     pub link: Option<String>,
     pub task: Option<TaskMarker>,
-    pub math: bool,
     pub search: Option<bool>,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -55,14 +54,16 @@ pub(crate) enum Block {
         align: Vec<TableAlign>,
     },
     Rule,
-    Math {
-        tex: String,
-    },
     /// `![caption](visual:id)` on its own line: a published visual placed
     /// in the prose.
     Visual {
         id: String,
         caption: String,
+    },
+    /// `![alt](path)` on its own line: a local image file.
+    Image {
+        url: String,
+        alt: String,
     },
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -449,10 +450,7 @@ fn parse_with_breaks(text: &str, hard_breaks: bool) -> BlockTree {
 fn parse_at(text: &str, base: usize, hard_breaks: bool) -> BlockTree {
     let parser = Parser::new_ext(
         text,
-        Options::ENABLE_TABLES
-            | Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_TASKLISTS
-            | Options::ENABLE_MATH,
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
     );
     let mut tree = BlockTree::default();
     let mut pending = Vec::new();
@@ -491,15 +489,24 @@ fn blocks(events: &mut Events<'_>, until: Option<TagEnd>, depth: usize) -> Vec<B
     while let Some(event) = events.next() {
         match event {
             Event::End(end) if until == Some(end) => break,
-            Event::Start(tag) if depth < 32 => match tag {
+            // An image in a tight list item is read with the text below.
+            Event::Start(tag) if depth < 32 && !matches!(tag, Tag::Image { .. }) => match tag {
                 Tag::Paragraph => {
                     if let Some(visual) = placed_visual(events) {
                         out.push(visual);
                         continue;
                     }
-                    out.push(Block::Paragraph {
-                        runs: inlines(events, TagEnd::Paragraph),
-                    })
+                    let from = out.len();
+                    let mut line = Line::default();
+                    while let Some(event) = events.next() {
+                        if event == Event::End(TagEnd::Paragraph) {
+                            break;
+                        }
+                        line.push(event, events, &mut out);
+                    }
+                    if !line.runs.is_empty() || out.len() == from {
+                        out.push(Block::Paragraph { runs: line.runs });
+                    }
                 }
                 Tag::Heading { level, .. } => {
                     let number = match level {
@@ -597,18 +604,17 @@ fn blocks(events: &mut Events<'_>, until: Option<TagEnd>, depth: usize) -> Vec<B
                 _ => {}
             },
             Event::Rule => out.push(Block::Rule),
-            Event::DisplayMath(tex) => out.push(Block::Math {
-                tex: tex.into_string(),
-            }),
             // Tight list items have no paragraph event around their inline runs.
             event @ (Event::Text(_)
             | Event::Code(_)
             | Event::TaskListMarker(_)
             | Event::SoftBreak
             | Event::HardBreak
-            | Event::InlineMath(_)) => {
-                let mut runs = vec![];
-                append_run(&mut runs, event, InlineStyle::default());
+            | Event::Start(Tag::Image { .. })) => {
+                let mut line = Line::default();
+                // An image alone on a line ends the paragraph before it.
+                let mut own = Vec::new();
+                line.push(event, events, &mut own);
                 while let Some(next) = events.peek() {
                     if matches!(
                         next,
@@ -622,12 +628,19 @@ fn blocks(events: &mut Events<'_>, until: Option<TagEnd>, depth: usize) -> Vec<B
                         break;
                     }
                     let next = events.next().unwrap();
-                    match next {
-                        Event::Start(tag) => {
-                            inline_span(events, tag, InlineStyle::default(), &mut runs)
-                        }
-                        event => append_run(&mut runs, event, InlineStyle::default()),
-                    }
+                    line.push(next, events, &mut own);
+                }
+                if let Some(Block::Paragraph { runs }) = own.first_mut()
+                    && let Some(Block::Paragraph { runs: previous }) = out.last_mut()
+                {
+                    previous.append(runs);
+                    own.remove(0);
+                }
+                let placed = !own.is_empty();
+                out.append(&mut own);
+                let runs = line.runs;
+                if placed && runs.is_empty() {
+                    continue;
                 }
                 if let Some(Block::Paragraph { runs: previous }) = out.last_mut() {
                     previous.extend(runs);
@@ -684,6 +697,100 @@ fn placed_visual(events: &mut Events<'_>) -> Option<Block> {
     }
     Some(Block::Visual { id, caption })
 }
+/// Whether an image names a file on this computer. One on the web is not
+/// fetched, so it stays a link.
+fn is_local_image(url: &str) -> bool {
+    let path = url.strip_prefix("file://").unwrap_or(url);
+    let scheme = path
+        .split_once(':')
+        .is_some_and(|(scheme, _)| scheme.len() > 1 && !scheme.contains(['/', '\\', '.']));
+    let extension = path.rsplit_once('.').map(|(_, extension)| extension);
+    !scheme
+        && !path.starts_with("//")
+        && !path.starts_with(r"\\")
+        && (path.len() == url.len() || path.starts_with('/'))
+        && extension.is_some_and(|extension| {
+            ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+}
+
+/// A paragraph's text as it is read, split around the images that stand
+/// alone on a line. An image within a sentence stays in it, as a link.
+#[derive(Default)]
+struct Line {
+    runs: Vec<InlineRun>,
+    /// Where the current line starts in `runs`.
+    start: usize,
+}
+impl Line {
+    fn push(&mut self, event: Event<'_>, events: &mut Events<'_>, out: &mut Vec<Block>) {
+        let is_break = |event: &Event| matches!(event, Event::SoftBreak | Event::HardBreak);
+        let blank = |run: &InlineRun| run.style.task.is_none() && run.text.trim().is_empty();
+        match event {
+            Event::Start(tag) => {
+                let url = match &tag {
+                    Tag::Image { dest_url, .. } if is_local_image(dest_url) => dest_url.to_string(),
+                    _ => {
+                        return inline_span(events, tag, InlineStyle::default(), &mut self.runs);
+                    }
+                };
+                let mut image = Vec::new();
+                inline_span(events, tag, InlineStyle::default(), &mut image);
+                while matches!(events.peek(), Some(Event::Text(text)) if text.trim().is_empty()) {
+                    events.next();
+                    image.push(InlineRun {
+                        text: " ".into(),
+                        style: InlineStyle::default(),
+                    });
+                }
+                let alone = self.runs[self.start..].iter().all(blank)
+                    && !matches!(
+                        events.peek(),
+                        Some(
+                            Event::Text(_)
+                                | Event::Code(_)
+                                | Event::Start(
+                                    Tag::Strong
+                                        | Tag::Emphasis
+                                        | Tag::Strikethrough
+                                        | Tag::Link { .. }
+                                )
+                        )
+                    );
+                if !alone {
+                    self.runs.append(&mut image);
+                    return;
+                }
+                // The break before the image goes with the line it ended.
+                self.runs.truncate(self.start.saturating_sub(1));
+                self.start = 0;
+                let runs = std::mem::take(&mut self.runs);
+                if !runs.iter().all(blank) {
+                    out.push(Block::Paragraph { runs });
+                }
+                let alt = if image.iter().all(|run| run.text == url) {
+                    String::new()
+                } else {
+                    let alt: String = image.iter().map(|run| run.text.as_str()).collect();
+                    alt.trim().to_owned()
+                };
+                out.push(Block::Image { url, alt });
+                if events.peek().is_some_and(is_break) {
+                    events.next();
+                }
+            }
+            event => {
+                let ends = is_break(&event);
+                append_run(&mut self.runs, event, InlineStyle::default());
+                if ends {
+                    self.start = self.runs.len();
+                }
+            }
+        }
+    }
+}
 fn inlines(events: &mut Events<'_>, end: TagEnd) -> Vec<InlineRun> {
     let mut out = Vec::new();
     while let Some(event) = events.next() {
@@ -709,6 +816,22 @@ fn inline_span(
         Tag::Link { dest_url, .. } if dest_url.as_ref() != "streamdown:incomplete-link" => {
             style.link = Some(dest_url.into_string());
         }
+        // An image within text is its description, linked to the image.
+        Tag::Image { dest_url, .. }
+            if style.link.is_none()
+                && (is_local_image(&dest_url)
+                    || dest_url.starts_with("https://")
+                    || dest_url.starts_with("http://")) =>
+        {
+            style.link = Some(dest_url.to_string());
+            if matches!(events.peek(), Some(Event::End(TagEnd::Image))) {
+                let text = dest_url.into_string();
+                out.push(InlineRun {
+                    text,
+                    style: style.clone(),
+                });
+            }
+        }
         _ => {}
     }
     while let Some(event) = events.next() {
@@ -731,10 +854,6 @@ fn append_run(out: &mut Vec<InlineRun>, event: Event<'_>, mut style: InlineStyle
         Event::TaskListMarker(checked) => {
             style.task = Some(TaskMarker { checked });
             "\u{200b}".into()
-        }
-        Event::InlineMath(text) => {
-            style.math = true;
-            text.into_string()
         }
         _ => return,
     };
@@ -766,6 +885,152 @@ mod note_break_tests {
             panic!("expected code")
         };
         assert_eq!(code, "one\ntwo\n");
+    }
+
+    fn shape(blocks: &[Block]) -> Vec<String> {
+        blocks
+            .iter()
+            .flat_map(|block| match block {
+                Block::Paragraph { runs } => vec![
+                    runs.iter()
+                        .map(|run| match &run.style.link {
+                            Some(link) => format!("<{}>({link})", run.text),
+                            None => run.text.clone(),
+                        })
+                        .collect(),
+                ],
+                Block::Image { url, alt } => vec![format!("image {alt}={url}")],
+                Block::Visual { id, .. } => vec![format!("visual {id}")],
+                Block::List { items, .. } => {
+                    items.iter().map(|item| shape(item).join(" | ")).collect()
+                }
+                _ => vec!["other".into()],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn local_images_alone_on_a_line_are_placed_and_others_stay_text() {
+        let read = |text: &str| {
+            let tree = parse_full(text);
+            let blocks: Vec<_> = tree.blocks.iter().map(|top| top.block.clone()).collect();
+            shape(&blocks)
+        };
+        assert_eq!(
+            read("![Shot](file:///a/s.png)"),
+            ["image Shot=file:///a/s.png"]
+        );
+        assert_eq!(
+            read("Before\n![One](a.png)\n![](b.JPG) \nAfter **it**"),
+            ["Before", "image One=a.png", "image =b.JPG", "After it"]
+        );
+        assert_eq!(
+            read("See ![the icon](i.svg) here"),
+            ["See <the icon>(i.svg) here"]
+        );
+        assert_eq!(
+            read("- ![Item](i.png)\n- Result:\n  ![R](r.png)\n- plain"),
+            ["image Item=i.png", "Result: | image R=r.png", "plain"]
+        );
+        // Nothing on the web is fetched, whatever the answer says.
+        assert_eq!(
+            read("![x](https://x.test/b.png)\n\n![](http://x.test/c.png)"),
+            [
+                "<x>(https://x.test/b.png)",
+                "<http://x.test/c.png>(http://x.test/c.png)"
+            ]
+        );
+        for url in [
+            "//host/a.png",
+            "file://host/a.png",
+            "ftp://h/a.png",
+            "data:image/png;base64,x.png",
+        ] {
+            assert!(!is_local_image(url), "{url}");
+        }
+        assert!(is_local_image("C:/shots/a.png"));
+        assert_eq!(read("![Chart](visual:chart-1)"), ["visual chart-1"]);
+        assert_eq!(
+            read("[![CI](https://x.test/b.svg)](https://x.test)"),
+            ["<CI>(https://x.test)"]
+        );
+    }
+}
+
+#[cfg(test)]
+mod dollar_tests {
+    use super::*;
+
+    fn styled_text(runs: &[InlineRun]) -> Vec<(String, bool, bool)> {
+        let mut out: Vec<(String, bool, bool)> = Vec::new();
+        for run in runs {
+            match out.last_mut() {
+                Some((text, bold, code)) if (*bold, *code) == (run.style.bold, run.style.code) => {
+                    text.push_str(&run.text)
+                }
+                _ => out.push((run.text.clone(), run.style.bold, run.style.code)),
+            }
+        }
+        out
+    }
+    fn paragraph(block: &Block) -> Vec<(String, bool, bool)> {
+        let Block::Paragraph { runs } = block else {
+            panic!("expected paragraph, got {block:?}")
+        };
+        styled_text(runs)
+    }
+
+    #[test]
+    fn two_amounts_in_one_block_stay_literal() {
+        let prose = "the +$1,000 is printed on the statement, the other 7 deposits ($7,800).";
+        let tree = parse_full(prose);
+        assert_eq!(
+            paragraph(&tree.blocks[0].block),
+            [(prose.to_owned(), false, false)]
+        );
+    }
+
+    #[test]
+    fn markdown_between_two_amounts_still_applies() {
+        let tree = parse_full("pay $5 for **this** and `echo $HOME` (total $5-$6)");
+        assert_eq!(
+            paragraph(&tree.blocks[0].block),
+            [
+                ("pay $5 for ".to_owned(), false, false),
+                ("this".to_owned(), true, false),
+                (" and ".to_owned(), false, false),
+                ("echo $HOME".to_owned(), false, true),
+                (" (total $5-$6)".to_owned(), false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn amounts_in_table_cells_and_list_items_stay_literal() {
+        let tree = parse_full("| a | b |\n| - | - |\n| $1-$2 | $3 |\n\n- from $4-$5\n");
+        let Block::Table { rows, .. } = &tree.blocks[0].block else {
+            panic!("expected table")
+        };
+        assert_eq!(
+            styled_text(&rows[0][0]),
+            [("$1-$2".to_owned(), false, false)]
+        );
+        let Block::List { items, .. } = &tree.blocks[1].block else {
+            panic!("expected list")
+        };
+        assert_eq!(
+            paragraph(&items[0][0]),
+            [("from $4-$5".to_owned(), false, false)]
+        );
+    }
+
+    #[test]
+    fn double_dollar_text_is_shown_instead_of_dropped() {
+        let tree = parse_full("$$x^2$$");
+        assert_eq!(
+            paragraph(&tree.blocks[0].block),
+            [("$$x^2$$".to_owned(), false, false)]
+        );
     }
 }
 

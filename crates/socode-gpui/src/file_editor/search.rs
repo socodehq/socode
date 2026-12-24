@@ -35,22 +35,7 @@ impl FileEditor {
             .into_any_element()
     }
     pub(super) fn search_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let count = if self.search_invalid {
-            "Invalid regex".into()
-        } else if self.search.read(cx).content.is_empty() {
-            String::new()
-        } else if self.matches.is_empty() {
-            "No results".into()
-        } else {
-            format!(
-                "{} of {}{}",
-                self.match_index + 1,
-                self.matches.len().min(999),
-                if self.matches.len() > 999 { "+" } else { "" }
-            )
-        };
-        let bad = self.search_invalid
-            || (!self.search.read(cx).content.is_empty() && self.matches.is_empty());
+        let (count, bad, has_matches) = self.search_display.status();
         let query = div()
             .h(px(26.))
             .min_w_0()
@@ -142,7 +127,7 @@ impl FileEditor {
                                 toggle("match-case", "Aa", "Match Case", self.match_case).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.match_case = !this.match_case;
-                                        this.find_matches(cx);
+                                        this.find_matches(true, cx);
                                     }),
                                 ),
                             )
@@ -150,14 +135,14 @@ impl FileEditor {
                                 toggle("whole-word", "ab", "Match Whole Word", self.whole_word)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.whole_word = !this.whole_word;
-                                        this.find_matches(cx);
+                                        this.find_matches(true, cx);
                                     })),
                             )
                             .child(
                                 toggle("use-regex", ".*", "Use Regular Expression", self.regex)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.regex = !this.regex;
-                                        this.find_matches(cx);
+                                        this.find_matches(true, cx);
                                     })),
                             ),
                     )
@@ -238,22 +223,12 @@ impl FileEditor {
                     .items_center()
                     .gap_1()
                     .child(
-                        icon_action(
-                            "find-prev",
-                            "Previous Match",
-                            "chevron-up",
-                            !self.matches.is_empty(),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.step_match(true, cx))),
+                        icon_action("find-prev", "Previous Match", "chevron-up", has_matches)
+                            .on_click(cx.listener(|this, _, _, cx| this.step_match(true, cx))),
                     )
                     .child(
-                        icon_action(
-                            "find-next",
-                            "Next Match",
-                            "chevron-down",
-                            !self.matches.is_empty(),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.step_match(false, cx))),
+                        icon_action("find-next", "Next Match", "chevron-down", has_matches)
+                            .on_click(cx.listener(|this, _, _, cx| this.step_match(false, cx))),
                     )
                     .child(
                         icon_action("close-find", "Close", "x", true)

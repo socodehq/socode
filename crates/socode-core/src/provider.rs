@@ -126,6 +126,7 @@ pub fn forget_session(kind: Kind, provider_id: &str, account_id: &str, cwd: &Pat
         opencode::forget_session(provider_id, account_id, cwd);
     }
 }
+mod ask_form;
 mod questions;
 mod remote_control;
 pub use remote_control::{

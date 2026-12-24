@@ -969,6 +969,20 @@ mod tests {
         );
         let more = wheel(visual, 100.);
         assert!(more > back || more == start.left(), "{more:?} {back:?}");
+        // A vertical wheel belongs to the chat: the block stays where it is.
+        let resting = wheel(visual, -80.);
+        for delta in [
+            ScrollDelta::Lines(point(0., -3.)),
+            ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ] {
+            visual.simulate_event(ScrollWheelEvent {
+                position: at,
+                delta,
+                ..Default::default()
+            });
+            visual.run_until_parked();
+            assert_eq!(visual.debug_bounds("code-lines").unwrap().left(), resting);
+        }
         // A real trackpad drifts a little vertically and reports gesture phases.
         let lines = |visual: &mut VisualTestContext, dx: f32| {
             visual.simulate_event(ScrollWheelEvent {

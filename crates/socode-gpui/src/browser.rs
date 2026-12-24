@@ -45,6 +45,7 @@ pub(crate) mod extensions;
 #[cfg(not(target_os = "macos"))]
 #[path = "browser/extensions_stub.rs"]
 pub(crate) mod extensions;
+mod extensions_menu;
 mod grab;
 /// The user's Layers in every page.
 pub(crate) mod layers;
@@ -639,6 +640,7 @@ pub(crate) struct BrowserPage {
     downloads: Vec<socode_cef::Download>,
     downloads_open: bool,
     downloads_anchor: AnchorSlot,
+    extensions_menu: extensions_menu::ExtensionsMenu,
     /// The first one shows; the rest wait their turn.
     prompts: VecDeque<PagePrompt>,
     /// The shown prompt's fields: user name and password, or a prompt's text.
@@ -781,6 +783,7 @@ impl BrowserPage {
             downloads: Vec::new(),
             downloads_open: false,
             downloads_anchor: AnchorSlot::default(),
+            extensions_menu: Default::default(),
             prompts: VecDeque::new(),
             prompt_fields: Vec::new(),
             prompt_focus: cx.focus_handle(),
@@ -1501,10 +1504,8 @@ impl BrowserPage {
                             .on_click(cx.listener(|this, _, _, cx| this.set_zoom(100, cx))),
                     )
                 })
-                .children(extensions::toolbar::buttons(
-                    &self.host.options.borrow().profile,
-                    self.host.shared.tab_id.0,
-                ))
+                .children(self.pinned_extensions())
+                .children(self.extensions_button(cx))
                 .child(self.grab_button(ready, cx))
                 .child(
                     icon_button_enabled("browser-devtools", "DevTools", "code", ready)

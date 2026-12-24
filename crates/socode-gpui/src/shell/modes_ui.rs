@@ -519,6 +519,7 @@ impl Shell {
             // A pull down from the list's top: the tabs slide down.
             .children(self.browse_user_pull_slide(false))
             .child(self.browse_address_field(cx))
+            .children(self.browse_pinned_extensions(cx))
             .child(self.browse_favorites(favorites, cx))
             .child(
                 div()
@@ -585,6 +586,27 @@ impl Shell {
         }
     }
 
+    /// The pinned extensions' buttons, under the address field, while a tab
+    /// is open.
+    fn browse_pinned_extensions(&self, cx: &App) -> Option<AnyElement> {
+        let (page, _) = self.browser_pages.get(&self.workspace.browse.active?)?;
+        let buttons = page.read(cx).pinned_extensions();
+        (!buttons.is_empty()).then(|| {
+            div()
+                .id("browse-pinned-extensions")
+                .debug_selector(|| "browse-pinned-extensions".into())
+                .flex_shrink_0()
+                .mt(px(-4.))
+                .mb(px(8.))
+                .px(px(6.))
+                .flex()
+                .flex_wrap()
+                .gap(px(2.))
+                .children(buttons)
+                .into_any_element()
+        })
+    }
+
     /// The address field, which reads as a search box (a glass, and
     /// [`BROWSE_ADDRESS_PLACEHOLDER`] when no page is open): the page on
     /// screen's site, which a click (or ⌘L) edits in the Command Bar; a
@@ -602,17 +624,20 @@ impl Shell {
         let page = (active)
             .and_then(|pane| self.browser_pages.get(&pane))
             .map(|(page, _)| page.clone());
-        let (status, actions, controls_open, field_anchor) = match page {
+        let (status, extensions, actions, controls_open, field_anchor) = match page {
             Some(page) => page.update(cx, |page, cx| {
                 (
                     page.address_status(cx),
+                    page.extensions_button(cx),
                     Some(page.address_actions(cx)),
                     page.site_controls_open(),
                     Some(page.address_field_probe()),
                 )
             }),
-            None => (None, None, false, None),
+            None => (None, None, None, false, None),
         };
+        // The buttons under the pointer leave the extensions button free.
+        let actions_right = if extensions.is_some() { 31. } else { 4. };
         // The site's Layers that are on, for the badge.
         let layers = if has_url {
             (self.workspace.browse.model.active_user_profile().boosts)
@@ -680,6 +705,7 @@ impl Shell {
             // The agent using the page shows at all times,
             // and "Fill as …", the picker and a download under way.
             .children(status)
+            .children(extensions)
             // Under the pointer (and while the Site Control Center is open),
             // over the host's end: Copy URL and Site Controls, as SOCode's;
             // the panel has what the page's toolbar had.
@@ -691,7 +717,7 @@ impl Shell {
                         .absolute()
                         .top_0()
                         .bottom_0()
-                        .right(px(4.))
+                        .right(px(actions_right))
                         .pl(px(6.))
                         .flex()
                         .items_center()

@@ -2528,6 +2528,80 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_extensions_menu_shows_without_hover_and_pins_and_manages(cx: &mut TestAppContext) {
+        const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Browser Extensions");
+        let ext = root.join(ID).join("1.0");
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(
+            ext.join("manifest.json"),
+            r#"{"name": "Test Pass", "version": "1.0", "manifest_version": 3, "action": {}}"#,
+        )
+        .unwrap();
+        // As an app from before pins wrote it: no `pinned`.
+        std::fs::write(
+            root.join("extensions.json"),
+            format!(r#"{{"extensions": [{{"id": "{ID}", "version": "1.0", "enabled": true}}]}}"#),
+        )
+        .unwrap();
+        let data = dir.path().to_path_buf();
+        cx.update(|cx| crate::browser::extensions::init(Some(data), cx));
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, session) = browse_window(cx);
+        window
+            .update(cx, |shell, window, cx| {
+                shell.open(session, window, cx);
+                shell.set_mode(AppMode::Browser, window, cx);
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        // On an empty new tab too.
+        assert!(visual.debug_bounds("browser-extensions").is_some());
+        assert!(visual.debug_bounds("browse-pinned-extensions").is_some());
+        window
+            .update(visual, |shell, window, cx| {
+                shell.browse_new_tab(Some("https://own.test/".into()), None, true, window, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let field = visual.debug_bounds("browse-address").unwrap();
+        let puzzle = (visual.debug_bounds("browser-extensions")).expect("shows without hover");
+        assert!(field.contains(&puzzle.center()));
+        // The buttons that show under the pointer leave it free.
+        let actions = visual.debug_bounds("browse-address-actions").unwrap();
+        assert!(actions.right() <= puzzle.left());
+        // Pinned until told otherwise.
+        assert!(visual.debug_bounds("browse-pinned-extensions").is_some());
+        visual.simulate_click(puzzle.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("browser-extension-row-0").is_some());
+        window
+            .update(visual, |shell, _, _| assert!(shell.command_bar.is_none()))
+            .unwrap();
+        let pin = visual.debug_bounds("browser-extension-pin-0").unwrap();
+        visual.simulate_click(pin.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("browse-pinned-extensions").is_none());
+        let saved = std::fs::read_to_string(root.join("extensions.json")).unwrap();
+        assert!(saved.contains(r#""pinned": false"#), "{saved}");
+        // The menu stays open for the next pin, and lists it still.
+        let pin = visual.debug_bounds("browser-extension-pin-0").unwrap();
+        visual.simulate_click(pin.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("browse-pinned-extensions").is_some());
+        let manage = visual.debug_bounds("browser-extensions-manage").unwrap();
+        visual.simulate_click(manage.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("browser-extensions-list").is_none());
+        window
+            .update(visual, |shell, _, _| assert!(shell.settings.is_some()))
+            .unwrap();
+    }
+
     #[test]
     fn reorder_takes_the_target_place_from_either_side() {
         let mut list = vec![1, 2, 3];

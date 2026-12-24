@@ -513,6 +513,115 @@ mod tests {
         let _ = std::fs::remove_dir_all(claude);
     }
 
+    /// Turns made in another app since show once the window is back in front,
+    /// or the chat is opened again, and not while the chat answers.
+    #[gpui::test]
+    fn a_resumed_chat_shows_what_its_session_got_elsewhere(cx: &mut TestAppContext) {
+        let window = setup(cx);
+        let (claude, _) = homes(window, cx);
+        let (here, _) = state(window, cx);
+        let file = keep_claude_as(&claude, &here, ID, "Helper rename");
+        resume(window, ID, cx);
+        let elsewhere = |text: &str| {
+            use std::io::Write;
+            let line = serde_json::json!({"type": "user", "cwd": here,
+                "timestamp": "2025-03-04T11:00:00.000Z",
+                "message": {"role": "user", "content": text}});
+            let mut file = std::fs::File::options().append(true).open(&file).unwrap();
+            write!(file, "\n{line}").unwrap();
+        };
+        let shown = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |shell, _, cx| {
+                    let id = shell.workspace.active.unwrap();
+                    let chat = shell.sessions[&id].read(cx);
+                    let view: Vec<_> = (chat.transcript.read(cx).source_rows().iter())
+                        .map(|row| (row.role.clone(), row.text.clone()))
+                        .collect();
+                    assert_eq!(view, rows(shell, id), "the view shows what is saved");
+                    view.into_iter().map(|row| row.1).collect::<Vec<_>>()
+                })
+                .unwrap()
+        };
+        assert_eq!(shown(cx), ["Rename the helper", "Renamed it."]);
+
+        elsewhere("From the desktop app");
+        let front = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |shell, _, cx| shell.window_activation_changed(true, cx))
+                .unwrap();
+            cx.run_until_parked();
+        };
+        front(cx);
+        assert_eq!(shown(cx).last().unwrap(), "From the desktop app");
+        front(cx);
+        assert_eq!(shown(cx).len(), 3, "once");
+
+        elsewhere("During a turn");
+        let busy = |busy: bool, cx: &mut TestAppContext| {
+            window
+                .update(cx, |shell, _, cx| {
+                    let chat = shell.sessions[&shell.workspace.active.unwrap()].clone();
+                    chat.update(cx, |chat, _| chat.busy = busy);
+                })
+                .unwrap();
+        };
+        busy(true, cx);
+        front(cx);
+        assert_eq!(shown(cx).len(), 3);
+        busy(false, cx);
+        resume(window, ID, cx);
+        assert_eq!(shown(cx).last().unwrap(), "During a turn");
+
+        // A chat whose rows were let go of gets them back, and the new ones.
+        elsewhere("While it was put away");
+        window
+            .update(cx, |shell, w, cx| {
+                let id = shell.workspace.active.unwrap();
+                let chat = shell.sessions[&id].clone();
+                chat.update(cx, |chat, cx| {
+                    let view = chat.transcript.clone();
+                    view.update(cx, |view, cx| view.visible(false, cx));
+                    assert!(chat.unload_history(cx));
+                });
+                shell.open(id, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(shown(cx).last().unwrap(), "While it was put away");
+        assert_eq!(shown(cx).len(), 5);
+
+        // On screen it needs nothing from the user.
+        let wait = |cx: &mut TestAppContext| {
+            for _ in 0..3 {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_secs(2));
+                cx.run_until_parked();
+            }
+        };
+        wait(cx);
+        elsewhere("While looking at it");
+        wait(cx);
+        assert_eq!(shown(cx).last().unwrap(), "While looking at it");
+        busy(true, cx);
+        elsewhere("While it answers");
+        wait(cx);
+        assert_eq!(shown(cx).len(), 6);
+        busy(false, cx);
+        wait(cx);
+        assert_eq!(shown(cx).len(), 7);
+        window
+            .update(cx, |shell, _, cx| {
+                let chat = shell.sessions[&shell.workspace.active.unwrap()].clone();
+                chat.update(cx, |chat, cx| chat.follow_session(false, cx));
+            })
+            .unwrap();
+        elsewhere("While it is hidden");
+        wait(cx);
+        assert_eq!(shown(cx).len(), 7, "a hidden chat is not followed");
+        let _ = std::fs::remove_dir_all(claude);
+    }
+
     #[gpui::test]
     fn the_id_of_a_codex_thread_starts_a_codex_chat(cx: &mut TestAppContext) {
         let window = setup(cx);

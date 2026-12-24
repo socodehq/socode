@@ -23,7 +23,7 @@ use crate::{
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    io::BufRead,
+    io::{BufRead, Seek},
     path::{Path, PathBuf},
 };
 
@@ -40,23 +40,88 @@ pub struct SessionHistory {
     pub rows: Vec<Row>,
     /// The name the provider gave the session, when it has one.
     pub title: Option<String>,
+    /// How much of a Claude Code file was read, in bytes: to its end, less a
+    /// last line that is still being written.
+    pub end: u64,
+    /// Whether Claude Code's lines held messages, shown or not.
+    pub messages: bool,
 }
 
 /// The conversation of the session file at `path`; `None` when the file
 /// cannot be opened. A file that stops being readable part way gives what
 /// came before.
 pub fn read_claude_session(path: &Path) -> Option<SessionHistory> {
-    let mut reader = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let mut history = History::default();
-    let mut line = Vec::new();
+    read_claude_session_after(path, 0, 0)
+}
+
+/// `read_claude_session_after` up to the first tool call that still waits for
+/// its result: rows are not changed once a chat has them, so a call shown
+/// early would never get its output.
+pub(super) fn read_settled_claude_session(
+    path: &Path,
+    from: u64,
+    after: u64,
+) -> Option<SessionHistory> {
+    let mut until = u64::MAX;
     loop {
+        let (read, waiting) = read_claude_session_until(path, from, after, until)?;
+        // Of calls made together, one before the cut can have its result
+        // after it: it waits too, then.
+        let Some(at) = waiting else {
+            return Some(read);
+        };
+        until = at;
+    }
+}
+
+/// The conversation from the byte `from` on, without the messages sent at
+/// `after` or before (epoch milliseconds; 0 for all).
+pub(super) fn read_claude_session_after(
+    path: &Path,
+    from: u64,
+    after: u64,
+) -> Option<SessionHistory> {
+    Some(read_claude_session_until(path, from, after, u64::MAX)?.0)
+}
+
+/// Also returns where the line of the first call without a result starts.
+fn read_claude_session_until(
+    path: &Path,
+    from: u64,
+    after: u64,
+    until: u64,
+) -> Option<(SessionHistory, Option<u64>)> {
+    let mut file = std::fs::File::open(path).ok()?;
+    file.seek(std::io::SeekFrom::Start(from)).ok()?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut history = History {
+        after,
+        ..Default::default()
+    };
+    let mut end = from;
+    let mut line = Vec::new();
+    while end < until {
         line.clear();
         match reader.read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => break,
-            Ok(_) => history.line(&line),
+            Ok(read) => {
+                let whole = line.ends_with(b"\n")
+                    || serde_json::from_slice::<serde::de::IgnoredAny>(&line).is_ok();
+                if !whole {
+                    break;
+                }
+                history.at = end;
+                history.line(&line);
+                end += read as u64;
+            }
         }
     }
-    Some(history.finish())
+    let waiting = history.waiting.values().min().copied();
+    let read = SessionHistory {
+        end,
+        ..history.finish()
+    };
+    Some((read, waiting))
 }
 
 /// Where a session's files are, seen from the folders a chat could resume
@@ -231,12 +296,19 @@ pub(super) struct History {
     transcript: Transcript,
     /// The most rows to keep (`MAX_ROWS`).
     cap: usize,
+    /// Messages sent at this time or before are left out (`0`: none are).
+    after: u64,
     /// How many rows were left out at the start so far.
     dropped: usize,
     /// Every tool call seen, by call id, with its row counted from the
     /// file's first while it waits for its result: a result is on a later
     /// line than its call.
     calls: HashMap<String, Option<usize>>,
+    /// Where the line being read starts in the file.
+    at: u64,
+    /// The calls that can still get a result, with where their lines start.
+    /// The next prompt ends the wait for one that was cut short.
+    waiting: HashMap<String, u64>,
     /// The name the user or the app that ran the session gave it.
     custom_title: Option<String>,
     /// The name Claude Code made up from the conversation.
@@ -254,8 +326,11 @@ impl Default for History {
         Self {
             transcript: Transcript::default(),
             cap: MAX_ROWS,
+            after: 0,
             dropped: 0,
             calls: HashMap::new(),
+            at: 0,
+            waiting: HashMap::new(),
             custom_title: None,
             ai_title: None,
             own_lines: false,
@@ -280,7 +355,14 @@ impl History {
                 self.folders.push(cwd.to_owned());
             }
         }
-        match line["type"].as_str().unwrap_or("") {
+        let kind = line["type"].as_str().unwrap_or("");
+        if self.after > 0
+            && matches!(kind, "user" | "assistant")
+            && millis(&line["timestamp"]).is_none_or(|at| at <= self.after)
+        {
+            return;
+        }
+        match kind {
             "custom-title" => {
                 self.custom_title = name(&line["customTitle"]).or(self.custom_title.take())
             }
@@ -359,6 +441,7 @@ impl History {
         // A note is a whole message, or a whole block beside what was typed.
         parts.retain(|text| !text.trim().is_empty() && !note(text));
         if !parts.is_empty() {
+            self.waiting.clear();
             let sent_at = millis(&line["timestamp"]);
             begin(&mut self.transcript, "user", &parts.join("\n\n"), sent_at);
         }
@@ -417,6 +500,7 @@ impl History {
         self.transcript.rows[row].sent_at = None;
         self.transcript.rows[row].text = serde_json::to_string(&call).unwrap_or_default();
         self.calls.insert(id.to_owned(), Some(row + self.dropped));
+        self.waiting.insert(id.to_owned(), self.at);
     }
 
     fn result(&mut self, block: &Value) {
@@ -428,6 +512,7 @@ impl History {
     }
 
     pub(super) fn close_call(&mut self, id: &str, output: String, failed: bool) {
+        self.waiting.remove(id);
         let waiting = self.calls.get_mut(id);
         // Its first result, of a call whose row is still kept.
         let row = (waiting.and_then(Option::take)).and_then(|row| row.checked_sub(self.dropped));
@@ -450,6 +535,8 @@ impl History {
         SessionHistory {
             rows: self.transcript.rows,
             title: self.custom_title.or(self.ai_title),
+            end: 0,
+            messages: self.own_lines,
         }
     }
 }

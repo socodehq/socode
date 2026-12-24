@@ -6714,7 +6714,7 @@ dependencies = [
 
 [[package]]
 name = "socode-ai"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "serde",
  "serde_json",
@@ -6724,7 +6724,7 @@ dependencies = [
 
 [[package]]
 name = "socode-browser"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "cssparser",
  "lol_html",
@@ -6739,7 +6739,7 @@ dependencies = [
 
 [[package]]
 name = "socode-catalog"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -6750,7 +6750,7 @@ dependencies = [
 
 [[package]]
 name = "socode-cef"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -6767,7 +6767,7 @@ dependencies = [
 
 [[package]]
 name = "socode-core"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "aes",
  "async-channel",
@@ -6822,7 +6822,7 @@ dependencies = [
 
 [[package]]
 name = "socode-emulator"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -6848,7 +6848,7 @@ dependencies = [
 
 [[package]]
 name = "socode-gpui"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -6897,6 +6897,7 @@ dependencies = [
  "tree-sitter-c",
  "tree-sitter-cpp",
  "tree-sitter-css",
+ "tree-sitter-elixir",
  "tree-sitter-go",
  "tree-sitter-html",
  "tree-sitter-java",
@@ -6916,7 +6917,7 @@ dependencies = [
 
 [[package]]
 name = "socode-plugins"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -7607,6 +7608,16 @@ name = "tree-sitter-css"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a5cbc5e18f29a2c6d6435891f42569525cf95435a3e01c2f1947abcde178686f"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-elixir"
+version = "0.3.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66dd064a762ed95bfc29857fa3cb7403bb1e5cb88112de0f6341b7e47284ba40"
 dependencies = [
  "cc",
  "tree-sitter-language",

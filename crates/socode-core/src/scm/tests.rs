@@ -1138,6 +1138,39 @@ fn commit_paths_amend_without_files_rewrites_only_the_message() {
 }
 
 #[test]
+fn editor_file_diff_takes_head_for_staged_only_changes_as_the_index_does() {
+    let dir = tmp();
+    let root = dir.path();
+    std::fs::create_dir(root.join("sub")).unwrap();
+    // Literal pathspecs: "[ab].txt" must not match a.txt.
+    let names = ["a.txt", "[ab].txt", "clean.txt"];
+    for base in ["", "sub/"] {
+        for name in names {
+            std::fs::write(root.join(format!("{base}{name}")), "one\n").unwrap();
+        }
+    }
+    assert!(init_git_commit(root, &[("seed", "x\n")]));
+    for cwd in [root.to_path_buf(), root.join("sub")] {
+        std::fs::write(cwd.join("a.txt"), "two\n").unwrap();
+        assert!(git(&cwd, &["add", "a.txt"]));
+        std::fs::write(cwd.join("[ab].txt"), "two\n").unwrap();
+        let read = |name: &str| {
+            let (diff, staged) = editor_file_diff(&cwd, name).unwrap();
+            (diff.original, staged)
+        };
+        assert_eq!(read("a.txt"), ("one\n".into(), true));
+        assert_eq!(read("[ab].txt"), ("one\n".into(), false));
+        assert_eq!(read("clean.txt"), ("one\n".into(), false));
+        std::fs::write(cwd.join("a.txt"), "three\n").unwrap();
+        assert_eq!(read("a.txt"), ("two\n".into(), false));
+        std::fs::write(cwd.join("new.txt"), "n\n").unwrap();
+        assert_eq!(read("new.txt"), (String::new(), false));
+        assert!(git(&cwd, &["add", "new.txt"]));
+        assert_eq!(read("new.txt"), (String::new(), true));
+    }
+}
+
+#[test]
 fn file_diff_head_compares_the_working_tree_with_head_whatever_is_staged() {
     let dir = tmp();
     assert!(init_git_commit(dir.path(), &[("a.txt", "one\n")]));

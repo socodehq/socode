@@ -1,6 +1,8 @@
 //! Session storage. Desktop launches use SOCode's existing schema directly.
 mod app_access;
 pub mod backup;
+mod claude_catch_up;
+pub use claude_catch_up::{CaughtUp, ClaudeChat, ClaudePlace, Unseen};
 mod claude_import;
 pub use claude_import::{read_claude_export, ClaudeImport};
 mod claude_session;
@@ -822,6 +824,20 @@ impl Store {
         }
         tx.commit().map_err(|e| e.to_string())
     }
+    /// When the rows of `id` last changed (epoch milliseconds).
+    pub(crate) fn changed_at(&self, id: i64) -> Result<u64, String> {
+        if self.shared.is_some() {
+            return self.shared_changed_at(id);
+        }
+        self.conn
+            .query_row(
+                "SELECT updated_at FROM native_sessions WHERE id=?1",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|at| at.max(0) as u64)
+            .map_err(|e| e.to_string())
+    }
     /// Archiving preserves the transcript, provider context and configuration.
     pub fn set_archived(&self, id: i64, archived: bool) -> Result<(), String> {
         if self.shared.is_some() {
@@ -1025,7 +1041,7 @@ impl Store {
         tx.execute("DELETE FROM native_reminders WHERE session_id=?1", [id])
             .map_err(|e| e.to_string())?;
         tx.execute(
-            "DELETE FROM native_settings WHERE key IN (?1,?2,?3,?5,?6,?7,?8,?9) OR key LIKE ?4",
+            "DELETE FROM native_settings WHERE key IN (?1,?2,?3,?5,?6,?7,?8,?9,?10) OR key LIKE ?4",
             params![
                 format!("agent:{id}"),
                 format!("context:{id}"),
@@ -1035,7 +1051,8 @@ impl Store {
                 format!("orchestration:{id}"),
                 format!("inbox-ask:{id}"),
                 format!("automation:{id}"),
-                format!("fork:{id}")
+                format!("fork:{id}"),
+                claude_catch_up::key(id)
             ],
         )
         .map_err(|e| e.to_string())?;

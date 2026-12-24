@@ -93,6 +93,9 @@ pub(super) struct BrowseOverlay {
     bounds: Bounds<Pixels>,
 }
 
+/// What waits for the child window to be gone.
+pub(super) type AfterOverlay = Box<dyn FnOnce(&mut Window, &mut App)>;
+
 impl Shell {
     /// The main window's frame when the child window opened.
     fn browse_overlay_main_bounds(&self) -> Option<Bounds<Pixels>> {
@@ -253,16 +256,44 @@ impl Shell {
         };
         let main = window.window_handle();
         let handle: AnyWindowHandle = open.handle.into();
+        let after = self.after_browse_overlay.take();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, _| {
                 crate::popover::set_opaque_glass(window.window_handle().window_id(), false);
                 window.remove_window()
             });
             // The main window takes the keyboard back, for the page.
-            let _ = main.update(cx, |_, window, _| window.activate_window());
+            let _ = main.update(cx, |_, window, cx| {
+                window.activate_window();
+                if let Some(after) = after {
+                    // Activating is a task of its own: this one follows it.
+                    window
+                        .spawn(cx, async move |cx| {
+                            let _ = cx.update(after);
+                        })
+                        .detach();
+                }
+            });
         });
         if self.browser_mode() {
             self.focus_browse_page(window, cx);
+        }
+    }
+
+    /// Runs `f` in the main window once the child window has closed and the
+    /// main one has the keyboard again: a window that opens before that
+    /// loses the keyboard to it. At once when none is open.
+    pub(super) fn after_browse_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        if self.browse_overlay.is_some() {
+            self.after_browse_overlay = Some(Box::new(f));
+            cx.notify();
+        } else {
+            f(window, cx);
         }
     }
 

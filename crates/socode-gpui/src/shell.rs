@@ -859,6 +859,7 @@ pub(crate) struct Shell {
     /// on its way (`shell/overlay_window.rs`).
     browse_overlay: Option<overlay_window::BrowseOverlay>,
     browse_overlay_opening: bool,
+    after_browse_overlay: Option<overlay_window::AfterOverlay>,
     /// A Browser mode page's popover or Capture is open, as the last frame
     /// found: it draws in the child window too.
     browse_page_popover: bool,
@@ -1215,15 +1216,14 @@ impl Shell {
             }
             cx.notify();
         });
-        // A real change, such as a discard from the Changes panel: chats in
-        // this checkout reread their recorded changes, which drops reverted
-        // files from the changes pill and its card.
+        // A real change, such as a discard from the Changes panel, invalidates
+        // recorded changes for chats in this checkout.
         let git_changes = cx.subscribe(&git, |this, git, _: &crate::git_status::GitChanged, cx| {
             let cwd = git.read(cx).root.clone();
             for view in this.sessions.values() {
                 if view.read(cx).review.read(cx).session().1 == cwd {
                     view.update(cx, |view, cx| {
-                        view.review.update(cx, |review, cx| review.refresh(cx))
+                        view.review.update(cx, |review, cx| review.git_changed(cx))
                     });
                 }
             }
@@ -1332,6 +1332,7 @@ impl Shell {
             main_window: None,
             browse_overlay: None,
             browse_overlay_opening: false,
+            after_browse_overlay: None,
             browse_page_popover: false,
             browse_live: Default::default(),
             // The project tree lists the sessions; open_menu updates this.
@@ -1673,11 +1674,17 @@ impl Shell {
         }
         for (&id, view) in &self.sessions {
             view.update(cx, |v, cx| {
-                if shown.contains(&id) {
+                let visible = shown.contains(&id);
+                if visible {
                     v.load(cx);
+                    if !v.transcript.read(cx).is_visible() {
+                        v.catch_up(cx);
+                    }
                 }
-                v.transcript
-                    .update(cx, |t, cx| t.visible(shown.contains(&id), cx))
+                v.follow_session(visible, cx);
+                v.review
+                    .update(cx, |review, cx| review.set_visible(visible, cx));
+                v.transcript.update(cx, |t, cx| t.visible(visible, cx))
             });
         }
         self.trim_session_histories(&shown, cx);
@@ -3552,12 +3559,23 @@ impl Shell {
         // Worktrees may have been added or removed outside the app meanwhile.
         if active {
             self.invalidate_rail_worktrees(cx);
+            self.catch_up_shown_chats(cx);
         } else {
             // The modifier may be let go where this window cannot see it.
             self.cancel_tab_switcher(cx);
         }
         self.refresh_notification_permission();
         cx.notify();
+    }
+    /// Chats on screen may have gone on in another app meanwhile.
+    fn catch_up_shown_chats(&mut self, cx: &mut Context<Self>) {
+        for view in self.sessions.values() {
+            view.update(cx, |chat, cx| {
+                if chat.transcript.read(cx).is_visible() {
+                    chat.catch_up(cx);
+                }
+            });
+        }
     }
     fn spawn_terminal(&mut self, cwd: String, cx: &mut Context<Self>) -> Entity<Terminal> {
         let project = self.workspace.project.clone();
@@ -5013,7 +5031,10 @@ impl Shell {
         // A chat opened in a sleeping project waits behind its sleep screen;
         // Wake shows it and loads its history then.
         if !self.project_asleep(&self.workspace.project) {
-            view.update(cx, |v, cx| v.load(cx));
+            view.update(cx, |v, cx| {
+                v.load(cx);
+                v.catch_up(cx);
+            });
         }
         if self.in_archived_worktree(id, cx) {
             let copy = self.session_working_copy(id, cx).to_owned();

@@ -72,6 +72,11 @@ pub(crate) enum SiteAsk {
     Capture(capture::Captured, capture::CaptureTo),
     /// Settings → Browser: every site's settings, and the extensions.
     BrowserSettings,
+    /// Settings → Browser, at the installed extensions.
+    ManageExtensions,
+    /// The popup of the extension with this id, picked in the page's
+    /// extensions menu.
+    OpenExtension(String),
 }
 
 impl BrowserPage {
@@ -183,11 +188,12 @@ impl BrowserPage {
     }
 
     /// The page's popovers are open: the Site Control Center, the site's
-    /// details, the downloads, the saved passwords, or Capture.
+    /// details, the downloads, the extensions menu, the saved passwords, or Capture.
     pub(crate) fn page_popover_open(&self) -> bool {
         self.site_controls.open
             || self.site_info_open()
             || (self.downloads_open && !self.downloads.is_empty())
+            || self.extensions_menu_open()
             || self.passwords_open()
             || self.capturing()
     }
@@ -199,6 +205,7 @@ impl BrowserPage {
         self.site_controls.more = false;
         self.close_site_info();
         self.downloads_open = false;
+        self.extensions_menu.open = false;
         self.close_passwords();
         self.capture = None;
         if open {
@@ -220,6 +227,7 @@ impl BrowserPage {
         [
             self.site_popover(cx),
             self.downloads_popover(cx),
+            self.extensions_popover(cx),
             self.passwords_popover(cx),
             self.site_controls_panel(cx),
             self.capture_layer(cx),
