@@ -90,6 +90,7 @@ pub(crate) fn row_text(row: &MarkdownRow) -> String {
             .join("\n"),
         Part::Mermaid { fence } => fence.code.to_string(),
         Part::Visual { caption, .. } => caption.clone(),
+        Part::Image { alt, .. } => alt.clone(),
         Part::Rule => String::new(),
     }
 }

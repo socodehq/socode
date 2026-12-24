@@ -114,6 +114,7 @@ fn row_bytes(row: &MarkdownRow) -> usize {
                     .sum::<usize>()
                     + std::mem::size_of_val(align.as_slice())
             }
+            Part::Image { url, alt } => url.capacity() + alt.capacity(),
             _ => 0,
         }
 }

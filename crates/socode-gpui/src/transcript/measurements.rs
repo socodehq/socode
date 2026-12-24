@@ -321,6 +321,8 @@ fn retention(
         return None;
     }
     match &row.body {
+        // An image takes its size once its file is read.
+        Body::Markdown(md) if matches!(md.part, markdown::Part::Image { .. }) => None,
         Body::Markdown(_) if !row.in_phase() => Some(Retention::Content),
         // Disclosures, panels and child views resize these without a source
         // patch, and every such change notifies the transcript.

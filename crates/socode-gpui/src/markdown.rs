@@ -183,6 +183,10 @@ pub(crate) enum Part {
         id: String,
         caption: String,
     },
+    Image {
+        url: String,
+        alt: String,
+    },
 }
 #[derive(Clone, PartialEq)]
 pub(crate) struct MarkdownRow {
@@ -299,6 +303,13 @@ fn flatten(
             Part::Visual {
                 id: id.clone(),
                 caption: caption.clone(),
+            },
+            16.,
+        ),
+        Block::Image { url, alt } => add(
+            Part::Image {
+                url: url.clone(),
+                alt: alt.clone(),
             },
             16.,
         ),
@@ -760,6 +771,7 @@ pub(crate) fn resolve_file_links(row: &mut MarkdownRow, base: &str) {
                 resolve(runs, base);
             }
         }
+        Part::Image { url, .. } => *url = crate::file_editor::file_location(url, base).0,
         _ => {}
     }
 }
@@ -853,6 +865,15 @@ pub(crate) fn body_selected(
                 "Visual".to_owned()
             } else {
                 caption.clone()
+            })
+            .into_any_element(),
+        // Only the transcript draws an answer's images, too.
+        Part::Image { url, alt } => body
+            .text_color(content(0.5))
+            .child(if alt.trim().is_empty() {
+                url.clone()
+            } else {
+                alt.clone()
             })
             .into_any_element(),
         Part::Table {

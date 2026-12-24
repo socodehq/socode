@@ -346,6 +346,7 @@ impl TranscriptView {
         self.phases.retain(|&start, _| start < len);
         self.phase_layouts.clear();
         self.attachment_images.clear();
+        self.prose_images.clear();
         self.visuals.clear();
         self.reveals.clear();
         self.markdown_cache = Default::default();
@@ -422,6 +423,7 @@ impl TranscriptView {
         self.prepared_parsers = HashMap::new();
         self.mono_groups = Default::default();
         self.attachment_images = HashMap::new();
+        self.prose_images = HashMap::new();
         self.visuals = HashMap::new();
         self.messages = Vec::new();
         self.rows = Vec::new();

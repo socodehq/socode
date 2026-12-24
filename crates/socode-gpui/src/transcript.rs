@@ -16,6 +16,7 @@ mod mono_divider;
 mod outline;
 mod perf_scroll;
 pub(crate) mod phases;
+mod prose_images;
 mod provider_switch;
 pub(crate) mod selection;
 pub(crate) mod subagents;
@@ -678,6 +679,7 @@ pub(crate) struct TranscriptView {
     source: Vec<Row>,
     source_bytes: usize,
     attachment_images: HashMap<String, gpui::Entity<attachments::Photo>>,
+    prose_images: HashMap<(usize, usize), gpui::Entity<prose_images::ProseImage>>,
     visuals: HashMap<usize, visuals::CachedVisual>,
     /// Visual ids the answers place in their prose.
     placed: HashSet<String>,
@@ -2568,6 +2570,7 @@ impl TranscriptView {
             source: Vec::new(),
             source_bytes: 0,
             attachment_images: HashMap::new(),
+            prose_images: HashMap::new(),
             visuals: HashMap::new(),
             placed: HashSet::new(),
             published: HashMap::new(),
@@ -5413,6 +5416,8 @@ impl TranscriptView {
                     self.code(fence.clone(), lines.clone(), ix, cx)
                 } else if let Part::Visual { id, caption } = &md.part {
                     self.placed_visual(id, caption, cx)
+                } else if let Part::Image { url, alt } = &md.part {
+                    self.prose_image(row.key, url, alt, cx)
                 } else {
                     markdown::body_selected(
                         md,
