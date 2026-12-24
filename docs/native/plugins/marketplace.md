@@ -320,8 +320,8 @@ Wire format (`socode_plugins::catalog::{signed, trust}`):
   every hour and the rest every 6 hours, off the main thread, the kill list
   first so a broken index cannot hold it back. With no network the cache
   answers, and a stopped plugin stays stopped.
-- Without root keys built in (`PINNED_ROOT_KEYS`), the app never contacts
-  the catalog. A development build can use a catalog on this Mac:
+- The app trusts the root keys built into it (`PINNED_ROOT_KEYS`). A
+  development build can use a catalog on this Mac:
   `SOCODE_PLUGIN_CATALOG_URL` and `SOCODE_PLUGIN_CATALOG_ROOT_KEYS`
   (base64, comma-separated); release builds ignore both.
 - Install from the catalog = the existing pipeline with a new fetch step:
@@ -899,7 +899,7 @@ Not built now. What the design keeps open:
 
 | Step | Delivers | Proven by |
 |---|---|---|
-| M1 Catalog | `socode-plugins` (done 2026-12-20): catalog and kill list types, signature chain, release selection, risk level, `reason`, `store.json` and the store lint, real `since` tables and the SOCode floor check (`compat`). Done 2026-12-23: packages and pinned native binaries, the client (`plugin_catalog`) with kill list, `plugin search`, `plugin install <publisher.id>`, `plugin validate --store`, and the publishing tool (`socode-catalog`, §5.3). Still to do, each with the owner's go-ahead: root keys in `PINNED_ROOT_KEYS`, the `socodehq/official-plugins` repository, R2 and the Worker at `plugins.socode.dev`, a release | Dracula, Excalidraw and agent-guard installed from the catalog in a release build |
+| M1 Catalog | `socode-plugins` (done 2026-12-20): catalog and kill list types, signature chain, release selection, risk level, `reason`, `store.json` and the store lint, real `since` tables and the SOCode floor check (`compat`). Done 2026-12-23: packages and pinned native binaries, the client (`plugin_catalog`) with kill list, `plugin search`, `plugin install <publisher.id>`, `plugin validate --store`, and the publishing tool (`socode-catalog`, §5.3). 2026-12-24: the first root key, `socodehq/official-plugins`, and the Worker at `plugins.socode.dev`. Still to do: the signed `roots/1.json`, the first publish, a release | Dracula, Excalidraw and agent-guard installed from the catalog in a release build |
 | M2 Store | the native store (§9), the website at `socode.dev/plugins`, deep links, download counts, update checks and auto-update | install from the website button |
 | M3 Community | `socodehq/community-plugins`, store lint, reproducible builds, smoke test runner, AI review note, `plugin publish`, reviewer guide, report button, kill list in use | a first outside author's plugin, reviewed and listed |
 | M4 Accounts | GitHub sign-in, ratings and reviews, verified authors, author page with install charts | — |

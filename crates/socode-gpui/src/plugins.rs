@@ -495,8 +495,11 @@ pub(crate) fn init(store: Database, cx: &mut App) {
 
 /// Keeps the store's catalog and kill list current while the app runs, and
 /// reloads plugins after a fetch so a stopped one stops now. Does nothing in
-/// a build without the store's keys.
+/// a build without the store's keys, and in tests, which stay offline.
 fn follow_catalog(cx: &mut App) {
+    if cfg!(test) {
+        return;
+    }
     let (Some(source), Some(this)) = (plugin_catalog::official(), cx.try_global::<Plugins>())
     else {
         return;

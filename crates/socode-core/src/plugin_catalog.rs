@@ -3,9 +3,8 @@
 //! and installs from it. What to believe is decided by
 //! `socode_plugins::catalog`; this module fetches, stores and installs.
 //!
-//! Nothing here runs until the app has root keys built in
-//! (`PINNED_ROOT_KEYS`): without them [`official`] is `None` and the app
-//! never contacts the catalog.
+//! What it sends is what any download sends: the address of the file and
+//! SOCode's version. No install id (docs/native/privacy.md).
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -53,7 +52,7 @@ pub struct Source {
     pub root_keys: Vec<PublicKey>,
 }
 
-/// The catalog this build uses; `None` until it has root keys.
+/// The catalog this build uses; `None` in a build without root keys.
 pub fn official() -> Option<Source> {
     #[cfg(debug_assertions)]
     if let (Ok(url), Ok(keys)) = (std::env::var(URL_ENV), std::env::var(ROOT_KEYS_ENV)) {

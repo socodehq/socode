@@ -23,11 +23,19 @@ They are sent in two ways, both to `updates.socode.dev`:
   and then every ten minutes while SOCode runs. This counts how many are
   online now.
 
-Nothing else is ever sent: no name, email, account, project, file, folder,
+Nothing else is ever sent for this: no name, email, account, project, file, folder,
 URL, setting or anything you type. The server stores no IP addresses.
 
 Development builds and runs on any data folder other than the installed
 app's send nothing.
+
+## The plugin store
+
+While SOCode runs it downloads the plugin store's list and the list of
+stopped plugins from `plugins.socode.dev`, and a plugin's files when you
+install it. These are plain downloads: the request names the file and the
+SOCode version, with no install ID and nothing about the plugins you have.
+The server keeps no request logs. Development builds download them too.
 
 ## Turning it off
 

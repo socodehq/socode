@@ -21,10 +21,10 @@ use super::signed::{self, FileType, PublicKey, Unverified};
 use crate::lockfile::parse_rfc3339;
 use crate::{Error, Result};
 
-/// The official catalog's root keys, standard base64. Empty until the
-/// offline keys exist; private catalogs and tests pass their own keys to
-/// [`TrustState::bootstrap`].
-pub const PINNED_ROOT_KEYS: &[&str] = &[];
+/// The official catalog's root keys, standard base64. Their
+/// private halves are offline with their holders. Private catalogs and tests
+/// pass their own keys to [`TrustState::bootstrap`].
+pub const PINNED_ROOT_KEYS: &[&str] = &["kagEDN1UzR1vpBVtvU9XxLO1QKMivh43PmA1h/JPF+c="];
 
 const MAX_KEYS: usize = 16;
 
@@ -648,7 +648,6 @@ mod tests {
 
     #[test]
     fn pinned_keys_parse() {
-        // Empty until the offline keys exist; must always parse.
-        assert_eq!(pinned_root_keys().unwrap().len(), PINNED_ROOT_KEYS.len());
+        assert!(!pinned_root_keys().unwrap().is_empty());
     }
 }
