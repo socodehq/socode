@@ -1,0 +1,68 @@
+---
+title: Editor
+description: Edit files beside your sessions, preview Markdown and diagrams, and send code to an agent.
+---
+
+SOCode has a code editor for reading what an agent wrote and changing it yourself. Click a file in the Explorer to open it, or find it with [search](/docs/tools/search).
+
+<AppWindow scene="code" step={4} caption="A file open in the editor, with the Explorer beside it." />
+
+## Open and save files
+
+Press <Kbd>⌘S</Kbd> to save. To save as you type, turn on **File → Autosave**, which is off by default.
+
+The header shows the file's path and, in code, the class and function around the caret. **Outline** in the right panel lists the file's symbols.
+
+Syntax colors cover the common languages, from TypeScript, Python, Rust and Go to YAML and SQL. For completion, errors and navigation, set up [code insight](/docs/tools/code-insight). Emmet abbreviations expand with <Kbd>⇥</Kbd>.
+
+### Keep scratch files
+
+A scratch file is a place for a query or a snippet that does not belong in the project. SOCode keeps it in its own folder, outside your repository.
+
+Run **New Scratch File** from the command palette and pick a language. To list them, right-click the right panel's tab strip and add **Scratches**. **Run In** chooses the project or folder a scratch file runs in.
+
+## Edit faster
+
+| Shortcut | Action |
+| --- | --- |
+| <Kbd>⌘F</Kbd> / <Kbd>⌘⌥F</Kbd> | Find / replace in the file |
+| <Kbd>⌘L</Kbd> | Go to a line |
+| <Kbd>⌘/</Kbd> | Toggle a comment |
+| <Kbd>⌥⇧F</Kbd> | Reformat code |
+| <Kbd>⌥⇧D</Kbd> | Duplicate the line |
+| <Kbd>⌥⇧↑</Kbd> / <Kbd>⌥⇧↓</Kbd> | Move the line |
+| <Kbd>⌘⌫</Kbd> | Delete the line |
+| <Kbd>⌃G</Kbd> / <Kbd>⌃⌘G</Kbd> | Select the next / all occurrences |
+| <Kbd>⌃⇧↑</Kbd> / <Kbd>⌃⇧↓</Kbd> | Add a caret above / below |
+| <Kbd>⌘⇧8</Kbd> | Column selection |
+| <Kbd>⌥↑</Kbd> / <Kbd>⌥↓</Kbd> | Expand / shrink the selection |
+| <Kbd>⌘⌥[</Kbd> / <Kbd>⌘⌥]</Kbd> | Collapse / expand a block |
+| <Kbd>⌘⌥←</Kbd> / <Kbd>⌘⌥→</Kbd> | Back / forward to where you were |
+| <Kbd>⌥Z</Kbd> | Wrap long lines (on by default) |
+
+## Send code to an agent
+
+Select some code and right-click:
+
+- **Add Selection to Chat** attaches it to the chat. Without a selection, the item is **Add File to Chat**.
+- **AI Actions** starts from a ready prompt: **Explain Code**, **Suggest Improvements**, **Find Problems**, **Write Tests** or **Write Documentation**.
+
+## See and undo changes
+
+Marks in the gutter show lines that differ from the last commit. Point at one to see the change and revert it. <Kbd>⌃⌥⇧↑</Kbd> and <Kbd>⌃⌥⇧↓</Kbd> jump between changes.
+
+The **Git** menu in the context menu has **Annotate with Git Blame**, the history of the file or selection, and a link to the line on GitHub. **Compare with Clipboard** shows what differs from the text you copied.
+
+## Preview files
+
+Markdown files switch between **Preview** and **Source**. Images and videos open in a viewer. HTML and SVG files have **Open in Browser**.
+
+Mermaid diagrams are drawn in Markdown. Each has **Source**, **Diagram** and **Copy**. Very large diagrams, over 32 KB, 512 lines or 256 nodes and edges, stay as text. Custom CSS and links inside a diagram are not applied.
+
+## Next
+
+<Cards>
+  <Card title="Code insight" href="/docs/tools/code-insight" description="Completion, errors and navigation for your languages." />
+  <Card title="Run and debug" href="/docs/tools/run-and-debug" description="Run a file or test from the editor." />
+  <Card title="Review changes" href="/docs/agents/review-changes" description="Go through what an agent changed." />
+</Cards>

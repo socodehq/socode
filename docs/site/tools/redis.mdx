@@ -1,0 +1,52 @@
+---
+title: Redis
+description: Browse and edit keys, find what uses memory, and watch a Redis server live.
+---
+
+The **Redis** view is a client for Redis servers. Open it from the project's apps in the sidebar. It shares its data sources with the [Database](/docs/tools/database) view, so a server you add in one appears in the other.
+
+Agents have no access to Redis through SOCode.
+
+## Connect
+
+Add a data source with the server's host, port and password. As with other databases, it is **Read-only** until you turn that off. Turn on **Production** for a live server: it gets a **PROD** badge, and you type a confirmation before you delete anything.
+
+SOCode connects to standalone servers. Cluster, Sentinel and TLS are not supported; reach a TLS server through a tunnel.
+
+## Browse and edit keys
+
+**Browser** lists keys as a tree, split at `:`, or as a flat list. Filter by pattern or type. It reads 5,000 keys at a time; press **Scan more** for the next ones.
+
+Select a key to see its value and time to live. SOCode can decode JSON, Pickle, Gzip and Zlib, MessagePack, Base64 and hex, and picks a format on its own unless you choose one. You can edit strings, hashes, lists, sets, sorted sets, streams and JSON.
+
+To change many keys at once, select them with <Kbd>⌘</Kbd>-click or <Kbd>⇧</Kbd>-click, then delete them, set or remove their time to live, or copy their names. SOCode shows how many keys are affected and asks first.
+
+Save a pattern you use often as a group to keep it in the sidebar.
+
+## Watch the server
+
+| Page | What it shows |
+| --- | --- |
+| **Dashboard** | Memory, clients, hit rate and operations, updated every 2 seconds |
+| **Analysis** | Which keys and patterns use the most memory |
+| **Slow log** | The latest 128 slow commands |
+| **Clients** | Who is connected, with **Disconnect** |
+| **Pub/Sub** | Messages on the channels you subscribe to |
+| **Monitor** | Every command the server receives |
+
+**Analysis** reads a sample of 10,000 or 50,000 keys, or every key.
+
+<Callout type="warn" title="Monitor slows the server">
+`MONITOR` costs a busy server a lot. It starts only when you press **Start MONITOR** and stops when you leave the page.
+</Callout>
+
+## Use the command line
+
+Press <Kbd>⌃\`</Kbd> to open a command line for the current server. Commands that take over a connection, such as `SUBSCRIBE`, `MONITOR`, `MULTI` and `AUTH`, do not run there. Use the pages above for the first two.
+
+## Next
+
+<Cards>
+  <Card title="Database" href="/docs/tools/database" description="PostgreSQL, MongoDB and tunnels." />
+  <Card title="API client" href="/docs/tools/api-client" description="Send requests to the service behind the cache." />
+</Cards>

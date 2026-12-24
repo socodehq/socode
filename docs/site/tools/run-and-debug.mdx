@@ -1,0 +1,87 @@
+---
+title: Run and debug
+description: Save the commands you run often, start tests from the editor, and debug Python, Go and Node.js.
+---
+
+SOCode runs your dev servers, scripts and tests in terminal tabs, and has a debugger for Python, Go, JavaScript and TypeScript. Agents use the same runs, so you see what they start.
+
+## Run an action
+
+An action is a command saved with the project. Press **Actions** in the footer to run one, stop what is running, or add more.
+
+<Steps>
+<Step>
+
+### Find what the project has
+
+Choose **Find actions in project…**. SOCode lists the commands it found, such as `package.json` scripts, and you add the ones you want.
+
+</Step>
+<Step>
+
+### Or write your own
+
+Choose **New action…** and give it a name, a command, a folder and environment variables. For a server, add a ready check: a port that opens, or a number of seconds.
+
+</Step>
+<Step>
+
+### Run it
+
+Pick it from **Actions**, or type `Run:` and its name in the command palette. <Kbd>⌃⌥R</Kbd> runs the last one again.
+
+</Step>
+</Steps>
+
+### Start several together
+
+A group starts actions in order. In the action dialog, choose **Group** and add its members. Each member can wait for a port to open or for some seconds, and can start under the debugger. **If one stops** decides whether the others keep running.
+
+## Run files and tests
+
+Press <Kbd>⌃⇧R</Kbd> to run the open file, or what is at the caret. <Kbd>⌃⇧D</Kbd> debugs it.
+
+Marks in the gutter show tests, test classes and entry points. Click one to run it. Right-click for every choice, including debugging.
+
+| Language | What SOCode can run |
+| --- | --- |
+| Python | Files, pytest, unittest |
+| Go | Programs, tests |
+| JavaScript, TypeScript | Files with node or tsx; tests with Vitest, Jest, Mocha or `node --test` |
+
+## Debug
+
+Install the debugger for your language under [Language tools](/docs/tools/code-insight#set-up-your-languages) first. Then click in the gutter or press <Kbd>F9</Kbd> to set a breakpoint, and start with <Kbd>⌃⇧D</Kbd>.
+
+| Shortcut | Action |
+| --- | --- |
+| <Kbd>F9</Kbd> | Toggle a breakpoint |
+| <Kbd>F5</Kbd> | Continue or pause |
+| <Kbd>F10</Kbd> / <Kbd>F11</Kbd> / <Kbd>⇧F11</Kbd> | Step over / into / out |
+| <Kbd>⌘⇧F5</Kbd> | Restart |
+| <Kbd>⇧F5</Kbd> | Stop |
+| <Kbd>⌥F8</Kbd> | Evaluate an expression |
+
+Right-click a breakpoint to give it a condition, a hit count or a message to log instead of stopping.
+
+The debug tab shows the call stack, breakpoints, variables, watches and a console. Under breakpoints you can also stop on raised or uncaught exceptions. SOCode keeps breakpoints and watches with the project.
+
+### Limits
+
+- <Kbd>F5</Kbd> continues a session. It does not start one.
+- You cannot attach to a running process.
+- A Go program under the debugger cannot read input from the terminal.
+- For JavaScript in a web page, use the browser's [DevTools](/docs/browser/overview#use-devtools).
+
+## Agents and runs
+
+Agents can start runs, read their output and step through the debugger. Starting a run or a debug session follows the session's [access mode](/docs/agents/permissions). A server an agent starts stays in your terminals after its turn ends.
+
+When an agent drives the debugger, the tab names its session. Press **Take over** to step through the program yourself.
+
+## Next
+
+<Cards>
+  <Card title="Terminal" href="/docs/tools/terminal" description="Where runs open, and how to set up a shell." />
+  <Card title="Code insight" href="/docs/tools/code-insight" description="Install language tools and choose a Python environment." />
+</Cards>

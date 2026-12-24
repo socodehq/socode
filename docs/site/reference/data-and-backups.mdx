@@ -1,0 +1,106 @@
+---
+title: Data and backups
+description: Where SOCode keeps your conversations and settings, what it backs up, and how to restore or copy it.
+---
+
+SOCode keeps its data on your Mac, outside your projects. Your repositories
+stay where they are.
+
+## Where your data is
+
+Everything is in `~/Library/Application Support/SOCode/`:
+
+| Item | Contents |
+|---|---|
+| `socode.db`, `socode.db-wal`, `socode.db-shm` | Projects, sessions and other records |
+| `socode.db.gpui.sqlite3` | Settings and the window's layout |
+| `socode.db.threads/` | Conversations |
+| `checkpoints/` | Data for undoing an agent's changes |
+| `db/`, `api/` | Database connections, and API requests that are not in a project |
+| `monos/`, `Chats/`, `scratches/` | Monos' files, chats without a project, and scratch files |
+| `Browser/`, `Browser History/`, `Browser Passwords/`, `Browser Extensions/` | Browser data |
+| `Plugins/`, `Plugin Data/` | Installed plugins and what they store |
+| `backgrounds/`, `project-images/` | Images you chose |
+| `backups/` | Copies made before an update |
+
+Passwords and tokens are protected by the macOS Keychain. Logs are in
+`~/Library/Logs/SOCode/`, and new worktrees are in `~/monocode/workspaces/`
+unless you chose another place.
+
+To see how much space it takes, use **Memory → Disk usage** in the footer. See
+[Performance](/docs/customize/performance).
+
+## Automatic backups
+
+When an update changes how data is stored, SOCode copies the database and your
+settings to `backups/` before it opens them. It keeps the three newest copies.
+
+```text title="backups/"
+socode-0.1.21-20261220-101500.db
+socode-0.1.21-20261220-101500.db.gpui.sqlite3
+```
+
+The name has the version you had before and the time of the copy.
+
+<Callout type="warn" title="These are not regular backups">
+SOCode makes a copy only before such an update, and the copy does not include
+conversations. Back up the whole folder with Time Machine or a tool of your
+choice.
+</Callout>
+
+## Restore a backup
+
+There is no restore button in the app. You put the files back yourself, and
+lose the settings and records you changed since the copy was made.
+
+<Steps>
+<Step>
+
+### Quit SOCode
+
+Choose **SOCode → Quit SOCode** and wait until it has closed.
+
+</Step>
+<Step>
+
+### Move the current files aside
+
+In `~/Library/Application Support/SOCode/`, move `socode.db`, `socode.db-wal`,
+`socode.db-shm` and `socode.db.gpui.sqlite3` to another folder. Some of them
+may not exist. Keep them until you know the backup works.
+
+</Step>
+<Step>
+
+### Copy the backup in
+
+Copy both files of the same backup from `backups/` and rename them:
+
+- `socode-….db` to `socode.db`
+- `socode-….db.gpui.sqlite3` to `socode.db.gpui.sqlite3`
+
+</Step>
+<Step>
+
+### Open SOCode
+
+Check your projects and sessions. Sessions you started after the backup are not
+listed.
+
+</Step>
+</Steps>
+
+## Move to another Mac
+
+SOCode has no export or sync. You can quit it on both Macs and copy
+`~/Library/Application Support/SOCode/` to the same place on the new one, with
+these limits:
+
+- Conversations and projects are stored with their full paths. Use the same
+  user name and keep your projects in the same folders.
+- The Keychain is not in this folder. Expect to enter database passwords and
+  tokens again, and to sign in to websites again.
+- Your agents keep their own logins and files. Install and sign in to each CLI
+  on the new Mac.
+
+Keep the old Mac's data until you have checked the new one.

@@ -1,0 +1,22 @@
+{
+  "title": "Documentation",
+  "pages": [
+    "---Get started---",
+    "index",
+    "install",
+    "first-session",
+    "connect-agents",
+    "tour",
+    "---Work---",
+    "agents",
+    "projects",
+    "browser",
+    "tools",
+    "monos",
+    "---Extend---",
+    "customize",
+    "plugins",
+    "---Reference---",
+    "...reference"
+  ]
+}

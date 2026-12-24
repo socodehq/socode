@@ -1,0 +1,358 @@
+---
+title: Contribution points
+description: Everything a plugin can add to SOCode through its manifest, with fields, limits and payloads.
+---
+
+`contributes` in the [manifest](/docs/plugins/reference/manifest) maps each
+point below to a list of entries. SOCode reads the list without running the
+plugin.
+
+| Point | Lowest tier | Most entries | Adds |
+|---|---|---|---|
+| [`themes`](#themes) | `data` | 32 | Color themes |
+| [`keybindings`](#keybindings) | `data` | 256 | Shortcuts |
+| [`commands`](#commands) | `data`, or `script` with a handler | 256 | Palette commands |
+| [`skills`](#skills) | `data` | 32 | Skills for Claude Code |
+| [`newFiles`](#newfiles) | `data` | 16 | New-file templates |
+| [`customEditors`](#customeditors) | `web` | 16 | Editors for file types |
+| [`panels`](#panels) | `web` with a page, else `script` | 16 | Panels and tabs |
+| [`modes`](#modes) | `script` | 2 | Full-window modes |
+| [`events`](#events) | `script` | 16 | Subscriptions |
+| [`statusItems`](#statusitems) | `script` | 8 | Footer items |
+| [`settings`](#settings) | `script` | 64 | Options for the user |
+| [`buttons`](#buttons) | `script` | 32 | Toolbar and menu buttons |
+| [`agentTools`](#agenttools) | `script` | 64 | Tools agents can call |
+| [`hooks`](#hooks) | `script` | 8 | Checks before and after actions |
+| [`editorProviders`](#editorproviders) | `script` | 16 | Completions, hovers and more |
+| [`services`](#services) | `script` | 16 | Functions for other plugins |
+| [`mcpServers`](#mcpservers) | `native` | 8 | MCP servers for agents |
+| [`languageServers`](#languageservers) | `native` | 8 | Language servers |
+
+`syntaxes`, `browserTools`, `automationTriggers`, `automationActions`,
+`agentProviders` and `layers` are reserved names. SOCode refuses entries in
+them.
+
+## Common rules
+
+- **Ids** are 1–64 lowercase letters, digits, `-`, `.` and `_`, unique in their
+  point. Modes and panels share one set of ids.
+- **Titles** are 1–80 characters.
+- **Paths** are relative to the plugin's folder and use `/`.
+- **Icons** are names from SOCode's set; see
+  [Icons](/docs/plugins/reference/ui-components#icons).
+- **Extensions** start with a dot, are lowercase and have 2–32 characters.
+- One entry that fails to load does not stop the others.
+
+In the tables, `*` marks a required field.
+
+## Data points
+
+### themes
+
+| Field | Rules |
+|---|---|
+| `id`\*, `title`\* | |
+| `path`\* | A theme file, at most 64 KiB. See [Your first theme](/docs/plugins/build/theme#the-theme-file). |
+
+### keybindings
+
+| Field | Rules |
+|---|---|
+| `key`\* | Keys such as `cmd-shift-d` or `cmd-k d`, up to 64 characters |
+| `command` or `action`\* | One of them: this plugin's command, or a [built-in action](#built-in-actions) |
+| `when` | `view:<id>` with one of this plugin's modes or panels |
+
+Without `when`, the first key needs a modifier (`cmd`, `ctrl`, `alt`, `shift` or
+`fn`). With it, a single key works while the view has the focus, except when the
+user is typing in a field.
+
+### commands
+
+| Field | Rules |
+|---|---|
+| `id`\*, `title`\* | The title is what the palette shows |
+| `action` | A [built-in action](#built-in-actions) to run. Without it the plugin's code handles the command. |
+| `icon` | |
+
+A handler gets `args` and `context`. `context.project` is the active project's
+folder. What it returns:
+
+| Value | Effect |
+|---|---|
+| A string, or `{ message }` | Shown as a notice |
+| `{ insertText }` | Inserted at the caret, for `composer.toolbar` buttons |
+| Nothing | Nothing |
+
+### Built-in actions
+
+These names work in `action`:
+
+- **App:** `App: Command Palette`, `App: Settings`, `App: Search`,
+  `App: Find in Files`, `App: Replace in Files`, `App: Open Project`,
+  `App: Toggle Sidebar`, `App: Toggle Session Sidebar`, `App: Switch Model`
+- **Tabs:** `Tab: New`, `Tab: New Browser`, `Tab: New Mobile Emulator`,
+  `Tab: Close Others`, `Tab: Close All`, `Tab: Reopen Closed`, `Tab: Next`,
+  `Tab: Previous`, `Tab: Cycle Next`, `Tab: Cycle Previous`, `Tab: Back`,
+  `Tab: Forward`
+- **Panes:** `Pane: Close`, `Pane: Split Right`, `Pane: Split Down`,
+  `Pane: Focus Left`, `Pane: Focus Right`, `Pane: Focus Up`, `Pane: Focus Down`
+- **Sessions and projects:** `Session: Archive`, `Session: Previous`,
+  `Session: Next`, `Session: Previous in Current Tab`,
+  `Session: Next in Current Tab`, `Project: Previous`, `Project: Next`,
+  `Project: Move Back`, `Project: Move Forward`
+- **Terminal, editor and view:** `Terminal: New`, `Terminal: Split Right`,
+  `Terminal: Toggle Dock`, `Editor: Find`, `Editor: Replace`, `Editor: Back`,
+  `Editor: Forward`, `Git: Show Diff`, `View: Zoom In`, `View: Zoom Out`,
+  `View: Reset Zoom`, `View: Reload`
+
+### skills
+
+| Field | Rules |
+|---|---|
+| `path`\* | A folder with a `SKILL.md` |
+
+New Claude Code sessions get the skill. Other agents do not.
+
+### newFiles
+
+| Field | Rules |
+|---|---|
+| `id`\*, `title`\* | The title is the menu entry |
+| `extension`\* | The new file's extension |
+| `template`\* | A file in the plugin to copy |
+| `icon` | |
+
+## Editors and views
+
+### customEditors
+
+| Field | Rules |
+|---|---|
+| `id`\*, `title`\* | |
+| `extensions`, `filenames` | At least one entry between them. The longest matching extension wins. |
+| `entry`\* | An `.html` or `.htm` file |
+| `priority` | `default` opens matching files in this editor. `option` offers it beside the source. Default: `default`. |
+| `contentKind` | `text` or `bytes`. Default: `text`. |
+| `icon` | |
+
+See [Web editors and pages](/docs/plugins/build/web-editor).
+
+### panels
+
+| Field | Rules |
+|---|---|
+| `id`\*, `title`\*, `icon`\* | |
+| `area`\* | `right`, `dock` or `tab` |
+| `entry` | An `.html` or `.htm` file. Without it, the plugin's code draws the panel. |
+
+### modes
+
+| Field | Rules |
+|---|---|
+| `id`\*, `title`\*, `icon`\* | |
+| `sidebar` | `true` also draws the bar beside the mode: a second view with the same id and the area `sidebar` |
+
+The user pins a mode to the mode bar in **Settings → Plugins**. A mode that is
+not pinned opens as a tab. Its code keeps running once it has been opened,
+unless the user chooses **Stop when hidden**.
+
+## Code points
+
+### events
+
+| Field | Rules |
+|---|---|
+| `on`\* | The event's name |
+
+An event reaches the plugin only with the capability in the table.
+
+| Event | Capability | Payload |
+|---|---|---|
+| `workspace.changed` | `workspace:read` | `{ project? }`; also sent once at start |
+| `project.added`, `project.removed` | `workspace:read` | `{ project }` |
+| `worktree.created`, `worktree.removed` | `workspace:read` | `{ project, path, branch? }`. Since 0.1.16. |
+| `editor.opened`, `editor.saved`, `editor.closed` | `editor:read` | `{ path, language }` |
+| `code.diagnosticsChanged` | `code:read` | `{ path, count }` |
+| `run.started`, `run.finished` | `run:read` | `{ run, config?, code? }` |
+| `agent.statusChanged` | `agent:read` | `{ session, status }` |
+| `agent.turnFinished` | `agent:read` | `{ session, outcome, text, error? }`. Since 0.1.16. |
+| `theme.changed` | None | `{ scheme }`: `dark` or `light` |
+
+`outcome` is `done`, `failed` or `stopped`. `text` is the last reply, up to
+32 KiB, and empty without `agent:transcripts`. Up to 64 events wait for a
+plugin; later ones are dropped.
+
+### statusItems
+
+| Field | Rules |
+|---|---|
+| `id`\*, `text`\* | |
+| `icon`, `tooltip` | |
+| `command` | One of this plugin's commands, run on a click |
+
+All plugins share one **Plugins** item in the footer, which lists each status
+item. Change one with
+[`statusItem.update`](/docs/plugins/reference/host-api#notices-clipboard-and-status).
+
+### settings
+
+Needs `settings:own`.
+
+| Field | Rules |
+|---|---|
+| `key`\*, `title`\* | |
+| `type`\* | `boolean`, `string`, `text` (several lines), `number`, `enum` or `secret` |
+| `default` | |
+| `enum` | The choices, required for the type `enum` |
+| `description` | |
+| `scope` | `global`, or `project` for a value per project. Default: `global`. |
+
+Read values with `settings.get`. A `secret` is kept in the keychain: read it
+with `secrets.get` and the name `settings.<key>`, which needs `secrets:own`.
+
+### buttons
+
+Since 0.1.16. A button runs one of the plugin's commands with what was clicked.
+
+| Field | Rules |
+|---|---|
+| `id`\*, `title`\* | The menu entry, or the icon's tooltip |
+| `command`\* | A command of this plugin without `action` |
+| `place`\* | See below |
+| `icon` | Required in toolbars and under messages |
+| `extensions` | Editor and file places only: show for these files |
+| `target` | `files.context` only: `file` (default), `folder` or `any` |
+
+| Place | Where | The command's `args` |
+|---|---|---|
+| `editor.toolbar` | The file's header | `{ place, path, language }` |
+| `editor.context` | The editor's right-click menu | The same, and `selection`, `start`, `end` as `{ line, column }` |
+| `files.context` | The file tree's right-click menu | `{ place, path, isDir, project? }` |
+| `chat.message` | Under an agent's finished answer | `{ place, session, message, role, text }` |
+| `terminal.toolbar` | The terminal dock's header | `{ place, terminal, title, cwd? }` |
+| `composer.toolbar` | The prompt box | `{ place, session?, text }` |
+
+More than three plugin entries in one menu move into a **Plugins** submenu.
+
+### agentTools
+
+Needs `agent:tools`.
+
+| Field | Rules |
+|---|---|
+| `name`\* | Lowercase letters, digits and `_`, up to 48 characters |
+| `title`\* | |
+| `description`\* | Up to 1,024 characters; what the agent reads |
+| `readOnly` | Default `false`. Claude Code asks the user before each call of a tool that is not read-only. |
+| `inputSchema` | A JSON Schema with `"type": "object"`. Default: no input. |
+
+Agents see `<plugin id>__<name>`. If two active plugins share an id, the
+publisher is added to the name.
+
+### hooks
+
+| Field | Rules |
+|---|---|
+| `on`\* | The hook's name |
+| `onError` | `pass` lets the action go on when the plugin fails; `deny` stops it. Default: `pass`. |
+
+| Hook | Capability | Payload | May change | Limit |
+|---|---|---|---|---|
+| `agent.launch.before` | `agent:hooks` | `{ session, agentSession, provider, cwd, model, env, instructions }` | `env`, `instructions` | 500 ms |
+| `agent.prompt.before` | `agent:hooks` | `{ session, agentSession, provider, cwd, text }` | `text` | 500 ms |
+| `agent.tool.before` | `agent:hooks` | `{ session, agentSession, provider, cwd, tool, input }` | `input` | 500 ms |
+| `agent.tool.after` | `agent:hooks` | As before, and `output`, `isError` | Nothing | |
+| `editor.save.before` | `editor:write` | `{ path, language, text }` | `text` | 200 ms |
+| `terminal.send` | `terminal:send` | `{ terminal, cwd?, text, source }` | `text` | 200 ms |
+| `worktree.create.before` | `workspace:worktrees` | `{ project, branch, base? }` | `branch` | 500 ms |
+| `worktree.create.after` | `workspace:worktrees` | `{ project, path, branch }` | Nothing | |
+
+`agent.launch.before` and the `worktree` hooks are available since 0.1.16.
+
+The answer is nothing, `{ "decision": "continue", "changes": { … } }` or
+`{ "decision": "deny", "reason": "…" }`, with a reason of up to 500 characters.
+Plugins are asked one after another, each with the changes of the ones before.
+The first denial ends it. Hooks that run after an action cannot deny.
+
+- `session` is SOCode's id, the one `agents.sessions` uses. `agentSession` is
+  the agent's own and is empty before its first turn.
+- `source` is `paste`, `run`, `plugin` or `agent`. Keys the user types never go
+  through `terminal.send`.
+- `env` in `agent.launch.before` cannot set `PATH`, `HOME` or SOCode's own
+  variables.
+- Claude Code sends every tool call through `agent.tool.before`. Other agents
+  send the calls that ask for approval, and ignore a changed `input`.
+
+### editorProviders
+
+Needs `editor:read`.
+
+| Field | Rules |
+|---|---|
+| `kind`\* | See below |
+| `languages`\* | Extensions such as `.yaml`, or `*` for every file |
+
+Each request has `path`, `language` and `text`, the whole document. All but
+`links`, `gutter` and `header` also have `position`, a `{ line, column }` that
+counts from 1.
+
+| Kind | More in the request | Answer |
+|---|---|---|
+| `completion` | `prefix` | `{ items: [{ label, insertText?, detail?, documentation?, kind? }] }` |
+| `hover` | | `{ markdown? }` |
+| `signature` | | `{ label?, documentation?, activeParameter? }` |
+| `links` | | `{ links: [{ range, target }] }` |
+| `codeActions` | `range`, `diagnostics` | `{ actions: [{ title, edits: [{ range, text }] }] }` |
+| `rename` | `newName` | `{ edits: [{ range, text }] }` |
+| `gutter` | | `{ marks: [{ line, icon?, tooltip?, tone? }] }` |
+| `header` | | `{ text?, tone? }` |
+
+A completion's `kind` is `function`, `variable`, `keyword`, `snippet` or `text`.
+A `tone` is `info`, `success`, `warning` or `danger`.
+
+Completion, hover and signature have 1.5 seconds to answer; the others have 3.
+Documents over 1 MiB are not sent. A language server's answers come first.
+`signature` and `rename` are asked only when no language server can answer.
+`gutter` marks appear as notes at the end of their line.
+
+### services
+
+Since 0.1.16. A service is a function other plugins can call with
+[`plugins.call`](/docs/plugins/reference/host-api#other-plugins).
+
+| Field | Rules |
+|---|---|
+| `id`\* | |
+| `description`\* | Up to 1,024 characters: what it does, its input and its result |
+
+The handler gets the input and `caller`, the calling plugin's key. A service
+runs with your plugin's access, so check who calls and what they ask for.
+
+## Server points
+
+Both start a program with the user's permissions, so they need the `native`
+tier. In `command` and `args`, `${pluginRoot}` is the plugin's folder,
+`${pluginData}` its data folder and `${target}` a name such as `darwin-arm64`.
+
+### mcpServers
+
+| Field | Rules |
+|---|---|
+| `name`\* | Lowercase letters, digits, `-` and `_`, up to 48 characters |
+| `command`\* | A program on `PATH`, or a path under `${pluginRoot}` |
+| `args` | |
+| `env` | Names in uppercase, with their values |
+
+New Claude Code and Codex sessions get the server.
+
+### languageServers
+
+| Field | Rules |
+|---|---|
+| `id`\* | |
+| `extensions`\* | |
+| `command`\* | A path in the plugin, or a program on the project's `PATH` |
+| `args` | |
+
+The server starts when a file with one of its extensions opens. For a language
+SOCode already serves, both servers run and the built-in one answers first.

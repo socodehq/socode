@@ -1,0 +1,94 @@
+---
+title: Layout
+description: Arrange the project list, tab groups and side panels, and choose where settings and terminals open.
+---
+
+The window has the project list on the left, your tabs in the middle and a
+panel on the right. You can hide either side, split the middle into groups and
+choose what each side lists. [The tour](/docs/tour) names every part.
+
+## The project list
+
+Each project in the sidebar opens to its sessions, worktrees and terminals.
+Press <Kbd>⌘B</Kbd> to collapse the sidebar to icons, and drag its edge to
+resize it.
+
+- **Reorder** projects by dragging them, or use the move items in the
+  project's menu.
+- **Pin** a project to keep it at the top.
+- **Group** projects with **Move to group → New group…**. Deleting a group
+  keeps its projects and ungroups them.
+- **File sessions into folders** by dragging them.
+- **Archive** a project you are done with. **Archived projects…** in the `+`
+  menu brings it back.
+
+### Choose what the sidebar shows
+
+**Settings → Appearance → Sidebar** places the built-in apps: Inbox, Notes,
+Automations, Database, API and Redis. Each goes on the **Project rows**, at the
+**Top**, or in the **More menu**, and the arrows set their order. Automations
+is for the whole app, so it has no place on the project rows.
+
+The same group has switches for the **Search field**, **Chats**, **Monos** and
+**Activity**. **Activity** also needs **Settings → General → Working agents**.
+The **More** menu beside **Projects** has a **Customize sidebar…** item that
+brings you here.
+
+## Tabs and groups
+
+Sessions, files, diffs, terminals and browser pages are all tabs. A split makes
+a second group with its own row of tabs.
+
+| To | Do this |
+|---|---|
+| Split the group | <Kbd>⌘D</Kbd> to the right, <Kbd>⌘⇧D</Kbd> down |
+| Move a tab to another group | Drag it there |
+| Move the focus between groups | <Kbd>⌘⌥←</Kbd> <Kbd>⌘⌥→</Kbd> <Kbd>⌘⌥↑</Kbd> <Kbd>⌘⌥↓</Kbd> |
+| Make all groups the same size | **Equalize Sizes** in the group's `⋯` menu |
+| Close a group | **Close Group** in the same menu |
+| Switch to a recent tab | <Kbd>⌃Tab</Kbd>; keep holding <Kbd>⌃</Kbd> to see the list |
+| Reopen a closed tab | <Kbd>⌘⇧T</Kbd> |
+
+A tab with its name in italics is a **preview**: the next file you click
+replaces it. It stays once you edit the file, double-click the tab or choose
+**Keep Open** from its menu. Files you open never cover a chat or a terminal.
+They open in the group that has your files, or in a new group on the right.
+
+**Settings → General** has two more options for tabs: **Closing a session tab**
+sets whether SOCode asks, archives the session or keeps it in the sidebar, and
+**Tab animations** turns motion on or off.
+
+## The right panel
+
+Press <Kbd>⌘⇧B</Kbd> to show or hide the panel. Its tabs are **Explorer**,
+**History**, **Worktrees** and **Scratches**. Right-click the row of tabs to
+choose which ones appear; **Explorer** always does.
+
+**Settings → Appearance → Tool windows** decides where the panels' buttons are:
+
+- **Title bar** (the default) keeps them out of the way at the top.
+- **Right bar** adds a column of icons at the window's edge. Click an icon to
+  open its panel and click again to close it. Right-click the bar to choose
+  its icons.
+
+**Show excluded files**, in the same settings, lists files that Git ignores in
+the Explorer.
+
+## Where settings and terminals open
+
+| Setting | Options |
+|---|---|
+| **Settings → General → Settings open in** | **Dialog** or **Full window**. Applies the next time you open Settings. |
+| **Settings → Terminal → New terminals open in** | **Tab** or **Terminal dock**, the area at the bottom that <Kbd>⌘J</Kbd> shows and hides |
+| **Settings → Chat → Transcript layout** | **Full width** or **Chat**, a narrower column |
+
+To go through the main choices again with pictures, open **Settings → General**
+and choose **Set up SOCode…**.
+
+## Next
+
+<Cards>
+  <Card title="Appearance" href="/docs/customize/appearance" description="Themes, colors and chat backgrounds." />
+  <Card title="Keyboard shortcuts" href="/docs/reference/keyboard-shortcuts" description="Every shortcut, and how to change them." />
+  <Card title="Projects" href="/docs/projects/projects" description="Add, group and archive projects." />
+</Cards>

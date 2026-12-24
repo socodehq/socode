@@ -1,0 +1,230 @@
+---
+title: Views
+description: Draw panels and modes with SOCode's own components, from a tree your plugin returns.
+---
+
+A view is a panel or a full mode that your plugin describes and SOCode draws.
+You return a tree of components such as `Table` and `Button`; SOCode renders it
+with its own controls, so a view follows the user's theme and scales with the
+app. Views work in `script` and `native` plugins.
+
+## Declare where it goes
+
+| Contribution | Place |
+|---|---|
+| `panels` with `"area": "right"` | A tab in the right panel |
+| `panels` with `"area": "dock"` | A tab in the dock at the bottom |
+| `panels` with `"area": "tab"` | A tab like a file, which can be split and moved |
+| `modes` | The whole window, with a place on the mode bar when the user pins it |
+
+Users open any of them from <Kbd>⌘P</Kbd> as **Plugin name: Open Title**. A
+plugin can have two modes and sixteen panels.
+
+## Build a panel
+
+This panel lists the project's worktrees and how much each one changed.
+
+```json title="socode-plugin.json"
+{
+  "manifestVersion": 1,
+  "id": "worktree-board",
+  "name": "Worktree Board",
+  "version": "0.1.0",
+  "description": "Lists the project's worktrees and how much each one changed.",
+  "categories": ["productivity"],
+  "engines": { "socode": ">=0.1.16" },
+  "execution": "script",
+  "pluginApi": 1,
+  "main": "main.js",
+  "contributes": {
+    "panels": [{ "id": "board", "title": "Worktree Board", "icon": "git-branch", "area": "right" }]
+  },
+  "capabilities": [{ "kind": "workspace:read" }]
+}
+```
+
+```js title="main.js"
+const COLUMNS = [
+  { id: "branch", title: "Branch", width: "fill", sortable: true },
+  { id: "files", title: "Files", width: 60, kind: "number", align: "end" },
+  { id: "lines", title: "Lines", width: 90, kind: "badge" },
+];
+
+export default function activate(socode) {
+  const { h } = socode.ui;
+  const rows = socode.ui.table("worktrees");
+
+  socode.views.handle("board", (view) => {
+    let loading = false;
+    let error = null;
+    let filter = "";
+
+    async function load() {
+      loading = true;
+      error = null;
+      view.update();
+      try {
+        const { worktrees } = await socode.workspace.worktrees();
+        rows.clear();
+        for (const { path, branch } of worktrees) {
+          const { files } = await socode.git.diff({ checkout: path });
+          const lines = files.reduce((sum, f) => sum + f.added + f.removed, 0);
+          rows.upsert({
+            key: path,
+            cells: {
+              branch: branch ?? "detached",
+              files: files.length,
+              lines: { text: String(lines), tone: lines > 400 ? "warning" : "success" },
+            },
+          });
+        }
+      } catch (failure) {
+        error = failure.message;
+      }
+      loading = false;
+      view.update();
+    }
+
+    load();
+
+    return () =>
+      h("Stack", { key: "root", gap: "s", padding: "s", height: "fill" },
+        h("Toolbar", { key: "bar" },
+          h("Input", {
+            key: "filter",
+            value: filter,
+            placeholder: "Filter",
+            filterFor: "worktrees",
+            onChange: (value) => { filter = value; },
+          }),
+          h("IconButton", {
+            key: "reload", icon: "refresh-cw", label: "Reload", disabled: loading, onPress: load,
+          }),
+        ),
+        error && h("Callout", { key: "error", tone: "danger", title: "Could not read the worktrees" },
+          h("Text", { key: "text" }, error)),
+        h("Table", {
+          key: "table", source: "worktrees", columns: COLUMNS, emptyText: loading ? "Loading" : "No worktrees",
+        }),
+      );
+  });
+}
+```
+
+`h(type, props, ...children)` makes a node. With a bundler you can write JSX
+instead; see
+[Use TypeScript](/docs/plugins/build/script#use-typescript-or-npm-packages).
+
+Things to notice:
+
+- **The function you register runs once for each open view.** Keep the state
+  of that view inside it. It returns a render function, or an object with
+  `render`, `dispose` and `visibility`.
+- **Event handlers draw again on their own.** Call `view.update()` only after
+  something else changed, such as a finished request.
+- **Rows are not in the tree.** `socode.ui.table("worktrees")` is a source that
+  SOCode keeps, and the `Table` names it. Sorting and filtering then happen
+  without your code.
+- **`filterFor` links an input to a source**, so typing filters at once.
+- **Every node has a `key`.** Keys must be unique among siblings and contain no
+  `/`. They keep focus and scroll in place between renders.
+
+<Callout title="Conditional nodes">
+`null`, `false` and `true` draw nothing, but an empty string is text. Write
+`error ? h(…) : null`, or start `error` as `null` as above. A `Stack` that gets
+text is refused.
+</Callout>
+
+## Check it without the app
+
+`plugin check` opens your views and prints what they draw:
+
+```bash
+socode-gpui plugin check ~/plugins/worktree-board
+```
+
+It has no window, so calls such as `git.diff` have no answer. Give them one in
+a scenario:
+
+```json title="checks/board.json"
+{
+  "scenarios": [
+    {
+      "name": "two worktrees",
+      "answers": {
+        "workspace.worktrees": {
+          "worktrees": [
+            { "path": "/app", "branch": "main", "main": true },
+            { "path": "/app-login", "branch": "login", "main": false }
+          ]
+        },
+        "git.diff": {
+          "files": [{ "path": "a.ts", "status": "modified", "added": 300, "removed": 120 }],
+          "patch": "",
+          "truncated": false
+        }
+      },
+      "events": [{ "cb": "root/bar/reload:onPress" }]
+    }
+  ]
+}
+```
+
+`cb` names a control by its path, as the outline prints it, and the event to
+send. Each scenario reports the outline, refused trees and errors.
+
+## Go further
+
+### Show a stream of text
+
+Use a stream for logs and program output. Lines do not go through the tree:
+
+```js
+const log = socode.streams.open({ kind: "log", title: "Build" });
+log.write("Starting");
+log.write({ text: "Missing file", level: "error" });
+
+// In render:
+h("LogView", { key: "log", stream: log, follow: true });
+```
+
+Set `log.oncancel` to stop producing when nobody watches any more, and call
+`log.end()` when the work is done.
+
+### Remember and hide
+
+- `view.saveState({ tab: "log" })` keeps up to 64 KiB. You get it back as
+  `view.state` the next time the view opens.
+- `view.visible` is `false` while the view is behind something else. Skip
+  polling then.
+- `dispose()` runs when the view closes. Clear timers there.
+
+### Shortcuts for a view
+
+A single key can run a command while your view has the focus:
+
+```json
+{
+  "commands": [{ "id": "reload", "title": "Worktree Board: Reload" }],
+  "keybindings": [{ "command": "reload", "key": "r", "when": "view:board" }]
+}
+```
+
+`when` takes the id of one of your modes or panels. Typing in an input goes
+first, so `r` in the filter types an `r`.
+
+### Other parts
+
+`AgentView` shows a live agent conversation, `Terminal` runs a command, and
+`DiffView` and `CodeView` show code. `socode.ui.confirm` asks a yes or no
+question. If the components do not cover what you need, a panel can be your own
+HTML page; see
+[Web editors and pages](/docs/plugins/build/web-editor#html-panels).
+
+## Next
+
+<Cards>
+  <Card title="UI components" href="/docs/plugins/reference/ui-components" description="Every component and prop." />
+  <Card title="Test and debug" href="/docs/plugins/build/test-and-debug" description="Checks, logs and reload." />
+  <Card title="Agent tools and hooks" href="/docs/plugins/build/agent-tools-and-hooks" description="Work with agents." />
+</Cards>

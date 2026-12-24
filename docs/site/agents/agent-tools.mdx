@@ -1,0 +1,78 @@
+---
+title: Agent tools
+description: The browser, code, database and other tools SOCode adds to agent sessions, and when they ask you.
+---
+
+SOCode gives agents tools for the things you see in the app: the browser, language servers, the debugger, databases, emulators. An agent uses the same tabs, connections and devices as you do, so you can watch it and step in.
+
+There is nothing to set up. Describe the result, and the agent picks the tool:
+
+```text
+Open the signup page, submit the form with an invalid email, and fix what you find in the console.
+```
+
+## The tools
+
+They are added as MCP servers, and these names appear in the conversation when an agent uses them.
+
+| Server | What an agent can do |
+|---|---|
+| `socode_browser` | Open pages, read them, click, fill in forms, take screenshots, and read the console and network requests |
+| `socode_code` | Find definitions and references, read diagnostics, run configurations, and debug Python, Go and Node.js |
+| `socode_db` | Explore and query the project's PostgreSQL and MongoDB databases |
+| `socode_emulator` | Control iOS simulators and Android devices: tap, type, install, launch, read the screen and logs |
+| `socode_plugins` | Create, check and load SOCode plugins, and use tools that your plugins add |
+| `socode_visual` | Show interactive [visuals](/docs/agents/visuals) in the conversation |
+| `socode_sprint` | Read and change cards on the [sprint board](/docs/projects/sprint-board), in projects connected to a tracker |
+| `socode_app` | Use SOCode itself. Only for [Monos](/docs/monos/overview) |
+
+Other sessions can use SOCode itself after you send [`/operator`](/docs/agents/operator).
+
+## What needs approval
+
+Reading rarely asks. Actions that run code or change something outside your files do.
+
+| Server | Asks before |
+|---|---|
+| `socode_browser` | Running its own JavaScript in a page, saving or changing a [layer](/docs/browser/layers), creating a page watch |
+| `socode_code` | Starting language servers, runs and debug sessions, evaluating an expression, setting a breakpoint condition |
+| `socode_db` | Connecting to a database, and each statement that writes |
+| `socode_emulator` | Running a device command, repairing the simulator's input |
+| `socode_plugins` | Everything except reading, such as creating or loading a plugin |
+| `socode_visual` | Nothing |
+| `socode_sprint` | Creating, changing, moving, commenting on or deleting a card |
+
+These requests follow the session's [access mode](/docs/agents/permissions), and an agent may ask more often under its own rules. In **Full access** they are allowed without a question, with two exceptions that SOCode checks itself: databases, and approving a plugin.
+
+## Safeguards
+
+**Browser.** When you click or type in a page an agent is using, you take control and the agent waits. It can fill in a saved login, but never sees the password. In **Read-only** sessions it can open and read pages in background tabs only. See [Agents in the browser](/docs/browser/agents-in-the-browser).
+
+**Databases.** Queries run read-only and return 100 rows unless the agent asks for more, up to 1,000. Writing is possible only on a database you set to read and write. If you allow a connection, it lasts until you disconnect or quit. See [Database](/docs/tools/database).
+
+**Emulator.** Your touch takes control here as well. See [Mobile emulator](/docs/tools/mobile-emulator).
+
+<Callout type="warn" title="Content from outside">
+Web pages, database rows and app screens can contain text written to mislead an agent. Keep a stricter access mode when it works with content you do not trust.
+</Callout>
+
+## Turn tools off
+
+| Tools | Setting |
+|---|---|
+| Code tools | **Settings → Providers → Advanced → Code tools for agents**. Applies to new sessions |
+| Emulator tools | **Settings → Mobile Emulator → Enable mobile emulator** |
+| A single database | Hide it from agents in its connection settings |
+| Any server, in one project | `/mcp` in a session, where the agent supports it |
+
+## Which agents have them
+
+Claude Code and Codex get all of the tools. Cursor, Grok Build, Antigravity, fx, Hermes Agent and Devin get them without the plugin tools. OpenCode, Pi and omp get only the visuals.
+
+## Next
+
+<Cards>
+  <Card title="Agents in the browser" href="/docs/browser/agents-in-the-browser" description="How agents and you share browser tabs." />
+  <Card title="Run and debug" href="/docs/tools/run-and-debug" description="The runs and debugger that agents use too." />
+  <Card title="Plugins" href="/docs/plugins" description="Add your own tools for agents." />
+</Cards>

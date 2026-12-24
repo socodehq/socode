@@ -1,0 +1,205 @@
+---
+title: UI components
+description: Every component a plugin view can use, with its props, events, data shapes and limits.
+---
+
+Views in `script` and `native` plugins are trees of these components. SOCode
+draws them with its own controls and theme. For how to build a view, see
+[Views](/docs/plugins/build/views).
+
+## Common values
+
+| Name | Values |
+|---|---|
+| tone | `neutral`, `accent`, `success`, `warning`, `danger`, `muted` |
+| size | `s`, `m`, `l` |
+| space | `none`, `xs`, `s`, `m`, `l`, `xl` |
+| length | A number of points, a percentage such as `"40%"`, `"fill"` or `"auto"` |
+| align | `start`, `center`, `end`, `stretch` |
+| justify | `start`, `center`, `end`, `between` |
+| icon | A name from [Icons](#icons) |
+
+Every component also takes `key`, `tooltip`, `hidden` and `testId`. `*` marks a
+required prop. An unknown prop is ignored with a warning in the plugin's log.
+
+The components in **bold** below are inline. `Toolbar`, `Callout` and
+`EmptyState` take only inline components as children.
+
+## Layout
+
+| Component | Props | Children |
+|---|---|---|
+| `Stack` | `gap`, `padding` (space), `align`, `width`, `height` | Any, top to bottom |
+| **`Row`** | As `Stack`, and `justify`, `wrap` | Any, side by side |
+| `Grid` | `columns` (a number or a list of lengths), `gap`, `padding`, `width`, `height` | Any |
+| `Split` | `direction` (`horizontal`, `vertical`), `sizes`, `resizable`, `onResize(sizes)`, `width`, `height` | 2–4 |
+| `Tabs` | `value`, `onChange(id)`, `width`, `height` | `Tab` only |
+| `Tab` | `id`\*, `title`\*, `icon`, `badge` | Any |
+| `Toolbar` | `gap` | Inline only |
+| `Card` | `title`, `subtitle`, `tone`, `padding`, `onPress()`, `width`, `height` | Any |
+| **`Separator`** | `direction` | None |
+| `Scroll` | `direction` (`vertical`, `horizontal`, `both`), `stickToBottom`, `width`, `height` | Any |
+| `Collapsible` | `title`, `open`, `onToggle(open)`, `width`, `height` | Any |
+| `Field` | `label`, `help`, `error` | One control |
+
+A `Card` or `ListItem` with `onPress` cannot hold buttons, inputs or other
+controls.
+
+## Content
+
+| Component | Props | Children |
+|---|---|---|
+| **`Text`** | `tone`, `size`, `weight` (`regular`, `medium`, `bold`), `mono`, `truncate`, `selectable` | Text |
+| `Heading` | `level` (1–3) | Text |
+| **`Badge`** | `tone`, `icon` | Text |
+| **`Icon`** | `name`\*, `tone`, `size` | None |
+| **`Code`** | | Text |
+| **`Link`** | `href` (`https`, `http` or `mailto`), `onPress()` | Text |
+| `Markdown` | `source`\*, `onLink(href)` | None |
+| `KeyValue` | `items`, `columns` | None |
+| `Callout` | `tone`, `title`, `icon` | Inline only |
+| `EmptyState` | `icon`, `title`, `description` | Inline only |
+| **`RelativeTime`** | `at` (ISO 8601 or milliseconds), `style` (`short`, `long`) | None |
+| **`Progress`** | `value` (0–1; without it, no end is known), `tone`, `label` | None |
+| `Steps` | `items` | None |
+| **`Spinner`** | `size` | None |
+| `Image` | `src`\* (a file in the plugin), `alt`, `width`, `height` | None |
+
+```ts
+type KeyValueItem = { key: string; value: string | number; tone?: Tone; mono?: boolean };
+
+type Step = {
+  id: string;
+  title: string;
+  state: "pending" | "running" | "done" | "failed" | "skipped";
+  detail?: string;
+};
+```
+
+## Controls
+
+| Component | Props | Children |
+|---|---|---|
+| **`Button`** | `label`, `icon`, `tone`, `variant` (`solid`, `outline`, `ghost`), `disabled`, `loading`, `shortcut` (display only), `onPress()` | None |
+| **`IconButton`** | `icon`\*, `label`\* (the tooltip), `tone`, `disabled`, `onPress()` | None |
+| **`Input`** | `value`, `placeholder`, `kind` (`text`, `search`, `number`, `password`), `disabled`, `autoFocus`, `filterFor`, `onChange(value)`, `onSubmit(value)` | None |
+| `Textarea` | `value`, `placeholder`, `rows`, `disabled`, `onChange(value)` | None |
+| **`Switch`**, **`Checkbox`** | `checked`, `label`, `disabled`, `onChange(checked)` | None |
+| **`Select`** | `value`, `options`, `placeholder`, `searchable`, `onChange(value)` | None |
+| **`Radio`** | `value`, `options`, `direction`, `onChange(value)` | None |
+| **`Slider`** | `value`, `min`, `max`, `step`, `onChange(value)` | None |
+| **`Menu`** | `items`, `onSelect(id)` | One: what opens it |
+
+```ts
+type Option = { value: string; label: string; icon?: string };
+
+type MenuItem = {
+  id: string;
+  label: string;
+  icon?: string;
+  shortcut?: string;
+  tone?: Tone;
+  separator?: boolean;
+  danger?: boolean;
+  disabled?: boolean;
+};
+```
+
+`filterFor` names the source of a `Table` or `Tree`, which then filters as the
+user types.
+
+SOCode owns what the user is editing: typing shows at once, and your code hears
+`onChange`. Render the value back as you received it.
+
+## Lists and tables
+
+| Component | Props |
+|---|---|
+| `List` | `selectable` (`none`, `single`, `multi`), `selection`, `emptyText`, `onSelectionChange({ keys })`, `width`, `height` |
+| `ListItem` | `title`, `subtitle`, `icon`, `tone`, `badge`, `trailing`, `onPress()`, `onContextMenu({ key, keys })` |
+| `Table` | `source`\*, `columns`\*, `sort`, `sortMode` (`host`, `plugin`), `selection`, `filter`, `emptyText`, `hasMore`, `onSortChange({ column, direction })`, `onSelectionChange({ keys })`, `onActivate({ key })`, `onContextMenu({ key, keys })`, `onLoadMore()`, `width`, `height` |
+| `Tree` | `source`\*, `selection`, `filter`, `filterFor`, `emptyText`, `onSelectionChange({ keys })`, `onActivate({ key })`, `onExpand({ key, expanded })`, `onContextMenu({ key, keys })`, `width`, `height` |
+
+A `List` holds only `ListItem`s. `onContextMenu` returns a list of menu items,
+each with its own `onSelect`.
+
+Rows and items are sent to a source, not put in the tree:
+
+```ts
+type Column = {
+  id: string;
+  title: string;
+  width?: Length;
+  sortable?: boolean;
+  align?: "start" | "center" | "end";
+  kind?: "text" | "badge" | "relativeTime" | "number" | "mono";
+};
+
+type Cell = string | number | { text: string; tone?: Tone; icon?: string; mono?: boolean };
+
+type Row = { key: string; cells: Record<string, Cell> };
+
+type TreeItem = {
+  key: string;
+  parent?: string;
+  label: string;
+  icon?: string;
+  badge?: { text: string; tone?: Tone };
+  trailing?: string;
+  hasChildren?: boolean;
+  expanded?: boolean;
+};
+```
+
+## Logs, code and terminals
+
+| Component | Props |
+|---|---|
+| `LogView` | `stream`\*, `follow`, `wrap`, `highlight` (`auto`, `ansi`, `none`), `search`, `maxLines`, `onFollowChange(follow)`, `width`, `height` |
+| `CodeView` | `text` or `stream`, `language`, `lineNumbers`, `highlightLines`, `wrap`, `onLineClick(line)`, `width`, `height` |
+| `DiffView` | `files`, `patch` or `stream`, `layout` (`split`, `unified`), `file`, `onFileChange(path)`, `onLineComment({ path, side, line, text })`, `width`, `height` |
+| `Terminal` | `command` (a list) or `stream`, `cwd`, `env`, `title`, `openInDock`, `onExit({ code })`, `width`, `height` |
+| `AgentView` | `session`\*, `composer`, `onOpen()`, `width`, `height` |
+
+- A `DiffView` file is `{ path?, old?, new?, patch? }`. The `patch` of `git.diff`
+  works as it is.
+- `Terminal` with a `command` needs `terminal:open`.
+- `AgentView` shows a live agent session and needs `agent:read`. Since 0.1.16.
+
+## Icons
+
+An unknown name draws a dashed circle. Useful names:
+
+- **Actions:** `plus`, `minus`, `x`, `check`, `pencil`, `trash`, `copy`,
+  `search`, `filter`, `refresh-cw`, `undo`, `play`, `stop`, `send`, `share`,
+  `download`, `external-link`, `pin`, `settings`, `sliders`, `more-horizontal`
+- **Status:** `check-circle`, `circle-x`, `alert-circle`, `loader`, `clock`,
+  `circle-dot`, `bell`, `lock`, `shield`, `star`, `zap`, `gauge`
+- **Things:** `file`, `folder`, `folder-open`, `code`, `terminal`, `database`,
+  `globe`, `package`, `puzzle`, `rocket`, `bug`, `bot`, `key`, `eye`, `palette`,
+  `archive`, `inbox`, `kanban`, `dashboard`, `list-bullet`, `sparkles`
+- **Git:** `git-branch`, `git-commit`, `git-merge`, `git-pull-request`,
+  `git-compare`
+- **Arrows:** `arrow-up`, `arrow-down`, `arrow-left`, `chevron-up`,
+  `chevron-down`, `chevron-left`, `chevron-right`
+
+Common names from other sets work too, such as `plug`, `box`, `info`,
+`warning`, `error`, `success`, `gear`, `edit`, `delete` and `link`.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Nodes in a tree | 5,000 |
+| Depth | 64 |
+| Size of a tree | 512 KiB |
+| Text of a node | 16 KiB |
+| A label or title | 1 KiB |
+| Props of a node | 32 |
+| Rows or items in a source | 200,000 |
+| Columns | 64 |
+| A cell | 4 KiB |
+| Saved state of a view | 64 KiB |
+
+A tree over a limit is refused and the last one stays on screen. The plugin's
+log says why. For long content, use a table source or a stream.

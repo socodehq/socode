@@ -1,0 +1,70 @@
+---
+title: Permissions
+description: Choose how much an agent may do without asking, and answer its approval requests and questions.
+---
+
+Each session has an access mode. It decides which actions the agent takes by itself and which ones wait for you.
+
+## Access modes
+
+Set the mode in the access menu of the composer.
+
+| Mode | What the agent may do |
+|---|---|
+| **Read-only** | Inspect without changing files |
+| **Supervised** | Asks before commands and file changes. The default |
+| **Auto-accept edits** | Edits files without asking, asks before other actions |
+| **Auto** | An AI reviewer approves or denies actions |
+| **Full access** | Runs commands and edits files without asking |
+
+A change applies from the next turn. The mode you pick last is also the one new sessions start with.
+
+<Callout type="warn" title="Full access">
+In **Full access** nothing stops a wrong command before it runs, including one that deletes files or reaches the network. Use it for work you can undo, and in a [worktree](/docs/projects/worktrees) if you can.
+</Callout>
+
+**Plan mode** in the **+** menu holds back changes for a single message, whatever the access mode is.
+
+## Answer a request
+
+A request appears in a card above the composer, with the command or the diff. A session that waits shows **Need approval** in the sidebar.
+
+- **Allow once** allows this action.
+- **Allow for this session** also allows similar ones later. It is shown only where the agent supports it, and not for file changes.
+- **Deny** refuses the action. The agent continues without it.
+
+If the session is not in view, SOCode shows a notification at the bottom right, where you can also answer.
+
+Agents can ask questions too. Pick an option with <Kbd>1</Kbd> to <Kbd>9</Kbd>, write your own answer, or choose **Skip**. Some questions are optional: the card counts down, and the agent continues without an answer.
+
+## Differences between agents
+
+The agent's own CLI enforces the mode, so the same mode does not mean the same thing everywhere.
+
+| Agent | Difference |
+|---|---|
+| Codex | No **Allow for this session** |
+| Cursor | Can accept file edits by itself in **Supervised** |
+| Pi, omp | Follow their own extensions. SOCode cannot make them ask |
+| fx | Approves its own tools. Only **Read-only** and plan mode hold it back |
+| Hermes Agent | Uses the closest of its own modes |
+| Devin | Each approval is for one action |
+
+If an agent has to ask before every change, use Claude Code or Codex in **Supervised**.
+
+## What always asks
+
+Some actions are guarded by SOCode, not by the agent. They ask in every mode, **Full access** included:
+
+- **Databases.** SOCode asks before an agent connects to one of your [databases](/docs/tools/database), and before each statement that writes. You can turn off the second question for a single database by setting it to **Read & write, never ask**.
+- **Plugins.** An agent can write and load a [plugin](/docs/plugins), but only you can approve its access.
+- **Other projects.** `/connectsession` asks before a session may write to one in another project. See [Operator](/docs/agents/operator).
+
+[Agent tools](/docs/agents/agent-tools) lists what each of SOCode's tools asks for.
+
+## Next
+
+<Cards>
+  <Card title="Review changes" href="/docs/agents/review-changes" description="Check what the agent did, and undo it if needed." />
+  <Card title="Agent tools" href="/docs/agents/agent-tools" description="The browser, database and other tools agents get." />
+</Cards>

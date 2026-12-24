@@ -1,0 +1,201 @@
+---
+title: Agent tools and hooks
+description: Give agents tools of your own, check their prompts and tool calls, and start or follow sessions.
+---
+
+A plugin can work with agents in three ways: offer them a tool, look at what
+they do before it happens, and start or read conversations. Each needs its own
+capability, and users see a clear line for each.
+
+| You want to | Use | Capability |
+|---|---|---|
+| Let an agent ask or do something | `agentTools` | `agent:tools` |
+| Change or stop prompts and tool calls | `hooks` | `agent:hooks` |
+| Start a session or ask a model | `agents.launch`, `agents.ask` | `agent:launch` |
+| Give agents knowledge, without code | `skills` | None |
+| Give agents an existing MCP server | `mcpServers` | None, but the `native` tier |
+
+## Build a tool and a hook
+
+This plugin tells agents the release date and stops them from pushing tags.
+
+```json title="socode-plugin.json"
+{
+  "manifestVersion": 1,
+  "id": "release-guard",
+  "name": "Release Guard",
+  "version": "0.1.0",
+  "description": "Keeps agents from pushing tags and tells them when the next release is.",
+  "categories": ["agents"],
+  "engines": { "socode": ">=0.1.22" },
+  "execution": "script",
+  "pluginApi": 1,
+  "main": "main.js",
+  "contributes": {
+    "agentTools": [
+      {
+        "name": "release_date",
+        "title": "Release date",
+        "description": "Returns the date of the project's next release. Call it before planning work that must ship in this release.",
+        "readOnly": true
+      },
+      {
+        "name": "release_set_date",
+        "title": "Set the release date",
+        "description": "Changes the date of the next release. Input: date as YYYY-MM-DD.",
+        "readOnly": false,
+        "inputSchema": {
+          "type": "object",
+          "properties": { "date": { "type": "string", "description": "YYYY-MM-DD" } },
+          "required": ["date"]
+        }
+      }
+    ],
+    "hooks": [{ "on": "agent.tool.before", "onError": "pass" }]
+  },
+  "capabilities": [
+    { "kind": "agent:tools", "reason": "Tells agents the release date." },
+    { "kind": "agent:hooks", "reason": "Stops agents from pushing tags." },
+    { "kind": "storage:own" }
+  ]
+}
+```
+
+```js title="main.js"
+export default function activate(socode) {
+  socode.tools.handle("release_date", async () => {
+    const { value } = await socode.storage.get({ key: "date" });
+    return value ?? "No release date is set.";
+  });
+
+  socode.tools.handle("release_set_date", async ({ date }) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return { content: [{ type: "text", text: "Use YYYY-MM-DD." }], isError: true };
+    }
+    await socode.storage.set({ key: "date", value: date });
+    return `The release date is now ${date}.`;
+  });
+
+  socode.hooks.on("agent.tool.before", ({ input }) => {
+    const command = typeof input.command === "string" ? input.command : "";
+    if (/\bgit\s+push\b.*--tags\b/.test(command)) {
+      return { decision: "deny", reason: "Release Guard: only the user pushes tags. Ask them to do it." };
+    }
+  });
+}
+```
+
+Load it, turn it on, and start a **new** session: tools and hooks reach
+sessions that start after the plugin is on.
+
+### Tools
+
+Agents see a tool as `<plugin id>__<name>`, for example
+`release-guard__release_date`.
+
+- **The description is what the agent reads.** Say what the tool returns and
+  when to call it.
+- **`readOnly: true` runs without asking in Claude Code.** For other tools,
+  Claude Code asks the user before every call. Other agents follow their own
+  approval rules.
+- **Check the input.** The schema guides the agent; your code still has to
+  refuse bad values.
+- **Return a string**, or `{ content, isError }` to report a failure the agent
+  can react to. Other values are sent as JSON.
+- A call has 120 seconds. Its output reaches the agent marked as untrusted.
+
+The handler's second argument holds the `session` that called, when known.
+
+### Hooks
+
+A hook runs before or after something happens. Return nothing to let it go on,
+`changes` to alter it, or a denial with a reason:
+
+```js
+return { decision: "continue", changes: { text: payload.text.trim() } };
+return { decision: "deny", reason: "Explain what to do instead." };
+```
+
+| Hook | May change | Time limit |
+|---|---|---|
+| `agent.launch.before` | `env`, `instructions` | 500 ms |
+| `agent.prompt.before` | `text` | 500 ms |
+| `agent.tool.before` | `input` | 500 ms |
+| `agent.tool.after` | Nothing | Nobody waits |
+| `editor.save.before` | `text` | 200 ms |
+| `terminal.send` | `text` | 200 ms |
+| `worktree.create.before` | `branch` | 500 ms |
+| `worktree.create.after` | Nothing | Nobody waits |
+
+The last four belong to files, terminals and worktrees, and need
+`editor:write`, `terminal:send` and `workspace:worktrees`.
+
+`onError` decides what happens when your plugin is late or has crashed.
+`"pass"` lets the action go on, and is the default. `"deny"` stops it, which
+also blocks work until the plugin is back.
+
+<Callout type="warn" title="A hook is not a security boundary">
+Claude Code sends every tool call through `agent.tool.before`. Other agents
+send only calls that ask for approval, so with full access the hook sees
+nothing, and they ignore a changed `input`. Use
+[agent permissions](/docs/agents/permissions) to limit what an agent can do.
+</Callout>
+
+## Buttons on conversations
+
+Put a command under an agent's answer or in the prompt box:
+
+```json
+{
+  "commands": [
+    { "id": "check", "title": "Release Guard: Check this reply" },
+    { "id": "template", "title": "Release Guard: Insert the release checklist" }
+  ],
+  "buttons": [
+    { "id": "check-reply", "title": "Check this reply", "command": "check", "place": "chat.message", "icon": "shield" },
+    { "id": "insert", "title": "Insert checklist", "command": "template", "place": "composer.toolbar", "icon": "list-bullet" }
+  ]
+}
+```
+
+The command gets what was clicked as its first argument, such as the answer's
+`text`. A `composer.toolbar` command can return `{ insertText }`.
+
+## Start and follow sessions
+
+```js
+const { session } = await socode.agents.launch({
+  prompt: "Write release notes for the changes since the last tag.",
+  title: "Release notes",
+  access: "readOnly",
+  background: true,
+});
+```
+
+- A plugin can lower an agent's access to read only. It cannot raise it above
+  the user's default.
+- Subscribe to `agent.turnFinished` to hear the end. Its `text` is empty
+  unless the plugin holds `agent:transcripts`.
+- `agents.ask` sends one question to a model and returns the text, without a
+  conversation.
+- `AgentView` shows a session in your own [view](/docs/plugins/build/views).
+
+Sessions use the user's accounts and limits. Start them only when the user
+asked for it.
+
+## Try it without an agent
+
+```bash
+socode-gpui plugin dev tool ~/plugins/release-guard release_set_date --input '{"date":"2027-03-01"}'
+socode-gpui plugin dev hook ~/plugins/release-guard agent.tool.before --data '{"tool":"Bash","input":{"command":"git push --tags"}}'
+```
+
+Both need SOCode open and the plugin turned on.
+
+## Next
+
+<Cards>
+  <Card title="Test and debug" href="/docs/plugins/build/test-and-debug" description="Logs, events and checks." />
+  <Card title="Contribution points" href="/docs/plugins/reference/contribution-points" description="Payloads of every hook and button." />
+  <Card title="Agent tools" href="/docs/agents/agent-tools" description="The tools agents already have." />
+</Cards>

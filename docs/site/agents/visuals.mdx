@@ -1,0 +1,57 @@
+---
+title: Visuals
+description: Ask an agent for a chart, diagram, calculator or 3D scene that you can use inside the conversation.
+---
+
+Some answers are easier to see than to read. An agent can put an interactive visual in its reply: a chart of your data, a calculator with sliders, a diagram of a system. It stays in the conversation and keeps working when you come back to it.
+
+## Ask for one
+
+Say what you want to see:
+
+```text
+Show the bundle size of each package as a bar chart, largest first.
+```
+
+To make sure that you get a visual and not text, use `/visualize`:
+
+```text
+/visualize How the retry delay grows, with sliders for the base delay and the number of attempts
+```
+
+`/visualize` by itself turns the current topic into a visual. It needs an idle session: wait until the agent has finished and its queue is empty.
+
+## What a visual can contain
+
+| Kind | Examples |
+|---|---|
+| Data | Tables, single figures, bar, line and area charts |
+| Controls | Buttons, toggles, sliders, text fields, tabs, menus |
+| Drawing | A free canvas for diagrams and animations, and 3D scenes |
+
+Visuals are drawn by SOCode itself and are not web pages. They cannot load a website or HTML. For a page, ask the agent to build one in your project and open it in the [browser](/docs/browser/overview).
+
+## Work with a visual
+
+- Use its controls directly in the conversation.
+- The buttons in its header show its source, which you can copy, and reset it to how it started.
+- To change it, reply with what should be different, for example "use a log scale".
+
+## Diagrams in text
+
+Agents also draw flowcharts, sequence diagrams and similar with Mermaid. A `mermaid` code block in a reply is shown as a diagram:
+
+```mermaid
+flowchart LR
+  Request --> Cache
+  Cache -->|miss| Database
+```
+
+Ask for a Mermaid diagram when you want to keep the text, for example in a README.
+
+## Next
+
+<Cards>
+  <Card title="Agent tools" href="/docs/agents/agent-tools" description="The other tools agents have in SOCode." />
+  <Card title="Slash commands" href="/docs/reference/slash-commands" description="Every command and where it works." />
+</Cards>

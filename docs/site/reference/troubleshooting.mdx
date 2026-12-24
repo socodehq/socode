@@ -1,0 +1,125 @@
+---
+title: Troubleshooting
+description: Fix the first launch, missing agents and tools, browser and emulator problems, and find the logs.
+---
+
+## Installing and starting
+
+### macOS blocks the first launch
+
+SOCode is not notarized by Apple yet, so macOS stops it once.
+
+1. Move SOCode to **Applications** and open it. Close the warning.
+2. Open **System Settings → Privacy & Security**, scroll down and choose
+   **Open Anyway** next to SOCode.
+3. Confirm, and SOCode opens. macOS does not ask again.
+
+If the button does not appear, remove the download mark in Terminal and open
+SOCode again:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/SOCode.app
+```
+
+SOCode needs a Mac with Apple silicon and macOS 14 or later.
+
+### An update does not install
+
+See [If an update fails](/docs/reference/updates#if-an-update-fails).
+
+## Agents
+
+### SOCode says an agent is not found
+
+1. Check that the CLI runs in your terminal, for example `claude --version`.
+2. Restart SOCode. It looks for new CLIs when it starts.
+3. Open **Settings → Providers → Agent CLIs**. If the agent is still not
+   installed there, open its details and enter the full path to the CLI. Your
+   terminal shows the path with `which claude`. Restart SOCode to use it.
+
+### A command works in my terminal but not in SOCode
+
+SOCode takes `PATH` from your login shell when it starts. For zsh, it reads
+`~/.zprofile` and `~/.zshrc`. Add the folder to `PATH` in one of them and
+restart SOCode. Changes in a terminal window that is already open have no
+effect.
+
+Other variables in your profile do not reach the app itself. See
+[Environment variables](/docs/reference/environment-variables).
+
+### An agent asks you to sign in
+
+SOCode uses the CLI's own login. Sign in from a terminal, for example with
+`claude auth login` or `codex login`, and send your message again.
+[Connect your agents](/docs/connect-agents) has the command for each agent.
+
+## Code and languages
+
+### Completion, errors or debugging do not work
+
+SOCode uses the language tools on your Mac and shows a card that says
+**Language tools missing** when a project needs one. Right-click the project
+and open **Language tools** to see what it needs. **Install** runs the
+installation in a terminal, and **Check again** looks for the tools once more.
+
+- **Python** tools go into the project's virtual environment. If there is none,
+  choose **Create .venv** first.
+- **Go** must be installed and on your `PATH`.
+
+See [Code insight](/docs/tools/code-insight).
+
+## Browser
+
+### A video or music site does not play
+
+Sites with protected media, such as Netflix and Spotify, need another engine.
+Add the site under **Settings → Browser → Protected media**.
+Such pages open with WebKit, so you sign in to them again, and extensions,
+Layers, saved passwords and agent tools do not work there.
+
+### A page reloads when I come back to it
+
+**Browser memory saver** unloads pages you have not used for a while. Change it
+in **Settings → Browser**.
+
+### Links open in another browser
+
+Turn on **Settings → Browser → Open all links in SOCode**.
+
+### A site cannot use the camera or microphone
+
+Check the site under **Settings → Browser → Site permissions**, then SOCode
+under **System Settings → Privacy & Security**.
+
+## Mobile emulator
+
+| Problem | What to do |
+|---|---|
+| No iOS Simulators in the list | Install Xcode, open it once, and install an iOS runtime in **Xcode → Settings → Components**. `xcode-select -p` must show the path to Xcode. |
+| No Android devices in the list | Install Android Studio and create a virtual device in it. |
+| Android SDK not found | Choose **Settings → Mobile Emulator → Android SDK → Locate SDK folder**. |
+| **Xcode's Device Hub has taken over input for this simulator.** | Quit Device Hub, or choose **Repair Input…**, which closes the simulator's running apps. |
+| Typing does not reach the simulator | Choose **Allow Typing…** and allow SOCode under Accessibility in System Settings. |
+| An iPhone does not appear | Connect it with a cable, unlock it and tap **Trust**. macOS also asks for camera access. You can watch a physical iPhone but not control it. |
+
+See [Mobile emulator](/docs/tools/mobile-emulator).
+
+## Logs and bug reports
+
+| File | Where |
+|---|---|
+| Log | `~/Library/Logs/SOCode/gpui.log` |
+| Older log | `~/Library/Logs/SOCode/gpui.log.1` |
+| Reports of times the app stopped responding | `~/Library/Application Support/SOCode/gpui-hangs/` |
+| Crash reports | The **Console** app, under **Crash Reports** |
+
+Choose **Help → Report a Bug or Request a Feature…**, or open an issue on
+[GitHub](https://github.com/socodehq/socode/issues). Include:
+
+- the SOCode version, from **SOCode → About SOCode**, and your macOS version
+- the agent you used, if one was involved
+- the steps that lead to the problem, and what you expected
+
+Issues are public. Read a log before you attach it, and remove paths, names and
+anything else that is private. Report a security problem
+[privately](https://github.com/socodehq/socode/security/advisories/new) instead.

@@ -1,0 +1,167 @@
+---
+title: Command line
+description: Every plugin command, its options, what it prints, and the errors it can return.
+---
+
+The plugin commands are part of the SOCode app. An installed app does not add
+them to your `PATH`; the program is inside the app:
+
+```bash title="~/.zshrc"
+alias socode-gpui=/Applications/SOCode.app/Contents/MacOS/socode-gpui
+```
+
+In scripts and CI, use the full path.
+
+## Output
+
+Each command prints one JSON object with `ok`. The exit code is 0 when `ok` is
+`true` and 1 otherwise. `dev watch` and `logs --follow` print one JSON object
+per line until you stop them.
+
+```json title="A failure"
+{
+  "ok": false,
+  "error": { "code": "plugin_invalid", "message": "\"main.js\" is named in the manifest but missing" }
+}
+```
+
+`<plugin>` below is a plugin key such as `local.diff-size`, or the path of a
+development folder. The commands that need SOCode open answer
+`app_not_running` when it is not.
+
+`--data-dir <folder>` works with every command and uses another SOCode data
+folder. It is useful for tests that must not touch your own plugins.
+
+## Write and check
+
+| Command | What it does |
+|---|---|
+| `plugin create <dir> --template <name>` | Writes a new plugin folder. Templates: `theme`, `editor`, `script`, `native-go`. Options: `--id`, `--name`. |
+| `plugin validate <folder>` | Checks the manifest and its files. Prints the access lines and the fingerprint. |
+| `plugin validate <folder> --store` | Also checks what the store asks for, and lists every problem |
+| `plugin inspect <folder>` | As `validate`, plus every contribution and capability with its list |
+| `plugin check [<folder>]` | Runs a script or native plugin without a window and prints what its views draw. Options: `--view <id>`, `--scenario <name>`. |
+| `plugin import-theme <file>` | Converts a VS Code or Orca color theme. Options: `--terminal <file>` adds a terminal theme, `--out <file>` writes the result. |
+
+### Check scenarios
+
+`check` opens every mode and panel, then runs the scenarios in
+`checks/<view id>.json`, or in `<view id>.check.json` at the root:
+
+```json title="checks/board.json"
+{
+  "scenarios": [
+    {
+      "name": "one session",
+      "state": { "tab": "log" },
+      "answers": { "agents.sessions": { "sessions": [] } },
+      "settleMs": 200,
+      "events": [
+        { "cb": "root/bar/filter:onChange", "args": ["login"] }
+      ]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Required; what `--scenario` takes |
+| `state` | The saved state the view opens with |
+| `answers` | Results of host methods, by method name |
+| `settleMs` | How long to wait for renders to stop |
+| `events` | Controls to use, as `<path of keys>:<event>`, with `args` |
+
+A view must draw within two seconds and handle each event within five. Methods
+that need the app's window answer `unavailable` unless a scenario answers them.
+`ui.confirm` answers no. Methods for storage, files, the network and programs
+run for real, with the plugin's data in a temporary folder.
+
+## Install and approve
+
+| Command | What it does |
+|---|---|
+| `plugin list` | Lists installed plugins and development folders with their state |
+| `plugin search [<text>]` | Lists plugins in the store |
+| `plugin install <folder>` | Copies a folder in as an installed plugin |
+| `plugin install <publisher.id>[@<version>]` | Installs or updates a plugin from the store |
+| `plugin catalog refresh` | Fetches the store's list now |
+| `plugin enable <key> --approve <fingerprint>` | Turns a plugin on |
+| `plugin disable <key>` | Turns a plugin off |
+| `plugin uninstall <key>` | Removes a plugin with its settings, secrets and data |
+
+A plugin that only adds content is on after `install`. For any other, the
+answer has `"state": "pending"` and an `approval` with the access lines, the
+fingerprint and the command that turns it on. `install` also takes
+`--approve <fingerprint>` when you already know it, for example from
+`plugin validate`.
+
+<Callout type="warn">
+Passing a fingerprint gives the plugin the access it stands for. Read the
+`access` lines first, and do not let a script or an agent pass one you have not
+seen.
+</Callout>
+
+`uninstall` does not ask for confirmation.
+
+## Development folders
+
+| Command | SOCode open | What it does |
+|---|---|---|
+| `plugin dev add <folder>` | No | Runs the plugin from its folder and reloads it when files change |
+| `plugin dev remove <folder>` | No | Forgets the folder; your files stay |
+| `plugin dev watch <folder>` | Yes | Loads the folder and prints what happens to it |
+| `plugin dev emit <plugin> <event> --data '<json>'` | Yes | Sends an event to the plugin |
+| `plugin dev tool <plugin> <tool> --input '<json>'` | Yes | Calls one of its agent tools |
+| `plugin dev hook <plugin> <hook> --data '<json>'` | Yes | Runs one of its hooks |
+
+`dev load` and `dev unload` are other names for `dev add` and `dev remove`.
+
+`dev watch` prints these events:
+
+| Event | Fields |
+|---|---|
+| `loaded` | `key`, `tier`, `contributions` |
+| `reloaded` | `key`, `revision` |
+| `unloaded` | |
+| `invalid` | `errors`, each with `path` and `message` |
+| `approval` | `key`, `fingerprint`, `command` |
+| `status` | `state` (`running`, `starting`, `errored` or `stopped`), `reason` |
+| `log` | `level`, `source`, `message` |
+
+## The running app
+
+All of these need SOCode open.
+
+| Command | What it does |
+|---|---|
+| `plugin logs <plugin>` | Prints the plugin's log. Options: `--lines <n>`, `--follow`. |
+| `plugin status <plugin>` | Prints its state, last error, and whether its code is running and what it uses |
+| `plugin restart <plugin>` | Stops the plugin's code and starts it again |
+| `plugin open <plugin> --view <id>` | Opens a mode or panel |
+
+## Error codes
+
+| Code | Meaning |
+|---|---|
+| `usage` | The command or its options are wrong |
+| `not_found` | No such folder, plugin, view or tool |
+| `not_empty` | `create` needs a new or empty folder |
+| `plugin_invalid` | The manifest or a file it names has a problem |
+| `manifest_unsupported`, `plugin_api_unsupported` | The plugin needs a newer SOCode |
+| `publisher_reserved` | The publisher's name is not available |
+| `approval_required` | The plugin needs a fingerprint |
+| `approval_stale` | The fingerprint is not the plugin's current one; read the access again |
+| `install_failed`, `uninstall_failed` | Files could not be copied or removed |
+| `store_unavailable`, `catalog_unavailable` | The store could not be reached or read |
+| `store_not_ready` | `validate --store` found problems |
+| `not_runnable` | `check` works with script and native plugins only |
+| `scenario_invalid` | A scenario file has a problem |
+| `worker_failed`, `start_failed` | The plugin's code did not start |
+| `not_permitted`, `unavailable` | The plugin is not on, or cannot answer now |
+| `invalid_json` | `--data` or `--input` is not JSON |
+| `app_not_running`, `app_failed` | SOCode is closed, or did not answer |
+| `io`, `database` | A file or SOCode's database could not be read |
+
+Agents have the same functions as tools; see
+[Test and debug](/docs/plugins/build/test-and-debug#let-an-agent-write-it).

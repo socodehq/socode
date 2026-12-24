@@ -62,3 +62,6 @@ Desktop.ini
 # API collections and environments the app keeps in a project (may hold credentials)
 .socode/
 .monocode/
+
+# Pages, not build output.
+!docs/site/plugins/build/

@@ -1,0 +1,143 @@
+---
+title: Before you build
+description: Choose a tier, learn what is in a plugin folder, and create one from a template.
+---
+
+A plugin is a folder with a `socode-plugin.json` manifest. The manifest says
+what the plugin adds and what it needs; the other files are themes, pages or
+code. There is no registration and no account needed to build one.
+
+## Choose a tier
+
+Take the lowest tier that can do the job. A lower tier asks users for less
+trust.
+
+| You want to | Tier | Guide |
+|---|---|---|
+| Add a theme, shortcuts, file templates or skills | `data` | [Theme](/docs/plugins/build/theme) |
+| Edit a file type in your own page, or show a self-contained page | `web` | [Web editor](/docs/plugins/build/web-editor) |
+| Add commands, panels, buttons, hooks or agent tools | `script` | [Script plugin](/docs/plugins/build/script) |
+| Use a language or library the sandbox cannot run, or ship an MCP or language server | `native` | [Native plugin](/docs/plugins/build/native) |
+
+Each tier includes the ones above it: a `script` plugin can also bring a theme
+and an HTML page.
+
+A `script` plugin is enough more often than it seems. It can call web APIs, run
+named programs, and read and write named folders, with each one listed in its
+manifest.
+
+## Create a folder
+
+### Set up the command
+
+The plugin commands are part of the app. Add this alias to `~/.zshrc` and open
+a new terminal; the guides use it:
+
+```bash title="~/.zshrc"
+alias socode-gpui=/Applications/SOCode.app/Contents/MacOS/socode-gpui
+```
+
+### Use a template
+
+```bash
+socode-gpui plugin create ~/plugins/standup --template script --name "Standup"
+```
+
+| Template | You get |
+|---|---|
+| `theme` | A `data` plugin with a complete theme file |
+| `editor` | A `web` plugin that edits `.sample` files |
+| `script` | A command and a status item in one JavaScript file |
+| `native-go` | The same in Go, with a `Makefile` |
+
+`--id` and `--name` are optional. The folder must be new or empty. You can also
+ask an agent to do all of this; see
+[Test and debug](/docs/plugins/build/test-and-debug#let-an-agent-write-it).
+
+## What is in the folder
+
+```text title="A script plugin"
+standup/
+  socode-plugin.json   the manifest, always this name
+  main.js              the code, named by "main"
+  README.md
+```
+
+```json title="socode-plugin.json"
+{
+  "manifestVersion": 1,
+  "id": "standup",
+  "name": "Standup",
+  "version": "0.1.0",
+  "description": "Collects what changed since yesterday.",
+  "engines": { "socode": ">=0.1.16" },
+  "execution": "script",
+  "pluginApi": 1,
+  "main": "main.js",
+  "contributes": {
+    "commands": [{ "id": "collect", "title": "Standup: Collect" }]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "storage:own" }
+  ]
+}
+```
+
+- `execution` is the tier.
+- `contributes` lists what the plugin adds. SOCode reads it without running
+  your code, so menus and the palette are complete before the plugin starts.
+- `capabilities` lists the access the code needs. A call without its
+  capability fails with `capability_denied`.
+- `engines.socode` is the oldest SOCode it works in.
+
+The manifest is strict: an unknown field is an error, so a typing mistake does
+not pass unnoticed.
+
+## The working loop
+
+<Steps>
+<Step>
+
+### Load the folder
+
+```bash
+socode-gpui plugin dev add ~/plugins/standup
+```
+
+</Step>
+<Step>
+
+### Approve it once
+
+Open **Settings → Plugins**, read the access lines and choose **Turn on**.
+`data` plugins need no approval.
+
+</Step>
+<Step>
+
+### Edit and save
+
+SOCode watches the folder and reloads the plugin when you save. It asks again
+only if the access grows.
+
+</Step>
+</Steps>
+
+## How a plugin runs
+
+A plugin's code starts when something needs it: a command, an event it
+subscribed to, or a view being opened. A plugin with status items or hooks
+starts right away. Others stop after five idle minutes, so keep anything that
+must last in storage, not in a variable.
+
+A plugin has a key, `<publisher>.<id>`. A folder you install or develop has the
+publisher `local`, so the example above is `local.standup`.
+
+## Next
+
+<Cards>
+  <Card title="Your first theme" href="/docs/plugins/build/theme" description="Five minutes, no code." />
+  <Card title="Your first script plugin" href="/docs/plugins/build/script" description="A command that remembers." />
+  <Card title="Manifest" href="/docs/plugins/reference/manifest" description="Every field and its limits." />
+</Cards>

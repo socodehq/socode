@@ -1,0 +1,100 @@
+---
+title: Install SOCode
+description: Download the app, get past the first-launch warning on macOS, and keep it up to date.
+---
+
+SOCode is a native macOS app. It runs coding agents that are installed on your Mac, so you also need at least one agent CLI. The app helps you set one up when it first opens.
+
+## Requirements
+
+| | |
+|---|---|
+| Mac | Apple Silicon (M1 or later) |
+| macOS | 14 or later |
+| Agent | At least one [supported agent CLI](/docs/connect-agents) and an account for it |
+
+## Install the app
+
+<Steps>
+<Step>
+
+### Download the disk image
+
+Get the latest `.dmg` from [socode.dev/download](https://socode.dev/download).
+
+</Step>
+<Step>
+
+### Move SOCode to Applications
+
+Open the disk image and drag SOCode to **Applications**. Do not run the app from the disk image: it cannot update itself from there.
+
+</Step>
+<Step>
+
+### Allow the first launch
+
+SOCode is signed but not notarized by Apple, so macOS blocks it the first time.
+
+1. Open SOCode and close the warning.
+2. Open **System Settings → Privacy & Security**.
+3. Scroll to the message about SOCode and click **Open Anyway**.
+4. Confirm that you want to open it.
+
+macOS asks once. Later launches open normally.
+
+</Step>
+<Step>
+
+### Set up
+
+SOCode opens with **Welcome to SOCode**. Choose **Get started** to go through appearance, agents, performance, projects and connections, or **Add a project** to open a folder straight away. You can skip any step.
+
+To run the setup again later, choose **Settings → General → Set up SOCode…**.
+
+</Step>
+</Steps>
+
+<Callout type="warn" title="Only from the official download">
+**Open Anyway** skips a macOS check. Use it only for a copy you downloaded from socode.dev or from the project's GitHub releases.
+</Callout>
+
+## Update
+
+SOCode checks for new versions by itself. When there is one, a card says so. Choose **Download**, or **Later** to be reminded another time; **Release notes** shows what changed. Once the download is ready, choose **Restart** to finish.
+
+To check at any time, choose **SOCode → Check for Updates…** in the menu bar.
+
+Agent CLIs are updated separately. The updates item in the footer lists the app and the agent CLIs that have a newer version. See [Updates](/docs/reference/updates).
+
+## Uninstall
+
+1. Quit SOCode and move it from **Applications** to the Trash.
+2. To remove your sessions and settings too, delete `~/Library/Application Support/SOCode/`.
+3. Passwords that SOCode saved, such as those of database connections, are in your macOS keychain. Remove them with Keychain Access.
+4. Worktrees that SOCode created are in `~/monocode/workspaces/`. Check them for uncommitted work before you delete them.
+
+<Callout type="warn">
+Deleting the `SOCode` folder removes your sessions, notes and settings. See [Data and backups](/docs/reference/data-and-backups) to keep a copy first.
+</Callout>
+
+Your projects and your agent CLIs are not part of the app and stay as they are.
+
+## Build from source
+
+The source is on [GitHub](https://github.com/socodehq/socode). You need Xcode and stable Rust.
+
+```bash
+git clone https://github.com/socodehq/socode.git
+cd socode
+scripts/build.sh
+```
+
+The app is written to `crates/socode-gpui/target/release/SOCode.app`. A copy you build yourself does not update itself: pull the source and build again.
+
+## Next
+
+<Cards>
+  <Card title="Connect agents" href="/docs/connect-agents" description="Install an agent CLI and sign in to it." />
+  <Card title="Your first session" href="/docs/first-session" description="Go from an open project to a commit." />
+</Cards>

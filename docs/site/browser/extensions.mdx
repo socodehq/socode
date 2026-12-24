@@ -1,0 +1,68 @@
+---
+title: Extensions
+description: Add extensions from the Chrome Web Store, and see which kinds do not work in SOCode.
+---
+
+SOCode's browser runs many Chrome Web Store extensions, password managers among them. It supports a part of Chrome's extension system, so check the [limits](#limits) before you rely on one.
+
+## Add an extension
+
+<Steps>
+<Step>
+
+### Copy its link
+
+Open the extension in the Chrome Web Store and copy the address. The extension's id works too.
+
+</Step>
+<Step>
+
+### Add it
+
+Go to **Settings → Browser → Add extension**, paste the link and press **Add**. **Add Proton Pass** is there as a shortcut.
+
+</Step>
+<Step>
+
+### Open it
+
+Press the puzzle button, **Extensions**, on the browser's toolbar and choose the extension. Pin it there to keep its button in view.
+
+</Step>
+</Steps>
+
+Each browser user, and each project with an isolated profile, runs the extension with its own data and sign-in.
+
+## Manage extensions
+
+**Settings → Browser** lists what is installed. There you can turn an extension off, press **Check for updates**, or remove it with or without its data.
+
+Extensions update on their own. When a new version asks for more permissions, it waits until you press **Allow and update**.
+
+Agents cannot add or remove extensions, and the throwaway profiles they can use have none.
+
+## Limits
+
+- Only Manifest V3 extensions from the Chrome Web Store, up to 256 MB.
+- Extensions do not run on sites that open with WebKit for protected video.
+- An extension that needs one of the features below may install, but that part does not work. Settings then shows **Not available in SOCode's browser** and names what is missing.
+
+| Missing feature | Extensions it affects |
+| --- | --- |
+| `declarativeNetRequest` | Many ad and content blockers |
+| `sidePanel`, `tabGroups` | Side panel tools and tab organizers |
+| `bookmarks`, `history` | Bookmark and history managers |
+| `identity` | Sign-in through Chrome's account |
+| `userScripts` | User script managers |
+| `debugger`, `proxy` | Debugging and proxy tools |
+| `tabCapture`, `desktopCapture`, `pageCapture` | Screen and page recorders |
+| `tts`, `ttsEngine` | Text to speech |
+
+To hide parts of a page without an extension, make a [Layer](/docs/browser/layers).
+
+## Next
+
+<Cards>
+  <Card title="Passwords and passkeys" href="/docs/browser/passwords-and-passkeys" description="The built-in password manager and imports." />
+  <Card title="Layers" href="/docs/browser/layers" description="Customize a site with an agent." />
+</Cards>

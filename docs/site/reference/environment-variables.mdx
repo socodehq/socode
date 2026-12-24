@@ -1,0 +1,62 @@
+---
+title: Environment variables
+description: The variables you can set before SOCode starts, and how to pass them to a Mac app.
+---
+
+Most options are in Settings. These variables are for setups that need a value
+from outside the app.
+
+## Variables you can set
+
+| Variable | What it does |
+|---|---|
+| `SOCODE_WORKTREE_ROOT` | The folder for new worktrees when **Settings → Worktrees → Location** is not set. The default is `~/monocode/workspaces`. |
+| `SOCODE_<AGENT>_BINARY` | The path to an agent's CLI, for example `SOCODE_CLAUDE_BINARY`. A path set in **Settings → Providers → Agent CLIs** wins. |
+| `SOCODE_JS_DEBUG` | The JavaScript debug adapter: its `dapDebugServer.js`, or the folder it was unpacked to. |
+| `SOCODE_USAGE_COUNTS` | `0` turns off the [anonymous usage counts](/docs/reference/privacy). |
+| `SOCODE_NATIVE_LOG_DIR` | The folder for SOCode's log. The default is `~/Library/Logs/SOCode`. |
+| `SOCODE_DISABLE_DEVICE_HUB_KEYBOARD` | `1` stops SOCode from typing into iOS Simulators through Xcode's Device Hub. |
+
+In `SOCODE_<AGENT>_BINARY`, `<AGENT>` is `CLAUDE`, `CODEX`, `CURSOR`, `GROK`,
+`OPENCODE`, `ANTIGRAVITY`, `PI`, `OMP`, `FX`, `HERMES` or `DEVIN`.
+
+SOCode also uses `ANDROID_HOME` and `ANDROID_SDK_ROOT` to find the Android SDK.
+
+## Set a variable
+
+An app you open from the Dock or Finder does not get the variables in your
+shell's profile. SOCode reads `PATH` and the Android variables from there
+itself. Set the others in one of these ways:
+
+<Tabs items={['For one launch', 'Until you restart your Mac']}>
+<Tab value="For one launch">
+
+Quit SOCode, then start it from a terminal:
+
+```bash
+open --env SOCODE_USAGE_COUNTS=0 -a SOCode
+```
+
+</Tab>
+<Tab value="Until you restart your Mac">
+
+Set the variable for all apps, then quit and open SOCode:
+
+```bash
+launchctl setenv SOCODE_WORKTREE_ROOT "$HOME/worktrees"
+```
+
+</Tab>
+</Tabs>
+
+You can set `SOCODE_JS_DEBUG` for one project instead: right-click the project,
+choose **Terminal setup…** and add it to the environment there.
+
+## Variables SOCode sets
+
+A [worktree setup script](/docs/projects/worktree-setup) gets
+`SOCODE_ROOT_PATH`, `SOCODE_WORKTREE_PATH` and `SOCODE_WORKSPACE_NAME`.
+[Project files](/docs/reference/project-files) explains them.
+
+The older prefix `MONOCODE_` still works for every variable you set. If both
+are set, the `SOCODE_` one wins.

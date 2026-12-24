@@ -1,0 +1,106 @@
+---
+title: Parallel work
+description: Run several agents at once with split panes, separate worktrees and the orchestrator.
+---
+
+Sessions run independently, so you can start one task while another is still going. There are three things to decide: how you watch them, whether they share a checkout, and who splits up the work.
+
+## See sessions side by side
+
+Press <Kbd>⌘D</Kbd> to split the current pane to the right, or <Kbd>⌘⇧D</Kbd> to split it down. Each pane is a group with its own tabs.
+
+- Drag a tab to the edge of a pane to split it, or to the middle to add it to that group.
+- Move between panes with <Kbd>⌘⌥</Kbd> and an arrow key.
+- The **⋯** menu of a group has **Equalize Sizes** and **Close Group**.
+
+You do not need to watch every session. The sidebar shows which ones are working, done or need approval, and SOCode can [notify you](/docs/customize/notifications).
+
+## Give each session a worktree
+
+Sessions in the same checkout edit the same files. That is fine for questions and for tasks in different parts of the code. For anything that could overlap, use a worktree: a second checkout of the repository on its own branch.
+
+<Steps>
+<Step>
+
+### Choose New worktree
+
+In a new session, open the workspace menu below the composer and choose **New worktree**. Pick the branch it should start from beside it.
+
+</Step>
+<Step>
+
+### Send the task
+
+SOCode creates the worktree and names its branch after your message. The agent works there, and your main checkout stays free.
+
+</Step>
+<Step>
+
+### Bring the work back
+
+When the task is done, use the commit button above the composer. In a worktree it can also merge to the base branch and delete the worktree. You can open a [pull request](/docs/projects/pull-requests) instead.
+
+</Step>
+</Steps>
+
+A new worktree has only the files in Git. To install dependencies or copy a `.env` file each time, add a [setup script](/docs/projects/worktree-setup).
+
+## Let an agent split the work
+
+With `/orchestrator`, one agent plans the work and leads several others. It suits a larger task with parts that do not depend on each other.
+
+```text
+/orchestrator Add rate limiting to the public API, with tests and a docs page
+```
+
+<Steps>
+<Step>
+
+### Read the plan
+
+The lead agent reads the code and proposes up to 12 assignments. The card lists each task with its files and the tasks it waits for. Nothing has been changed yet.
+
+</Step>
+<Step>
+
+### Start the agents
+
+Choose **Start agents**, or **Dismiss** to drop the plan. Up to four agents run at the same time. They appear under the lead session in the sidebar, where you can open them and answer their requests.
+
+</Step>
+<Step>
+
+### Check the result
+
+The lead agent gets a report from each one, checks the work and sums it up for you.
+
+</Step>
+</Steps>
+
+Good to know:
+
+- All agents use the lead's model and access mode, and work in the same checkout. Tasks that touch the same files run one after another.
+- If a task fails, the tasks that wait for it do not start.
+- A checkout can have one orchestration at a time.
+- **Stop agents** ends all of them.
+
+<Callout>
+Several agents use up your subscription limits faster. Watch the usage in the footer. See [Accounts and usage](/docs/agents/accounts-and-usage).
+</Callout>
+
+## Which one to use
+
+| You have | Use |
+|---|---|
+| Two unrelated tasks | Two sessions, each in a new worktree |
+| A question while an agent works | `/btw`, or a second session |
+| One large task with separate parts | `/orchestrator` |
+| A task for an agent to delegate as it goes | [`/operator`](/docs/agents/operator) |
+
+## Next
+
+<Cards>
+  <Card title="Worktrees" href="/docs/projects/worktrees" description="Create, find and clean up worktrees." />
+  <Card title="Worktree setup" href="/docs/projects/worktree-setup" description="Prepare every new worktree automatically." />
+  <Card title="Operator" href="/docs/agents/operator" description="Let an agent start and manage other sessions." />
+</Cards>

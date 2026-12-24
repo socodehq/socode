@@ -1,0 +1,78 @@
+---
+title: Search
+description: Find files, code, symbols, conversations and commands from one field, and replace text across a project.
+---
+
+Search Everywhere finds almost anything in SOCode. For longer searches there is a panel that keeps its results, and **Replace in Files** changes what you found.
+
+## Search Everywhere
+
+Press <Kbd>⇧</Kbd> twice, or <Kbd>⌘K</Kbd>. Type, move with the arrow keys and press <Kbd>↩</Kbd> to open.
+
+| Tab | Finds | Prefix |
+| --- | --- | --- |
+| **All** | A mix of everything below | |
+| **Files** | Files by name; `main.rs:42` opens line 42 | |
+| **Content** | Text inside files | `#` |
+| **Symbols** | Functions, classes and other names in code | `@` |
+| **Agents** | Conversations and their messages | |
+| **Projects** | Your projects | |
+| **Actions** | Commands | `>` |
+
+<Kbd>⇥</Kbd> moves to the next tab, and <Kbd>⌘/</Kbd> shows or hides the preview. When nothing fits, choose **Ask a new agent** to start a session with what you typed.
+
+**Symbols** come from language servers, so a source file of that language has to be open. See [code insight](/docs/tools/code-insight).
+
+For commands alone, press <Kbd>⌘P</Kbd> to open the command palette.
+
+## Find in files
+
+Press <Kbd>⌘⇧F</Kbd> to open Search Everywhere on **Content**.
+
+| Shortcut | Option |
+| --- | --- |
+| <Kbd>⌥C</Kbd> | Match case |
+| <Kbd>⌥W</Kbd> | Whole word |
+| <Kbd>⌥R</Kbd> | Regular expression |
+
+**Files to include** narrows the search. It takes patterns in the style of `.gitignore`: `*.rs`, `src`, `src/*.rs` or `src/**/*.rs`.
+
+To keep the results while you work, press <Kbd>⌘↩</Kbd>. They move to the Find in Files panel, which you can also open with **File → Find in Files Panel…**. The panel can leave files out by pattern, search several open projects, and **Include ignored files**. Dependency and build folders stay out either way.
+
+To search the text of the current file, page or conversation, press <Kbd>⌘F</Kbd>.
+
+## Replace in files
+
+<Steps>
+<Step>
+
+### Open it
+
+Press <Kbd>⌘⇧R</Kbd>, or choose **Edit → Replace in Files…**. In a focused browser page this shortcut reloads the page instead.
+
+</Step>
+<Step>
+
+### Choose where
+
+**In Project** covers the project. **This File** covers the file you came from.
+
+</Step>
+<Step>
+
+### Replace
+
+**Replace** changes one match at a time. **Replace All** tells you how many matches and files it will change, and asks first.
+
+</Step>
+</Steps>
+
+SOCode skips files with unsaved changes, binary files, files that are not UTF-8 and files over 16 MB. It tells you when it skipped some.
+
+## Next
+
+<Cards>
+  <Card title="Editor" href="/docs/tools/editor" description="Read and edit the files you found." />
+  <Card title="Code insight" href="/docs/tools/code-insight" description="Go to definitions and find usages." />
+  <Card title="Keyboard shortcuts" href="/docs/reference/keyboard-shortcuts" description="Every shortcut in one place." />
+</Cards>

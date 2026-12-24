@@ -1,0 +1,78 @@
+---
+title: Accounts and usage
+description: Use several accounts, see how much of a subscription is left, and continue after a usage limit.
+---
+
+Agents run with your own accounts. SOCode shows how much of a subscription you have used, and can switch between accounts when one runs out.
+
+## Add an account
+
+Claude Code and Codex can have several accounts, for example one for work and one of your own.
+
+<Steps>
+<Step>
+
+### Open the account list
+
+Go to **Settings → Providers → Accounts** and choose **Add account** for Claude Code or Codex.
+
+</Step>
+<Step>
+
+### Name it and sign in
+
+Give the account a name that only you see, choose **Sign in and add**, and finish in your browser.
+
+</Step>
+<Step>
+
+### Choose where it is used
+
+One account is the default. You can choose a different one for a single project.
+
+</Step>
+</Steps>
+
+Each added account has its own sign-in, separate from the one in your terminal. Removing an account deletes its stored sign-in and stops its running turns. Your conversations stay.
+
+Other agents use the account their CLI is signed in to.
+
+## See your usage
+
+For Claude Code and Codex the footer shows how much of the subscription is used. It follows the agent of the session you are in. Click it for details:
+
+- each limit, such as the five-hour and the weekly one, and when it resets
+- your accounts, to switch between them
+- for Claude, extra usage credits if you have them
+- for Codex, **Banked resets**. **Use reset** spends one after you confirm
+
+Choosing another account in this list moves the current conversation to it.
+
+Two settings in **Settings → Providers** change the display: **Show remaining usage** counts down instead of up, and **Mask account emails** hides addresses, for example when you share your screen.
+
+<Callout>
+These numbers come from the provider and can be a few minutes old. The popover says when they were last updated.
+</Callout>
+
+## When a limit is reached
+
+The session shows **Usage limit reached**. The conversation is saved, and you can choose how to go on:
+
+| Choice | What happens |
+|---|---|
+| **Choose another model** | Continues with a different model or agent |
+| **Switch account** | Continues with another of your accounts |
+| **Resume at reset** | Waits, and continues by itself when the limit resets. Click again to cancel |
+
+For **Resume at reset**, SOCode has to be open and your Mac awake at that time. **Keep awake** in the footer prevents sleep.
+
+## When a sign-in expires
+
+The session asks you to sign in to the agent to continue. Choose **Sign in** and finish in the browser, then send your message again if it was not answered.
+
+## Next
+
+<Cards>
+  <Card title="Connect agents" href="/docs/connect-agents" description="Install more agents and choose a default." />
+  <Card title="The composer" href="/docs/agents/composer" description="Change the model in the middle of a session." />
+</Cards>

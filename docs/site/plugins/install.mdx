@@ -1,0 +1,133 @@
+---
+title: Install plugins
+description: Install a plugin from the store or a folder, turn it on, update it, change its settings and remove it.
+---
+
+You can install a plugin from the store with a command, or from a folder on
+your Mac in **Settings → Plugins**. A plugin that runs code stays off until you
+have read its access and turned it on.
+
+<Callout title="In-app store">
+[socode.dev/plugins](https://socode.dev/plugins) lists the store's plugins.
+Installing them inside the app arrives in a later release. Until then, use the
+command line for store plugins.
+</Callout>
+
+## Install from the store
+
+The command is part of the app. It is not on your `PATH`, so add an alias to
+`~/.zshrc` and open a new terminal:
+
+```bash title="~/.zshrc"
+alias socode-gpui=/Applications/SOCode.app/Contents/MacOS/socode-gpui
+```
+
+<Steps>
+<Step>
+
+### Find the plugin
+
+```bash
+socode-gpui plugin search theme
+```
+
+The answer lists each plugin's key, version, tier and risk level.
+
+</Step>
+<Step>
+
+### Install it
+
+```bash
+socode-gpui plugin install socode.dracula-theme
+```
+
+Add a version to pick one: `socode.dracula-theme@1.0.0`.
+
+</Step>
+<Step>
+
+### Turn it on
+
+A `data` plugin is on at once. Any other tier is installed turned off. Open
+**Settings → Plugins**, read the access lines of the plugin marked
+**Needs review**, and choose **Turn on**.
+
+The command also prints the access lines and an `enable` command with a
+fingerprint. The fingerprint stands for exactly the access you read, so run
+that command only after reading it.
+
+</Step>
+</Steps>
+
+## Install from a folder
+
+1. Open **Settings → Plugins**.
+2. Choose **Install from folder…** and pick the folder that holds
+   `socode-plugin.json`.
+3. Read the access lines and choose **Turn on**.
+
+SOCode copies the folder, so later changes to the original do not reach the
+installed plugin. To work on a plugin and see your edits, use
+**Add development folder…** instead. See
+[Test and debug](/docs/plugins/build/test-and-debug).
+
+There is no install from a Git address. Clone the repository, then install the
+folder.
+
+## Manage plugins
+
+### States
+
+| State | Meaning |
+|---|---|
+| **On** | The plugin works. |
+| **Off** | You turned it off. Its data is kept. |
+| **Needs review** | It is new, or an update asks for more access. It does not run until you turn it on. |
+| **Waiting** | It needs another plugin that is not on. The row names it. |
+| **Can't load** | Its files or manifest have a problem. The row says which. |
+
+A theme shows **Use** with the theme's name, which applies it. You can also
+pick it in **Settings → Appearance**. A mode has **Pin**, which gives it a
+place on the mode bar; see [Layout](/docs/customize/layout) for how the window
+is arranged.
+
+### Update a plugin
+
+Run the install command again for a store plugin, or choose
+**Install from folder…** again with the new folder. SOCode does not update
+plugins on its own.
+
+An update that asks for nothing new stays on. One that raises its tier or adds
+access goes to **Needs review**, and you decide again.
+
+SOCode checks the store's list of stopped plugins every hour. A plugin on that
+list, for example because it turned out to be harmful, is stopped.
+
+### Change a plugin's settings
+
+A plugin's options appear with it in **Settings → Plugins**. Options marked
+**Kept in the keychain** hold secrets such as tokens. Options marked
+**For this project** apply only to the project you are in.
+
+### Turn off or remove
+
+- **Turn off** stops the plugin and keeps its files, settings and data.
+- **Remove** deletes the plugin. The button changes to
+  **Remove with its data**; press it again to confirm. This deletes the
+  plugin's files, settings, keychain items and stored data.
+- **Remove folder** on a development folder only makes SOCode forget it. Your
+  files stay.
+
+<Callout type="warn">
+Removing a plugin with its data cannot be undone. Turn it off if you might
+want it back.
+</Callout>
+
+## Next
+
+<Cards>
+  <Card title="Plugin permissions" href="/docs/plugins/permissions" description="What each access line allows." />
+  <Card title="Command line" href="/docs/plugins/reference/cli" description="Every plugin command." />
+  <Card title="Build a plugin" href="/docs/plugins/build/overview" description="Make your own." />
+</Cards>

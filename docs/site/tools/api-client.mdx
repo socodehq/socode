@@ -1,0 +1,91 @@
+---
+title: API client
+description: Send HTTP requests, keep them in your repository as Postman collections, and hand one to an agent.
+---
+
+The **API** view sends HTTP requests and keeps them with your code. Open it from the project's apps in the sidebar.
+
+Requests are stored in the project as Postman files, under `.socode/api/`. Commit them and your team gets the same collections, in SOCode or in Postman.
+
+<AppWindow scene="apps" caption="A request and its response in the API client." />
+
+## Send a request
+
+<Steps>
+<Step>
+
+### Create or import
+
+The `+` menu has **New request**, **New folder**, **New collection…** and **Import Postman files…**. You can also paste a cURL command into the address field.
+
+</Step>
+<Step>
+
+### Fill it in
+
+Choose the method and address, then add query parameters, headers, a body or authentication. The body can be raw text, `x-www-form-urlencoded` or `form-data`.
+
+</Step>
+<Step>
+
+### Send
+
+Press **Send** or <Kbd>⌘↩</Kbd>. The response opens below, with its headers, test results and console. <Kbd>Esc</Kbd> cancels.
+
+</Step>
+</Steps>
+
+| Shortcut | Action |
+| --- | --- |
+| <Kbd>⌘S</Kbd> / <Kbd>⌘⌥S</Kbd> | Save / save all |
+| <Kbd>⌘L</Kbd> | Go to the address field |
+| <Kbd>⌘W</Kbd> / <Kbd>⌘⇧T</Kbd> | Close / reopen a tab |
+| <Kbd>⌘⇧[</Kbd> / <Kbd>⌘⇧]</Kbd> | Previous / next tab |
+
+**Copy as cURL** gives you the request as a command.
+
+## Authenticate
+
+A request can use **Basic**, **Bearer token** or **API key**. **Inherit from parent** takes the setting of its folder or collection, so you set it once.
+
+## Use variables
+
+Write `{{baseUrl}}` anywhere in a request and give it a value in an environment. Pick the environment in the view, or **Edit environments…** to change its values. When a name exists in both, the environment wins over the collection.
+
+`:id` in an address becomes a path field. These variables have a new value for each request:
+
+| Variable | Value |
+| --- | --- |
+| `{{$guid}}` | A random UUID |
+| `{{$timestamp}}` | The time in Unix seconds |
+| `{{$isoTimestamp}}` | The time as ISO 8601 |
+| `{{$randomInt}}` | A number from 0 to 1000 |
+
+<Callout type="warn" title="Environments are files in your repository">
+SOCode hides secret values on screen, but an environment is a file in `.socode/api/`. Check what it holds before you commit it.
+</Callout>
+
+## Write scripts and tests
+
+A request, folder or collection can have a **Pre-request** script and **Tests**, in JavaScript with Postman's `pm` object:
+
+```js title="Tests"
+pm.test("returns the order", () => {
+  pm.response.to.have.status(200);
+  pm.expect(pm.response.json().id).to.eql(42);
+});
+```
+
+Scripts of the collection and folder run before the request's own. A script can run for 8 seconds and use 64 MB. `pm.sendRequest` is not supported.
+
+## Work with agents
+
+**Ask an agent about this request** starts from the request you have open. Agents with [Operator](/docs/agents/operator) can also list, read, run and import requests.
+
+## Next
+
+<Cards>
+  <Card title="Operator" href="/docs/agents/operator" description="Let an agent use SOCode itself." />
+  <Card title="Database" href="/docs/tools/database" description="Check what a request changed." />
+  <Card title="Project files" href="/docs/reference/project-files" description="Everything SOCode keeps in a repository." />
+</Cards>

@@ -1,0 +1,61 @@
+---
+title: Privacy
+description: Exactly what SOCode sends, how to turn off the usage counts, and what stays on your Mac.
+---
+
+SOCode counts how many people use it and nothing more. There is no account to
+create, and your code and conversations are not sent to SOCode.
+
+## What the usage counts send
+
+Four values:
+
+| Value | Example | What it is |
+|---|---|---|
+| `id` | `3b241101-e2bb-4255-8caf-4136c566a962` | A random ID made once on your Mac. It is not based on your hardware, name or accounts. |
+| `v` | `0.1.22` | The SOCode version |
+| `os` | `26.1` | The macOS version |
+| `arch` | `arm64` | The processor type |
+
+They go to `updates.socode.dev` in two ways:
+
+- **With each update check**, shortly after launch and every four hours. This
+  counts installs and daily users.
+- **In a small request** 30 seconds after launch and then every ten minutes.
+  This counts how many people use SOCode now.
+
+The counts never include a name, email, account, project, file, web address,
+setting or anything you type. The server does not store IP addresses.
+
+## Turn the counts off
+
+Turn off **Settings → General → Privacy → Share anonymous usage counts**. The
+ten-minute request stops, and update checks go out without the four values.
+Updates keep working. SOCode creates no ID while the setting is off.
+
+To turn them off before the first launch, set
+[`SOCODE_USAGE_COUNTS=0`](/docs/reference/environment-variables).
+
+## Other connections
+
+| Connects to | When | What is sent |
+|---|---|---|
+| `updates.socode.dev` | Update checks, also with the counts off | The SOCode version |
+| `plugins.socode.dev` | While SOCode runs, for the list of plugins and of stopped plugins, and when you install a plugin | The file's name and the SOCode version. No ID, and nothing about the plugins you have. |
+| Your agents' providers | When an agent works | What the agent sends. SOCode runs the provider's own CLI with your login. |
+| GitHub, Linear, Jira and similar services | When you connect them | Requests with your own account |
+| Websites | When you or an agent open them in the browser | What any browser sends |
+
+A plugin can make connections of its own.
+[Plugin permissions](/docs/plugins/permissions) explains what you see before
+you turn one on.
+
+## What stays on your Mac
+
+Conversations, settings, notes, browser history and saved passwords are in
+SOCode's data folder and your Keychain.
+[Data and backups](/docs/reference/data-and-backups) lists the files.
+
+Agents see only masked text in place of the passwords you saved in the browser.
+**Settings → Providers → Mask account emails** hides your email addresses in
+the app, for example while you share your screen. It is on by default.

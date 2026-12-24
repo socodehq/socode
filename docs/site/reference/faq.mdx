@@ -1,0 +1,71 @@
+---
+title: FAQ
+description: Short answers about agents, cost, privacy, supported Macs and how SOCode treats your code.
+---
+
+## Agents and cost
+
+<Accordions>
+<Accordion title="Which agents can I use?">
+Claude Code, Codex, Cursor, Grok Build, OpenCode, Antigravity, Pi, omp, fx,
+Hermes Agent and Devin. SOCode runs the CLI you installed. See
+[Connect your agents](/docs/connect-agents).
+</Accordion>
+<Accordion title="Do I need to pay for SOCode?">
+No. SOCode is free and open source under the Apache 2.0 license. You pay your
+agent's provider as you do now, through your own subscription or API key.
+SOCode does not sell tokens.
+</Accordion>
+<Accordion title="Can I use several accounts for one agent?">
+Yes, for the agents that support it. See
+[Accounts and usage](/docs/agents/accounts-and-usage).
+</Accordion>
+<Accordion title="Do agents keep working when I close the lid?">
+On power they do, if **Keep computer awake** is on. On battery, closing the lid
+puts the Mac to sleep. See [Notifications](/docs/customize/notifications).
+</Accordion>
+</Accordions>
+
+## Your code and data
+
+<Accordions>
+<Accordion title="Does SOCode upload my code?">
+No. Your projects and conversations stay on your Mac. The agents send what they
+read to their own providers, as they do in a terminal.
+[Privacy](/docs/reference/privacy) lists everything SOCode itself sends.
+</Accordion>
+<Accordion title="Does SOCode change my repository?">
+SOCode writes to a project when you or an agent ask for it, for example when you
+save a file, commit, or choose a project board. The files it uses are listed in
+[Project files](/docs/reference/project-files).
+</Accordion>
+<Accordion title="Can I move SOCode to another Mac?">
+There is no export yet. You can copy the data folder, with some limits that
+[Data and backups](/docs/reference/data-and-backups) describes.
+</Accordion>
+</Accordions>
+
+## The app
+
+<Accordions>
+<Accordion title="Which Macs does it run on?">
+Macs with Apple silicon and macOS 14 or later. There is no release for Intel
+Macs, Windows or Linux.
+</Accordion>
+<Accordion title="Why does macOS block the first launch?">
+SOCode is not notarized by Apple yet, so macOS asks you to allow it once. See
+[Troubleshooting](/docs/reference/troubleshooting).
+</Accordion>
+<Accordion title="How is SOCode related to MonoCode?">
+SOCode started as a fork of MonoCode and is now developed on its own. It still
+reads the project files MonoCode used.
+</Accordion>
+<Accordion title="Can I add features myself?">
+Yes, with [plugins](/docs/plugins). They can add themes, panels, commands,
+tools for agents and more.
+</Accordion>
+<Accordion title="Where do I report a bug or ask for a feature?">
+On [GitHub](https://github.com/socodehq/socode/issues), or with **Help → Report
+a Bug or Request a Feature…** in the app.
+</Accordion>
+</Accordions>

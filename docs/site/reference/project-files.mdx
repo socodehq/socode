@@ -1,0 +1,167 @@
+---
+title: Project files
+description: The fields of socode.yaml, .worktreeinclude and the .socode folder, with examples.
+---
+
+SOCode works without any of these files. Add them when everyone on the project
+should share the same worktree setup, board or API requests.
+
+| File | What it is for |
+|---|---|
+| `socode.yaml` | Prepares new worktrees: shared folders and a setup script |
+| `.worktreeinclude` | Ignored files to copy into new worktrees |
+| `.socode/integrations.json` | The board the project works from |
+| `.socode/api/` | API collections and environments |
+| `.socode/recordings/` | Screen recordings from the mobile emulator |
+
+## socode.yaml
+
+Put it in the root of the repository.
+
+```yaml title="socode.yaml"
+worktree:
+  sharedDirectories:
+    - node_modules
+    - .venv
+
+scripts:
+  setup: |
+    cp "$SOCODE_ROOT_PATH/.env.example" .env
+    npm run codegen
+```
+
+| Field | Type | What it does |
+|---|---|---|
+| `worktree.sharedDirectories` | A path or a list of paths | Folders each new worktree links to instead of having its own copy |
+| `scripts.setup` | Text | A Bash script to run in a new worktree |
+
+SOCode ignores keys it does not know. The file can be up to 256 KiB, and YAML
+anchors and aliases are not supported. A mistake in the file shows a warning
+and does not stop the worktree from being created.
+
+### worktree.sharedDirectories
+
+Each entry becomes a symbolic link to the folder in the main checkout, so a
+change in one worktree shows in all of them. The folder must exist in the main
+checkout, be ignored by Git, and be written relative to the repository's root.
+SOCode skips absolute paths, paths with `..`, `.git` and anything behind
+another symbolic link.
+
+### scripts.setup
+
+SOCode reads the script from the new worktree, or from the main checkout if the
+worktree has no such file. It runs in a **Setup** terminal and stops at the
+first command that fails.
+
+<Callout type="warn" title="Scripts need your approval">
+A setup script runs only after you choose **Run setup**, which trusts that
+version of it. When the script changes, SOCode asks again. Read a script from a
+repository you do not know before you run it.
+</Callout>
+
+The script can use these variables:
+
+| Variable | Value |
+|---|---|
+| `SOCODE_ROOT_PATH` | The main checkout |
+| `SOCODE_WORKTREE_PATH` | The new worktree |
+| `SOCODE_WORKSPACE_NAME` | The worktree's name |
+
+## .worktreeinclude
+
+A new worktree has only the files Git tracks. List the ignored files it also
+needs, one path per line, in the root of the main checkout.
+
+```text title=".worktreeinclude"
+# Local settings
+.env.local
+config/dev.key
+certificates
+```
+
+- Paths are relative to the repository's root and name one file or folder.
+  Patterns with `*`, `?`, `[` or `!` do not work.
+- Each path must be ignored by Git.
+- A file that already exists in the worktree is not overwritten.
+- Paths inside a shared folder are skipped.
+- The limits are 1,000 entries, and 50,000 files or 2 GB in total.
+
+Use `.worktreeinclude` for files that each worktree may change, and
+`sharedDirectories` for large folders that can be the same everywhere.
+[Worktree setup](/docs/projects/worktree-setup) has the steps.
+
+## .socode/integrations.json
+
+The board your project uses on monday.com, Linear, GitHub Projects or Jira.
+**Settings → Integrations → Project board** writes this file, so you rarely
+edit it yourself. Commit it to share the board with your team. It holds no
+tokens: each person signs in with their own account.
+
+```json title=".socode/integrations.json"
+{
+  "linear": {
+    "board": "TEAM_ID",
+    "boardName": "Platform",
+    "statusMap": {
+      "in-progress": "In Progress",
+      "in-review": "In Review",
+      "done": "Done"
+    },
+    "writeBack": true
+  }
+}
+```
+
+At the top level, `monday`, `linear`, `github` and `jira` each hold one board.
+When there is more than one, `tracker` names the one in use.
+
+| Field of a board | Type | What it does |
+|---|---|---|
+| `board` | Text | The board's ID. For Linear, the team's ID. |
+| `boardName` | Text | The name SOCode shows |
+| `statusMap` | Object | The board's label for each of `todo`, `in-progress`, `in-review` and `done`. SOCode never sets a status that is not listed. |
+| `writeBack` | True or false | Whether to update cards when a pull request opens or merges. Without it, SOCode asks at the first pull request. |
+| `statusColumn` | Text | The status column's ID. Without it, the board's first one. |
+| `peopleColumn` | Text | The column that says who a card is assigned to. Without it, any people column. |
+| `extraBoards` | List | IDs of more boards your team uses |
+| `sprintSource` | Object | Where sprints come from. Detected if missing. |
+| `roles` | Object | Which column holds the priority, points, due date and so on, by board ID. `*` stands for all other boards. |
+
+### sprintSource
+
+`kind` says how the board keeps its sprints, and decides the other fields.
+
+| `kind` | Tracker | Other fields |
+|---|---|---|
+| `devBoards` | monday.com | `sprintsBoard`, `tasksBoard`, `sprintColumn` |
+| `boardPerSprint` | monday.com | `boards`, `workspace`, `backlogBoard`, all optional |
+| `linearCycles` | Linear | `team` |
+| `gitHubIterations` | GitHub Projects | `project`, `field` |
+| `jiraBoard` | Jira | `board` |
+| `wholeBoard` | Any | `provider`, `board`. Shows the board without sprints. |
+
+## .socode/api and .socode/recordings
+
+`.socode/api/` holds the [API client's](/docs/tools/api-client) shared requests
+in Postman's format:
+
+- `*.postman_collection.json` for collections
+- `*.postman_environment.json` for environments
+
+`.socode/recordings/` holds the `.mp4` recordings you or an agent make in the
+[mobile emulator](/docs/tools/mobile-emulator). Add it to `.gitignore` if you
+do not want to commit them.
+
+## Other names SOCode reads
+
+Files from MonoCode or Orca keep working:
+
+| SOCode looks for | Then for |
+|---|---|
+| `socode.yaml` | `monocode.yaml`, then `orca.yaml` |
+| `.socode/` | `.monocode/` |
+
+SOCode reads only the first setup file it finds, even if that file has a
+mistake. It looks for each file in `.socode/` first and never moves the old
+ones. Setup scripts also get their variables with the prefixes `MONOCODE_` and
+`ORCA_`.

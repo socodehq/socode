@@ -1,0 +1,135 @@
+---
+title: Capabilities
+description: Every capability a plugin can ask for, the line users see, what it opens, and how it affects the risk level.
+---
+
+A capability is a kind of access a `script` or `native` plugin asks for in its
+manifest. Users see one line for each before they turn the plugin on, and
+SOCode checks every call against the list. `data` and `web` plugins do not call
+SOCode, so they need none.
+
+For a `script` plugin this is all the access it has. A `native` plugin also has
+your user account's access, whatever it lists.
+
+The **Sensitive** column marks the kinds that raise a script plugin's
+[risk level](#risk-levels).
+
+## Workspace and code
+
+| Kind | Line users see | Sensitive |
+|---|---|---|
+| `workspace:read` | See your projects, checkouts and the focused file | |
+| `workspace:write` | Open files, tabs and projects, and run built-in actions | Yes |
+| `workspace:worktrees` | Create, merge and delete your projects' worktrees | Yes |
+| `code:read` | See diagnostics, symbols and definitions from language servers | |
+| `editor:read` | Read open editor documents | |
+| `editor:write` | Change open editor documents | Yes |
+
+`workspace:worktrees` is available since 0.1.16. Deleting a worktree with
+uncommitted changes still asks the user.
+
+## Files, network and programs
+
+These three work only in `script` plugins. A `native` program uses its own
+means.
+
+| Kind | Line users see | List | Sensitive |
+|---|---|---|---|
+| `fs:read` | Read files in the folders listed | `paths` | |
+| `fs:write` | Change files in the folders listed | `paths` | Yes |
+| `net` | Connect to the hosts listed | `hosts` | Raises the level to Network |
+| `process:run` | Run the programs listed | `programs` | Yes |
+
+Each list has 1–32 entries.
+
+- **`paths`** start with `${project}` (the active project), `${home}/` and a
+  folder, or `${pluginData}`. The whole home folder is refused, and there are no
+  wildcards. Links are followed before the check, so a link cannot lead
+  outside.
+- **`hosts`** are lowercase names with at least two parts, such as
+  `api.github.com`. `*.example.com` covers subdomains, `:8443` names a port, and
+  `localhost:3000` allows a local server.
+- **`programs`** are names such as `git`. Shells and interpreters are refused:
+  `sh`, `bash`, `zsh`, `fish`, `dash`, `ksh`, `csh`, `tcsh`, `env`, `sudo`,
+  `doas`, `xargs`, `nohup`, `osascript`, `python`, `python3`, `node`, `bun`,
+  `deno`, `perl`, `ruby`, `php`, `lua` and `awk`.
+
+## Terminals and runs
+
+| Kind | Line users see | Sensitive |
+|---|---|---|
+| `terminal:open` | Open terminals and run commands in them | |
+| `terminal:read` | Read what terminals show | |
+| `terminal:send` | Type into terminals it did not open | Yes |
+| `run:read` | See run configurations and their output | |
+| `run:control` | Start and stop run configurations | Yes |
+
+## Agents
+
+| Kind | Line users see | Sensitive |
+|---|---|---|
+| `agent:read` | See agent sessions and their status (not conversations) | |
+| `agent:launch` | Start agent sessions with a prompt | Yes |
+| `agent:tools` | Give agents tools of its own | Yes |
+| `agent:hooks` | Inspect and block agent prompts and tool calls | Yes |
+| `agent:transcripts` | Read your agent conversations | Yes |
+| `agent:control` | Stop, archive and open agent conversations | Yes |
+
+`agent:transcripts` and `agent:control` are available since 0.1.16.
+
+## Browser and databases
+
+| Kind | Line users see | Sensitive |
+|---|---|---|
+| `browser:read` | See the project's browser tabs and their pages | |
+| `browser:open` | Open pages in the project's browser | |
+| `browser:control` | Use the project's browser tabs: go to pages, click, type and run scripts in them | Yes |
+| `db:read` | Run read-only queries on your database connections | |
+| `db:write` | Change data on connections you set to Read & write (you approve each change) | Yes |
+
+`browser:control` and `db:write` are available since 0.1.16.
+
+## The plugin's own things
+
+| Kind | Line users see | Sensitive |
+|---|---|---|
+| `storage:own` | Keep its own data | |
+| `secrets:own` | Keep its own secrets in the keychain | |
+| `settings:own` | Read its own settings | |
+
+## The app and other plugins
+
+| Kind | Line users see | Sensitive |
+|---|---|---|
+| `app:settings` | Change SOCode's theme and appearance settings | |
+| `notifications:show` | Show notifications | |
+| `clipboard:write` | Write to the clipboard | |
+| `clipboard:read` | Read the clipboard | |
+| `plugins:call` | Use the services of the plugins listed | |
+
+`app:settings` and `plugins:call` are available since 0.1.16. `plugins:call`
+takes `plugins`, a list of plugin keys. `clipboard:read` is accepted in a
+manifest, but no method uses it yet; leave it out.
+
+## Risk levels
+
+`plugin search` and the store sum up a plugin in one level. The first row that
+matches from the bottom decides.
+
+| Level | Value | When |
+|---|---|---|
+| Colors only | `colors-only` | The `data` tier |
+| Sealed | `sealed` | The `web` tier |
+| Limited | `limited` | The `script` tier with none of the kinds below |
+| Network | `network` | A `script` plugin with `net` |
+| Sensitive | `sensitive` | A `script` plugin with a kind marked above |
+| Full access | `full-access` | The `native` tier, and any plugin with `mcpServers` or `languageServers` |
+
+## Approval
+
+A user approves a fingerprint of the plugin's tier, capabilities, lists,
+environment variables and the things it adds that act. A new item in any of
+them turns the plugin off until the user approves again. A `reason` is shown
+with its line and gives no access.
+
+See [Plugin permissions](/docs/plugins/permissions) for the user's side.

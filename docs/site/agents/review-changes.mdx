@@ -1,0 +1,84 @@
+---
+title: Review changes
+description: See what an agent changed, comment on lines, undo a reply, and commit only the agent's work.
+---
+
+SOCode records the files an agent changes during each reply. You can check them, send corrections and commit from the session.
+
+## After a reply
+
+A card under the latest reply says **Changed** and the number of files, with the added and removed lines of each.
+
+| Button | What it does |
+|---|---|
+| **Review** | Opens the changes in a diff tab |
+| **Keep** | Accepts the changes and closes the card |
+| **Undo** | Puts the files back to how they were before the reply |
+
+**Undo** is not available when it could overwrite other work: if another session is running in the project, if the branch moved, or if one of the files was changed afterwards. Use Git in that case, or ask the agent to revert its change.
+
+<Callout title="Give parallel sessions their own worktree">
+When two sessions work in the same checkout, their changes mix. In separate [worktrees](/docs/projects/worktrees) each one can be reviewed and undone by itself.
+</Callout>
+
+The count of added and removed lines above the composer opens the same card at any time.
+
+## Read the diff
+
+The toolbar of the diff tab switches between **Unified view** and **Side by side**, and between the changes only and the whole file. Move between changes with <Kbd>⌥↑</Kbd> and <Kbd>⌥↓</Kbd>.
+
+From the toolbar you can also stage a file or a single hunk, discard a file's changes, or open the file with **Jump to Source**.
+
+**Settings → Chat → Code review → Diff view** sets which view opens first.
+
+## Ask for corrections
+
+<Steps>
+<Step>
+
+### Comment on a line
+
+Point at a line in the diff and choose **Comment on line**.
+
+</Step>
+<Step>
+
+### Say what should change
+
+Write the comment and choose **Add to chat**. It is added to the composer with its file and line. Add as many as you need.
+
+</Step>
+<Step>
+
+### Send
+
+Send the message. The agent gets all comments together and makes the corrections.
+
+</Step>
+</Steps>
+
+For a review by a different model, choose **Second opinion** under the reply.
+
+## Commit
+
+While the session is idle and has uncommitted edits, a commit button sits above the composer. Its menu has these actions, and the button remembers your last choice:
+
+| Action | What the agent does |
+|---|---|
+| **Stage** | Stages its changes |
+| **Commit** | Commits its changes and writes the message |
+| **Commit & push** | Commits and pushes the branch |
+
+In a session with its own worktree there are two more: **Merge to** the base branch, with or without deleting the worktree afterwards.
+
+The agent is told to include only its own changes, and never to amend a commit, skip hooks or force-push.
+
+To pick the files and write the message yourself, press <Kbd>⌘⌥K</Kbd> or choose **Git → Commit…**. There you can also amend the last commit, roll back files, and choose **Commit, Push and Create PR…**. See [Git](/docs/projects/git).
+
+## Next
+
+<Cards>
+  <Card title="Git" href="/docs/projects/git" description="Commit, update, merge and browse history." />
+  <Card title="Pull requests" href="/docs/projects/pull-requests" description="Open and review pull requests in SOCode." />
+  <Card title="Worktrees" href="/docs/projects/worktrees" description="Keep each piece of work in its own checkout." />
+</Cards>

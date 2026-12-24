@@ -1,0 +1,74 @@
+---
+title: Updates
+description: How SOCode finds and installs new versions, how to check by hand, and what to do if an update fails.
+---
+
+SOCode updates itself. It checks for a new version shortly after launch and
+every four hours, but downloads nothing until you say so.
+
+## Install an update
+
+<Steps>
+<Step>
+
+### Choose Download
+
+When there is a new version, a card says **SOCode X is out**, with the main
+changes and a link to the **Release notes**. Choose **Download**, or **Later**
+to decide another time. The footer shows **SOCode update available** until you
+update.
+
+</Step>
+<Step>
+
+### Keep working
+
+The download runs in the background, and the card shows its progress.
+
+</Step>
+<Step>
+
+### Choose Restart
+
+When the card says **SOCode X is ready**, choose **Restart**. Your sessions and
+tabs come back afterwards.
+
+</Step>
+</Steps>
+
+<Callout type="warn">
+Restarting stops running agents, terminals and programs. Let them finish, or
+choose **Later** and restart when you are ready.
+</Callout>
+
+Sometimes an update is required, and the card then has no **Later**.
+
+After an update, **Help → What's New** shows the changes.
+
+## Check by hand
+
+Choose **SOCode → Check for Updates…** in the menu bar, or run the same command
+from the command palette (<Kbd>⌘P</Kbd>). If there is nothing new, SOCode says
+that it is up to date.
+
+**SOCode → About SOCode** and **Settings → General** show your version.
+
+## Update your agents
+
+The agent CLIs have updates of their own. The footer shows when one is
+available; click it to update one or choose **Update all**. To look for
+them now, choose **Settings → General → Check harness updates**.
+
+## If an update fails
+
+| SOCode says | What to do |
+|---|---|
+| It cannot reach the update server | Check your connection, and whether a firewall or proxy blocks `updates.socode.dev`. |
+| It runs from the disk image or a quarantined copy | Quit SOCode, move it to the **Applications** folder and open it from there. |
+| It cannot replace itself where it is installed | Move it to **Applications**. Your user must be allowed to change the app. |
+| The signature check failed | Do not install that file. Try again later, or download SOCode from [the releases page](https://github.com/socodehq/socode/releases). |
+
+You can always install a new version by hand: download it, quit SOCode and
+replace the app in **Applications**. Your data is in another folder and stays.
+Before an update that changes how data is stored, SOCode
+[makes a backup](/docs/reference/data-and-backups).

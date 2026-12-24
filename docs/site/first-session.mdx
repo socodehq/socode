@@ -1,0 +1,97 @@
+---
+title: Your first session
+description: Open a project, give an agent a small task, answer its question, review the changes and commit them.
+---
+
+This tutorial takes one small change from request to commit. You need SOCode [installed](/docs/install), one [agent CLI](/docs/connect-agents) that is signed in, and a folder with a Git repository.
+
+## Ask for a change
+
+<Steps>
+<Step>
+
+### Open a project
+
+Press <Kbd>⌘O</Kbd> and choose the folder of your repository. The project appears in the sidebar on the left.
+
+If the code is not on your Mac yet, choose **File → Clone Repository…** instead.
+
+</Step>
+<Step>
+
+### Start a session
+
+Press <Kbd>⌘T</Kbd>. A new tab opens with a message box, the composer, at the bottom. Each tab is one session: one conversation with one agent.
+
+</Step>
+<Step>
+
+### Choose the agent
+
+Click the model name in the composer. Pick an agent, then one of its models. SOCode remembers the choice for your next session.
+
+An agent that is missing from the list is not installed or is hidden. See [Connect agents](/docs/connect-agents).
+
+</Step>
+<Step>
+
+### Check the access mode
+
+The access menu in the composer sets what the agent may do without asking. Leave it on **Supervised** for now: the agent asks before it runs commands or changes files.
+
+</Step>
+<Step>
+
+### Send a small task
+
+Name the file and the result you want, then press <Kbd>Enter</Kbd>. Type `@` to pick a file from the project.
+
+```text title="Example"
+In @README.md, add a short "Requirements" section above the install steps.
+List the runtime version this project needs. Do not change anything else.
+```
+
+</Step>
+</Steps>
+
+## Answer an approval
+
+When the agent wants to run a command or edit a file, a card appears above the composer with what it wants to do.
+
+| Button | What it does |
+|---|---|
+| **Allow once** | Allows this action only |
+| **Allow for this session** | Allows it for the rest of the session. Shown when the agent supports it |
+| **Deny** | Refuses. The agent continues without it |
+
+Read the command or the diff, then choose. If you are in another tab, the session shows **Need approval** in the sidebar.
+
+You can also write to the agent while it works. By default your message reaches it after its current step.
+
+<Callout title="Agents differ">
+Some agents ask less than others in the same mode. [Permissions](/docs/agents/permissions) lists the differences.
+</Callout>
+
+## Review the changes
+
+When the agent finishes, a card under its reply says how many files changed.
+
+1. Click **Review** to open the diff.
+2. To ask for a correction, use **Comment on line** in the diff, write what should change and choose **Add to chat**. Then send the message.
+3. When the result is right, choose **Keep**. To go back to how the files were before the reply, choose **Undo**.
+
+## Commit
+
+While the session is idle and has uncommitted edits, a **Commit** button sits above the composer. Click it, and the agent commits its own changes with a message it writes. Other uncommitted work in the project is left alone.
+
+To choose the files and write the message yourself, press <Kbd>⌘⌥K</Kbd> to open the commit window.
+
+Your session stays in the sidebar. Open it again at any time to continue where you stopped.
+
+## Next
+
+<Cards>
+  <Card title="The window" href="/docs/tour" description="Find your way around the sidebar, tabs and panels." />
+  <Card title="The composer" href="/docs/agents/composer" description="Mentions, commands, modes and follow-ups." />
+  <Card title="Parallel work" href="/docs/agents/parallel-work" description="Run several agents at once without conflicts." />
+</Cards>

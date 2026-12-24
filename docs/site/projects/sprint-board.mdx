@@ -1,0 +1,95 @@
+---
+title: Sprint board
+description: Work from your team's monday.com, Linear, GitHub Projects or Jira board beside your code.
+---
+
+The sprint board shows the current sprint of your team's tracker. You can move and edit cards, and start a session on a card with its branch ready. Changes go straight to the tracker.
+
+## Connect a board
+
+First connect the tracker under **Settings → Integrations**, as described in [Inbox](/docs/projects/inbox#connect-a-service). GitHub Projects needs one more permission:
+
+```bash
+gh auth refresh -s project
+```
+
+Then bind the project to a board:
+
+<Steps>
+<Step>
+
+### Choose the tracker
+
+Open **Settings → Integrations → Project board** and set **Tracker**.
+
+</Step>
+<Step>
+
+### Choose the board
+
+Pick the board, team or project. What counts as a sprint depends on the tracker:
+
+| Tracker | A sprint is |
+| --- | --- |
+| monday.com | A sprint of monday dev, or one board per sprint |
+| Linear | A cycle of the team |
+| GitHub Projects | An iteration. Without iterations, the whole project is one board. |
+| Jira | A sprint of a scrum board |
+
+</Step>
+<Step>
+
+### Check the statuses
+
+SOCode matches the tracker's statuses to its own steps, such as in progress, in review and done. Correct any that are wrong. A step without a status is never written to the tracker.
+
+</Step>
+</Steps>
+
+The choice is saved in `.socode/integrations.json`. Commit the file, and teammates get the same board. It holds no tokens.
+
+## Use the board
+
+Open it with **View → Sprint Board**, or with **Sprint** in the mode bar when the project has a board. **My Sprint** in the **View** menu lists only your own cards in a panel.
+
+- Drag a card to another lane to change its status, or into the **Backlog**. If the tracker refuses, the card moves back and a note says why.
+- Press <Kbd>⌘F</Kbd> to search. **Only mine** and **Filter** narrow the cards, and swimlanes split them by assignee or priority.
+- **+** in a lane adds a card there.
+- Drag a lane's header to move it. You can also fold or hide lanes. **Reset to the board's order** undoes this.
+- With the keyboard, arrows move between cards, <Kbd>Enter</Kbd> opens one and <Kbd>Escape</Kbd> clears the selection.
+
+The board refreshes every minute while you look at it. Press <Kbd>⌘R</Kbd> to refresh now.
+
+Opening a card shows its status, priority, points, due date, assignees, description, subitems, files and updates. You can edit it there, and post an update with <Kbd>⌘↩</Kbd>.
+
+## Start work on a card
+
+Choose **Start** on a card, then set what should happen:
+
+| Option | What it does |
+| --- | --- |
+| **New chat** or **Add to open chat** | Where the card is attached |
+| **Create a new branch from** | Makes a branch named after the card |
+| **Append the card's ID** | Puts the ID in the branch name, so pull requests can find the card |
+| **Use a separate worktree** | Keeps the work out of your current checkout |
+| **Move to In progress** | Changes the card's status |
+| **Assign me** | Adds you to the card |
+| **Post a "work started" update** | Tells the team on the card |
+
+Your choices are remembered. Once a card has a session, the button reads **Continue**.
+
+When you open a pull request from the branch, the card can move by itself. See [Update the tracker](/docs/projects/pull-requests#update-the-tracker).
+
+## Use cards with agents
+
+Type `@` in the composer and open the **Sprint** tab to mention a card. Agents can also read the board and suggest changes to it. SOCode asks you to approve each change before it reaches the tracker.
+
+To plan your own day, choose **Send to my kanban…** in a card's menu. It adds a task to your [personal kanban](/docs/projects/notes#kanban), and moving that task never changes the card.
+
+## Next
+
+<Cards>
+<Card title="Pull requests" href="/docs/projects/pull-requests" description="Move cards when a pull request opens or merges." />
+<Card title="Inbox" href="/docs/projects/inbox" description="Connect trackers and follow their items." />
+<Card title="Notes" href="/docs/projects/notes" description="Keep notes and a personal kanban." />
+</Cards>

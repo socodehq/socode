@@ -1,0 +1,199 @@
+---
+title: Manifest
+description: Every field of socode-plugin.json, with its rules, limits and defaults.
+---
+
+Every plugin has a `socode-plugin.json` file at its root. It is JSON of at most
+256 KiB. The file is strict: an unknown field, a wrong type or a missing file it
+names is an error.
+
+```json title="socode-plugin.json"
+{
+  "manifestVersion": 1,
+  "id": "diff-size",
+  "name": "Diff Size",
+  "version": "1.2.0",
+  "description": "Shows how many lines the current project has changed.",
+  "author": { "name": "Ada Example", "url": "https://example.com" },
+  "license": "MIT",
+  "categories": ["productivity"],
+  "engines": { "socode": ">=0.1.22" },
+  "execution": "script",
+  "pluginApi": 1,
+  "main": "main.js",
+  "contributes": {
+    "commands": [{ "id": "measure", "title": "Diff Size: Measure" }]
+  },
+  "capabilities": [
+    { "kind": "workspace:read", "reason": "Reads the project's diff." }
+  ]
+}
+```
+
+Check a manifest with `socode-gpui plugin validate <folder>`.
+
+## Identity
+
+| Field | Required | Rules |
+|---|---|---|
+| `manifestVersion` | Yes | `1` |
+| `id` | Yes | 1–64 lowercase letters, digits and single hyphens, such as `diff-size` |
+| `name` | Yes | 1–64 characters |
+| `version` | Yes | `MAJOR.MINOR.PATCH`, with an optional pre-release part |
+| `description` | No | 1–400 characters |
+| `author` | No | `{ "name", "url"? }` |
+| `license` | No | An SPDX identifier, such as `MIT` |
+| `repository`, `homepage` | No | `https` addresses |
+| `keywords` | No | Up to 16, each up to 32 characters |
+| `categories` | No | From `themes`, `editors`, `languages`, `agents`, `cloud`, `data`, `productivity`, `other` |
+| `$schema` | No | For your editor; SOCode ignores it |
+
+A plugin's key is `<publisher>.<id>`. The publisher is not in the manifest: it
+is `local` for folders you install or develop, and the store sets it for its
+plugins.
+
+## Pictures
+
+| Field | Rules |
+|---|---|
+| `icon` | A path to an image in the plugin |
+| `cover` | `{ "path", "alt", "caption"? }`; `alt` is 1–200 characters |
+| `screenshots` | Up to 6 of the same shape as `cover` |
+
+## Compatibility
+
+| Field | Required | Rules |
+|---|---|---|
+| `engines.socode` | Yes | The oldest SOCode that works, as `">=0.1.16"` |
+| `pluginApi` | With code | `1`. Required for `script`, and for `native` with a `main`. Not allowed on `data` and `web`, or on `native` plugins that only ship servers. |
+| `requires` | No | Up to 16 plugin keys that must be on first. The plugin shows **Waiting** until they are. Since 0.1.16. |
+
+Features have a version they appeared in. Anything without a note in this
+reference has been there since plugins were introduced; the rest says
+"Since 0.1.16" or "Since 0.1.22".
+
+## Execution
+
+| Field | Tiers | Rules |
+|---|---|---|
+| `execution` | All | Required: `data`, `web`, `script` or `native` |
+| `main` | `script` | One `.js` or `.mjs` file, an ES module of at most 1 MiB |
+| `main` | `native` | A program per target, or one file with a `runtime` |
+| `runtime` | `native` | `node`, `bun`, `python3` or `deno`. Required when `main` is one file, and only then. |
+| `artifacts` | `native` | The checksum of the program for a target; see [Artifacts](#artifacts) |
+| `env` | `native` | Environment variables the program receives |
+| `limits` | `script`, `native` | See [Limits](#limits) |
+| `isolate` | `script` | Reserved: accepted, with no effect in this version |
+
+The targets are `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64` and
+`windows-x64`.
+
+```json title="A program per target"
+{
+  "main": {
+    "darwin-arm64": "bin/darwin-arm64/tool",
+    "darwin-x64": "bin/darwin-x64/tool"
+  }
+}
+```
+
+```json title="A script with a runtime"
+{ "main": "main.py", "runtime": "python3" }
+```
+
+### Artifacts
+
+An artifact pins the program that `main` names for the same target: SOCode
+refuses the plugin when the file's checksum differs. Each entry has the
+program's `https` address, its SHA-256 in lowercase hexadecimal and its size in
+bytes.
+
+```json
+{
+  "main": { "darwin-arm64": "bin/darwin-arm64/tool" },
+  "artifacts": {
+    "darwin-arm64": {
+      "url": "https://github.com/you/tool/releases/download/v1.0.0/tool-darwin-arm64",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 8123456
+    }
+  }
+}
+```
+
+This version does not download the program: the file must already be in the
+folder. Leave `artifacts` out if you ship your programs in the folder and do
+not need the check.
+
+### Environment
+
+A native program gets `PATH` as your terminal has it, `HOME`, `USER`,
+`LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TMPDIR` and `SSH_AUTH_SOCK`, plus
+`SOCODE_PLUGIN_KEY`, `SOCODE_PLUGIN_DATA` and `SOCODE_PLUGIN_API`. Name others
+in `env`:
+
+```json
+{ "env": ["KUBECONFIG", "AWS_*"] }
+```
+
+A name has uppercase letters, digits and `_`, up to 64 characters. It can end
+in `*` after at least four characters. Names that start with `SOCODE_`,
+`MONOCODE_`, `DYLD_` or `LD_` are refused. Users see the names before they turn
+the plugin on.
+
+### Limits
+
+| Field | `script` | `native` |
+|---|---|---|
+| `limits.memoryMiB` | 16–256, default 64 | 128–16,384, default 2,048 |
+| `limits.cpuPercent` | Not allowed | 25–800, default 100 (one core) |
+
+- A script call that uses the processor for more than 250 ms is cut off.
+- A native program over its memory limit is stopped.
+- A native program over its processor limit for a minute gets a low priority.
+  It is stopped if it is still at twice the limit a minute later, or over the
+  limit for five minutes.
+
+## Contributes
+
+`contributes` maps a contribution point to a list of entries.
+[Contribution points](/docs/plugins/reference/contribution-points) describes
+them all.
+
+## Capabilities
+
+`capabilities` lists up to 32 entries, each kind once.
+
+```json
+{
+  "capabilities": [
+    { "kind": "fs:read", "paths": ["${project}"], "reason": "Reads your test reports." },
+    { "kind": "net", "hosts": ["api.github.com"] },
+    { "kind": "process:run", "programs": ["git"] },
+    { "kind": "plugins:call", "plugins": ["acme.formatter"] }
+  ]
+}
+```
+
+`reason` is optional, 1–160 characters, and shown to users. Since 0.1.22. See
+[Capabilities](/docs/plugins/reference/capabilities) for the kinds and the rules
+of their lists.
+
+Some contributions need a capability, and validation asks for it:
+
+| Contribution | Capability |
+|---|---|
+| `agentTools` | `agent:tools` |
+| `hooks` on `agent.*` | `agent:hooks` |
+| `hooks` on `worktree.*` | `workspace:worktrees` |
+| `hooks` on `terminal.send` | `terminal:send` |
+| `hooks` on `editor.save.before` | `editor:write` |
+| `editorProviders` | `editor:read` |
+| `settings` | `settings:own` |
+
+## The folder
+
+- At most 2,000 files and 50 MiB. A native program can be up to 200 MiB.
+- No symbolic links.
+- Paths in the manifest are relative, use `/`, and stay inside the folder.
+- A skill's folder must have a `SKILL.md`.

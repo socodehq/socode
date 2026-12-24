@@ -1,0 +1,82 @@
+---
+title: The window
+description: What each part of the SOCode window is for, from the project sidebar to the footer.
+---
+
+The window has a sidebar with your projects on the left, tabs in the middle, a panel for files and Git on the right, and a footer with status items at the bottom.
+
+## Modes
+
+The bar at the bottom of the sidebar switches the whole window between modes.
+
+| Mode | For |
+|---|---|
+| **Dev** | Projects, sessions, files and terminals |
+| **Browser** | Browsing the web in SOCode's own [browser](/docs/browser/browser-mode), with its own tabs, pinned tabs and favorites |
+| **Sprint** | The [sprint board](/docs/projects/sprint-board). Appears in projects that have one |
+
+Switch with <Kbd>⌃1</Kbd> to <Kbd>⌃4</Kbd>, or swipe sideways with two fingers over the sidebar. [Plugins](/docs/plugins) can add modes. Right-click a mode to move or hide it.
+
+The rest of this page describes Dev mode.
+
+## Sidebar
+
+The sidebar lists your open projects. Under each project are its sessions and worktrees, with the state of each session: **Working…**, **Need approval**, **Done** or **Draft**.
+
+- **Open project** (the plus button beside **Projects**) adds a folder.
+- The icons on a project row open its [Inbox](/docs/projects/inbox), [Notes](/docs/projects/notes), [Database](/docs/tools/database) and [API client](/docs/tools/api-client). More tools are in the row's **More** menu.
+- The plus button on a project row starts a session, a terminal or a browser tab there.
+- **Chats** holds conversations that belong to no project.
+
+Hide or show the sidebar with <Kbd>⌘B</Kbd>. Move between projects with <Kbd>⌘⇧←</Kbd> and <Kbd>⌘⇧→</Kbd>, and between sessions with <Kbd>⌘⇧↑</Kbd> and <Kbd>⌘⇧↓</Kbd>.
+
+## Tabs and panes
+
+Sessions, files, diffs, terminals and web pages all open as tabs. A tab with a name in italics is a preview: the next file you open replaces it. Choose **Keep Open** in its menu to keep it.
+
+Split the area to see tabs side by side. Each pane has its own tab strip.
+
+| Action | Shortcut |
+|---|---|
+| New session | <Kbd>⌘T</Kbd> |
+| New browser tab | <Kbd>⌘⌥N</Kbd> |
+| Split right, split down | <Kbd>⌘D</Kbd>, <Kbd>⌘⇧D</Kbd> |
+| Move to another pane | <Kbd>⌘⌥</Kbd> and an arrow key |
+| Recent tabs | <Kbd>⌃Tab</Kbd> |
+| Close tab, reopen it | <Kbd>⌘W</Kbd>, <Kbd>⌘⇧T</Kbd> |
+
+You can also drag a tab to the edge of a pane to split it, or to the middle of another pane to move it there.
+
+The composer is the message box at the bottom of a session tab. It holds the model, the access mode and the button for files and modes. Below it you choose the checkout and the branch, and see how much of the model's context is in use. See [The composer](/docs/agents/composer).
+
+## Right panel
+
+Show or hide it with <Kbd>⌘⇧B</Kbd>. Its tabs are:
+
+| Tab | Shows |
+|---|---|
+| **Explorer** | The project's files |
+| **History** | The commit graph |
+| **Worktrees** | The project's [worktrees](/docs/projects/worktrees) |
+| **Changes** | Uncommitted changes, and the commit box |
+
+Right-click the tab strip to choose which tabs it shows.
+
+## Footer and search
+
+The footer shows what is going on at a glance: how much of your agent subscription is used, available updates, memory use, database connections and the current branch. Click an item for details. **Keep awake** stops your Mac from sleeping, always or only while an agent works.
+
+Two shortcuts reach nearly everything else:
+
+- **Search Everywhere** (<Kbd>⌘K</Kbd>, or press <Kbd>⇧</Kbd> twice) finds files, symbols, sessions and more. See [Search](/docs/tools/search).
+- **Command Palette** (<Kbd>⌘P</Kbd>) runs any command by name.
+
+Every shortcut can be changed in **Settings → Keybindings**. The full list is in [Keyboard shortcuts](/docs/reference/keyboard-shortcuts).
+
+## Next
+
+<Cards>
+  <Card title="Sessions" href="/docs/agents/sessions" description="Organize, find and branch conversations." />
+  <Card title="Layout" href="/docs/customize/layout" description="Arrange the sidebar, panels and footer your way." />
+  <Card title="Projects" href="/docs/projects/projects" description="Open, group and configure projects." />
+</Cards>

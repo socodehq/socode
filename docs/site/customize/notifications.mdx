@@ -1,0 +1,82 @@
+---
+title: Notifications
+description: Decide when SOCode alerts you about finished agents, approvals and reviews, and keep your Mac awake while they work.
+---
+
+SOCode tells you when an agent finishes, when one needs an answer and when
+something happens on a linked pull request or issue. It stays quiet about the
+session you are looking at, turns you stopped yourself and archived sessions.
+
+## Turn alerts on or off
+
+**Settings → General → Alerts** has two switches:
+
+- **Notifications** shows macOS notifications. Click one to open its session.
+- **Sounds** plays a different sound for a finished turn, a question or
+  approval, and activity on GitHub.
+
+If the row says **Permission needed**, macOS is blocking the notifications.
+Choose **Open System Settings** and allow them for SOCode.
+
+The Dock icon counts the sessions that need your attention.
+
+## Answer without switching sessions
+
+Approvals and questions from other sessions also appear as cards in the bottom
+right of the window. Use **Allow** or **Deny** on the card, or open the session
+to read more first. Minimize the cards to a small counter if they are in the
+way; a new approval opens them again.
+
+A reminder you set on a session appears in the same place, with
+**Open session**, **Snooze** and **Dismiss**.
+
+## Choose alerts per project
+
+**Settings → Inbox → Project notifications** lists your projects with a switch
+for each kind of alert:
+
+| Alert | Covers |
+|---|---|
+| **Pull requests** or **Merge requests** | Reviews, comments and checks on them |
+| **Issues and Linear tasks** | Activity on issues |
+| **Agent finished** | A turn that ended |
+| **Agent approvals and questions** | An agent that waits for you |
+| **Reminders** | Reminders on the project's sessions |
+
+A project without a remote repository has only the last three.
+
+### Mute a project
+
+Right-click a project and choose **Mute notifications**: for 1, 4 or 8 hours,
+until you resume, or until a date you pick. **Resume notifications** ends it
+early. To mute several at once, use **Select projects** in the settings page.
+
+Muting stops the alerts only. New items are still marked unread in the
+[Inbox](/docs/projects/inbox).
+
+## Keep your Mac awake
+
+A sleeping Mac stops its agents. The coffee cup in the footer,
+**Keep computer awake**, has three options:
+
+| Option | Your Mac stays awake |
+|---|---|
+| **On** | For as long as SOCode runs |
+| **Agent** | While an agent is working |
+| **Off** | Only as macOS decides (the default) |
+
+A green dot on the icon means SOCode is holding your Mac awake now. With
+**Agent**, a turn that shows no activity for two hours stops counting.
+
+<Callout title="Closing the lid">
+On power, your Mac stays awake with its lid closed. On battery, closing the lid
+still puts it to sleep.
+</Callout>
+
+## Next
+
+<Cards>
+  <Card title="Inbox" href="/docs/projects/inbox" description="Pull requests, issues and reviews in one list." />
+  <Card title="Permissions" href="/docs/agents/permissions" description="Choose what agents may do without asking." />
+  <Card title="Remote control" href="/docs/agents/remote-control" description="Continue a session away from your Mac." />
+</Cards>

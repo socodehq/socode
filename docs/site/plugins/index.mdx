@@ -1,0 +1,66 @@
+---
+title: How plugins work
+description: What plugins can add to SOCode, the four tiers that limit what they reach, and where to start.
+---
+
+A plugin is a folder with a manifest that adds something to SOCode: a color
+theme, an editor for a file type, a panel, a whole mode, or a tool your agents
+can call. You decide which plugins run, and SOCode shows what each one can
+reach before you turn it on.
+
+## What a plugin can add
+
+| Area | Examples |
+|---|---|
+| Appearance | Themes for the app, the editor and terminals |
+| Files | Custom editors, new-file templates, completions, hovers and language servers |
+| Screens | Panels on the right, in the dock or in a tab, and full modes |
+| Actions | Commands, shortcuts, buttons in toolbars and menus, status items |
+| Agents | Skills, MCP servers, tools of the plugin's own, and hooks that check prompts and tool calls |
+
+## The four tiers
+
+Every plugin declares one tier. The tier is the ceiling on what it can do, and
+SOCode refuses a plugin that asks for more than its tier allows.
+
+| Tier | What runs | What it can reach |
+|---|---|---|
+| `data` | Nothing. SOCode reads its files. | Themes, shortcuts, templates and skills |
+| `web` | HTML pages, sealed off from the network | The one file you open in its editor, and the page's own storage |
+| `script` | JavaScript in a sandbox inside SOCode | Only the capabilities it lists, such as one folder or one host |
+| `native` | Its own program | Everything your user account can reach |
+
+A `native` plugin is like any other program you install: the capabilities it
+lists control what it can ask SOCode for, not what the program does on your
+Mac. Read [Plugin permissions](/docs/plugins/permissions) before you turn one
+on.
+
+## Where to get plugins
+
+[socode.dev/plugins](https://socode.dev/plugins) lists the plugins in the
+store. In this version you install them from the command line. Installing from
+the store inside the app arrives in a later release. You can also install any
+plugin folder you have on your Mac. See
+[Install plugins](/docs/plugins/install).
+
+## Who does what
+
+- **You use SOCode.** Start with installing, then read what the permission
+  lines mean.
+- **You want to change a small thing.** A theme or a set of shortcuts is a
+  `data` plugin: JSON files and no code.
+- **You are building a tool.** Most plugins with behavior fit the `script`
+  tier: one JavaScript file, no build step.
+- **You already have a program.** Wrap it as a `native` plugin in Go, Python
+  or any language that can read and write JSON on standard input and output.
+
+Agents can write plugins too. Every session has tools to create, check and
+load one, and you stay the only one who can approve it.
+
+## Next
+
+<Cards>
+  <Card title="Install plugins" href="/docs/plugins/install" description="Install, update, turn off and remove." />
+  <Card title="Plugin permissions" href="/docs/plugins/permissions" description="What each access line allows." />
+  <Card title="Build a plugin" href="/docs/plugins/build/overview" description="Choose a tier and create a folder." />
+</Cards>
