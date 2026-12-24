@@ -110,7 +110,7 @@ const TOOLS: &[Tool] = &[
                 "folder": {"type": "string", "description": "For move_to_folder: a pinned folder path, segments separated by /, e.g. Work/Docs; missing folders are made."},
             })
         },
-        description: "Organize the tabs in Browser mode's sidebar, as the user would: close or archive them, pin or unpin, add to or remove from Favorites, rename or give back their own title, move into a pinned folder or back to Today, show 2 to 4 side by side in one Split View or take them out of it. Closed and archived tabs stay recoverable, and undo reverts the last sidebar change (redo does it again). browser_tabs says where each page sits. Only in Browser mode; pages are ids from browser_tabs.",
+        description: "Organize the tabs in Browser mode's sidebar, as the user would: close or archive them, pin or unpin, add to or remove from Favorites, rename or give back their own title, move into a pinned folder or back to Recents, show 2 to 4 side by side in one Split View or take them out of it. Closed and archived tabs stay recoverable, and undo reverts the last sidebar change (redo does it again). browser_tabs says where each page sits. Only in Browser mode; pages are ids from browser_tabs.",
     },
     Tool {
         name: "browser_history",

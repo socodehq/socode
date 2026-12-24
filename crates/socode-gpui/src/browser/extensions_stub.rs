@@ -67,7 +67,11 @@ pub(crate) mod toolbar {
     pub(crate) fn buttons(_: &Profile, _: i64) -> Vec<gpui::AnyElement> {
         Vec::new()
     }
-    pub(crate) fn pinned_buttons(_: &Profile, _: i64) -> Vec<gpui::AnyElement> {
+    pub(crate) fn pinned_buttons(
+        _: &Profile,
+        _: i64,
+        _: Option<gpui::Hsla>,
+    ) -> Vec<gpui::AnyElement> {
         Vec::new()
     }
     pub(crate) fn menu_rows(_: &Profile, _: i64) -> Vec<MenuRow> {

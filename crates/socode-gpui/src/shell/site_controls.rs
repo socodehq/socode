@@ -172,7 +172,7 @@ impl Shell {
         }
     }
 
-    /// The Command Bar's Site Controls: the panel under the address field.
+    /// The Command Bar's Site Controls: the panel under the page's bar.
     pub(super) fn browse_site_controls(&mut self, cx: &mut Context<Self>) {
         if let Some(page) =
             (self.workspace.browse.active).and_then(|pane| self.browser_page(pane, cx))

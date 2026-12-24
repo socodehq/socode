@@ -1,7 +1,6 @@
 //! Browser mode's Command Bar (docs/native/modes.md §Command Bar): ⌘T opens
-//! it over the page for a new tab, ⌘L and a click on the sidebar's address
-//! open it on the sidebar's address field with the page's address, to go
-//! elsewhere in the same tab. It lists what `browse_command::rows` finds:
+//! it over the page for a new tab, ⌘L and a click on the page bar's
+//! address open it with the page's address, to go elsewhere in the same tab. It lists what `browse_command::rows` finds:
 //! commands, the address or search typed, open tabs, history and, as
 //! SOCode's, the search engine's completions; a popular domain completes
 //! inline as it is typed. In Browser mode it draws in a child window over
@@ -54,10 +53,8 @@ pub(super) struct CommandBar {
     _subscriptions: Vec<Subscription>,
 }
 
-/// The bar's width over the page, and on the sidebar's address (SOCode's
-/// 764 and 420), its header band and corners, and its rows.
+/// The bar's width over the page, its header band and corners, and its rows.
 const BAR_WIDTH: f32 = 764.;
-const ADDRESS_BAR_WIDTH: f32 = 420.;
 const BAR_HEADER: f32 = 64.;
 const BAR_RADIUS: f32 = 12.;
 const ROW_HEIGHT: f32 = 46.;
@@ -404,7 +401,7 @@ impl Shell {
         let place = |pane: i64| match browse.section(pane) {
             Some(BrowseSection::Favorites) => "Favorites".to_string(),
             Some(BrowseSection::Pinned) => "Pinned".to_string(),
-            Some(BrowseSection::Today) => "Today".to_string(),
+            Some(BrowseSection::Today) => "Recents".to_string(),
             None => String::new(),
         };
         let last_active = |pane: i64| {
@@ -793,12 +790,6 @@ impl Shell {
                 self.browse_icon_picker(target, bar.icon_catalog, &bar.input, &bar.icon_scroll, cx);
             return Some(self.browse_bar_veil(picker, cx));
         }
-        let on_address = matches!(bar.target, BarTarget::Current(_)) && !self.browse_rail_compact();
-        let width = if on_address {
-            ADDRESS_BAR_WIDTH
-        } else {
-            BAR_WIDTH
-        };
         let light = crate::theme::is_light();
         let ink = if light { 0. } else { 1. };
         let rows: Vec<AnyElement> = (bar.rows.iter().enumerate())
@@ -862,7 +853,7 @@ impl Shell {
             .debug_selector(|| "command-bar".into())
             .key_context("CommandBar")
             .relative()
-            .w(px(width))
+            .w(px(BAR_WIDTH))
             .max_w_full()
             .flex()
             .flex_col()
@@ -969,26 +960,17 @@ impl Shell {
             .when(notice, |d| {
                 d.child(self.browse_suggestions_notice(&engine, cx))
             });
-        // Over the page, about a third of the way down; on the sidebar's
-        // address, where the field is.
-        let place = if on_address {
-            div()
-                .absolute()
-                .top(px(TITLE_BAR_HEIGHT + 4.))
-                .left(px(6.))
-                .child(card)
-        } else {
-            div()
-                .absolute()
-                .top(gpui::relative(0.5))
-                .mt(px(-169.))
-                .left(px(self.browse_rail_width()))
-                .right_0()
-                .flex()
-                .justify_center()
-                .px_4()
-                .child(card)
-        };
+        // Over the page, about a third of the way down.
+        let place = div()
+            .absolute()
+            .top(gpui::relative(0.5))
+            .mt(px(-169.))
+            .left(px(self.browse_rail_width()))
+            .right_0()
+            .flex()
+            .justify_center()
+            .px_4()
+            .child(card);
         Some(self.browse_bar_veil(place.into_any_element(), cx))
     }
 
@@ -1171,7 +1153,7 @@ impl Shell {
                 self.browse_row_favicon(tab.pane, &tab.url, cx),
                 tab.title.clone(),
                 None,
-                if tab.place.is_empty() || tab.place == "Today" {
+                if tab.place.is_empty() || tab.place == "Recents" {
                     "Switch to Tab".to_string()
                 } else {
                     tab.place.clone()
@@ -1486,7 +1468,7 @@ mod tests {
                         .url
                         .contains("rust-lang.org")
                 );
-                // A command runs: Clear Today archives all but the tab on screen.
+                // A command runs: Clear Recents archives all but the tab on screen.
                 shell.browse_open_command_bar(BarTarget::NewTab, window, cx);
                 type_in(shell, "clear today", cx);
             })
@@ -1641,7 +1623,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_sidebar_field_reads_as_a_search_box(cx: &mut TestAppContext) {
+    fn the_bars_address_and_the_sidebars_search_open_the_command_bar(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (window, _, _) = super::super::tests::window(cx);
         window
@@ -1652,15 +1634,18 @@ mod tests {
             .unwrap();
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
-        let field = visual.debug_bounds("browse-address").expect("the field");
-        let glass = (visual.debug_bounds("browse-address-search-icon")).expect("the glass");
-        assert!(field.contains(&glass.center()));
-        // A click opens the Command Bar.
-        visual.simulate_click(field.center(), Default::default());
-        visual.run_until_parked();
-        window
-            .update(cx, |shell, _, _| assert!(shell.command_bar.is_some()))
-            .unwrap();
+        for opener in ["browse-address", "browse-search"] {
+            let at = visual.debug_bounds(opener).expect(opener);
+            visual.simulate_click(at.center(), Default::default());
+            visual.run_until_parked();
+            window
+                .update(visual, |shell, window, cx| {
+                    assert!(shell.command_bar.is_some(), "{opener}");
+                    shell.browse_close_command_bar(window, cx);
+                })
+                .unwrap();
+            visual.run_until_parked();
+        }
     }
 
     #[gpui::test]

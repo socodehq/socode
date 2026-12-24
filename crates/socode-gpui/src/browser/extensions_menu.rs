@@ -2,8 +2,7 @@
 //! a puzzle button whose menu lists every enabled one. A press on a row opens
 //! the extension's popup under the puzzle button, the pin beside it shows or
 //! hides its button, and Manage Extensions opens Settings. In the page's
-//! toolbar in Dev mode; in the sidebar, at and under the address field, in
-//! Browser mode.
+//! toolbar in Dev mode; on the bar over the page in Browser mode.
 use super::*;
 
 const WIDTH: f32 = 260.;
@@ -27,29 +26,51 @@ impl BrowserPage {
         self.extensions_menu.open && self.runs_extensions()
     }
 
-    /// The pinned extensions' buttons.
-    pub(crate) fn pinned_extensions(&self) -> Vec<AnyElement> {
+    /// The pinned extensions' buttons; with `ink`, for the bar over the page.
+    pub(crate) fn pinned_extensions(&self, ink: Option<gpui::Hsla>) -> Vec<AnyElement> {
         if !self.runs_extensions() {
             return Vec::new();
         }
-        extensions::toolbar::pinned_buttons(&self.profile(), self.extension_tab_id())
+        extensions::toolbar::pinned_buttons(&self.profile(), self.extension_tab_id(), ink)
     }
 
-    /// The puzzle button.
-    pub(crate) fn extensions_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The puzzle button; with `ink`, for the bar over the page, where a
+    /// tooltip would draw over the page.
+    pub(crate) fn extensions_button(
+        &self,
+        ink: Option<gpui::Hsla>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.runs_extensions() {
             return None;
         }
+        let open = self.extensions_menu_open();
+        let button = match ink {
+            None => icon_button("browser-extensions", "Extensions", "puzzle")
+                .size(px(24.))
+                .when(open, |b| b.bg(content(0.1))),
+            Some(ink) => div()
+                .id("browser-extensions")
+                .role(gpui::Role::Button)
+                .aria_label("Extensions")
+                .cursor_pointer()
+                .size(px(30.))
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(open, |b| b.bg(ink.opacity(0.12)))
+                .hover(move |s| s.bg(ink.opacity(0.12)))
+                .child(icon("puzzle", 15.).text_color(ink.opacity(0.72))),
+        };
         Some(
             div()
                 .relative()
                 .flex_shrink_0()
                 .child(self.extensions_menu.button.probe())
                 .child(
-                    icon_button("browser-extensions", "Extensions", "puzzle")
+                    button
                         .debug_selector(|| "browser-extensions".into())
-                        .size(px(24.))
-                        .when(self.extensions_menu_open(), |b| b.bg(content(0.1)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();

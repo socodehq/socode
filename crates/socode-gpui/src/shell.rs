@@ -5,6 +5,7 @@ mod app_views;
 mod archive;
 mod automation_runs;
 mod browse_copilot;
+mod browse_layout;
 mod browse_little;
 mod browse_media;
 mod browse_organize;

@@ -501,14 +501,20 @@ fn dev_attach(
 
 /// The action buttons for a page of `profile` (its tab `tab`).
 pub(crate) fn buttons(profile: &socode_cef::Profile, tab: i64) -> Vec<AnyElement> {
-    draw_buttons(shown(profile, tab), tab)
+    draw_buttons(shown(profile, tab), tab, None)
 }
 
-/// [`buttons`], of the pinned extensions only.
-pub(crate) fn pinned_buttons(profile: &socode_cef::Profile, tab: i64) -> Vec<AnyElement> {
+/// [`buttons`], of the pinned extensions only. `ink` is for Browser mode's bar
+/// over the page: its buttons' size and ink, and no tooltips, which would
+/// draw over the page.
+pub(crate) fn pinned_buttons(
+    profile: &socode_cef::Profile,
+    tab: i64,
+    ink: Option<gpui::Hsla>,
+) -> Vec<AnyElement> {
     let mut list = shown(profile, tab);
     list.retain(|s| s.pinned);
-    draw_buttons(list, tab)
+    draw_buttons(list, tab, ink)
 }
 
 /// An enabled extension in the extensions menu.
@@ -591,11 +597,11 @@ fn shown(profile: &socode_cef::Profile, tab: i64) -> Vec<Shown> {
     .unwrap_or_default()
 }
 
-fn draw_buttons(list: Vec<Shown>, tab: i64) -> Vec<AnyElement> {
+fn draw_buttons(list: Vec<Shown>, tab: i64, ink: Option<gpui::Hsla>) -> Vec<AnyElement> {
     list.into_iter()
         .filter(|s| s.ext.manifest.action.is_some())
         .enumerate()
-        .map(|(n, s)| button(n, s.key, s.ext, s.props, s.open, tab))
+        .map(|(n, s)| button(n, s, tab, ink))
         .collect()
 }
 
@@ -638,14 +644,17 @@ fn rgba(c: [u8; 4]) -> gpui::Rgba {
     }
 }
 
-fn button(
-    n: usize,
-    key: InstanceKey,
-    ext: Arc<Ext>,
-    props: Props,
-    open: bool,
-    tab: i64,
-) -> AnyElement {
+fn button(n: usize, shown: Shown, tab: i64, ink: Option<gpui::Hsla>) -> AnyElement {
+    let Shown {
+        key,
+        ext,
+        props,
+        open,
+        ..
+    } = shown;
+    let size = if ink.is_some() { 30. } else { 24. };
+    let on_bar = ink.is_some();
+    let ink = ink.unwrap_or(content(1.));
     let title = props
         .title
         .clone()
@@ -686,18 +695,18 @@ fn button(
         ))
         .role(gpui::Role::Button)
         .aria_label(gpui::SharedString::from(title.clone()))
-        .tooltip(crate::theme::tip(title))
+        .when(!on_bar, |d| d.tooltip(crate::theme::tip(title)))
         .relative()
         .flex()
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .size(px(24.))
+        .size(px(size))
         .rounded_md()
         .cursor_pointer()
         .when(!enabled, |d| d.opacity(0.45))
-        .when(open, |d| d.bg(content(0.12)))
-        .hover(|s| s.bg(content(0.1)))
+        .when(open, |d| d.bg(ink.opacity(0.12)))
+        .hover(move |s| s.bg(ink.opacity(0.1)))
         .child(icon)
         .children(badge)
         .child(

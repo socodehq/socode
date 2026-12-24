@@ -118,7 +118,7 @@ pub(crate) struct TabCandidate {
     pub pane: i64,
     pub title: String,
     pub url: String,
-    /// Where it sits: "Favorites", "Pinned", "Today" or a project's name.
+    /// Where it sits: "Favorites", "Pinned", "Recents" or a project's name.
     pub place: String,
     /// Shown last at this time (later first with nothing typed).
     pub last_active: std::time::SystemTime,
@@ -261,8 +261,8 @@ impl Command {
             ),
             (
                 Command::ClearToday,
-                "Clear Today",
-                "clear today|clear unpinned tabs|archive today tabs",
+                "Clear Recents",
+                "clear recents|clear today|clear unpinned tabs|archive today tabs",
                 facts.today,
             ),
             (
@@ -662,7 +662,7 @@ mod tests {
             pane,
             title: title.into(),
             url: url.into(),
-            place: "Today".into(),
+            place: "Recents".into(),
             last_active: std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs),
         }
     }

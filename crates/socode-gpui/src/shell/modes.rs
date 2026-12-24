@@ -638,12 +638,81 @@ impl Shell {
     /// lists them; folded projects' pages are left out.
     pub(super) fn browse_entries(&self) -> Vec<i64> {
         let mut entries = self.workspace.browse.order();
+        if self.browse_recents_folded() {
+            let recent = self.workspace.browse.today();
+            let shown = self.browse_shown_recents(recent.clone());
+            entries.retain(|pane| shown.contains(pane) || !recent.contains(pane));
+        }
         for project in self.browse_projects() {
             if !self.browse_folded(&project.path) {
-                entries.extend(project.panes);
+                let (own, agents) = self.browse_agent_pages(&project);
+                entries.extend(own);
+                entries.extend(agents.into_iter().filter(|pane| {
+                    self.browse_agents_open(&project.path)
+                        || self.workspace.browse.active == Some(*pane)
+                }));
             }
         }
         entries
+    }
+
+    /// The `folded` entry that says Recents lists the tab on screen alone.
+    const RECENTS_KEY: &str = "recents-folded";
+
+    pub(super) fn browse_recents_folded(&self) -> bool {
+        self.workspace.browse.folded.contains(Self::RECENTS_KEY)
+    }
+
+    pub(super) fn browse_toggle_recents(&mut self, cx: &mut Context<Self>) {
+        let folded = &mut self.workspace.browse.folded;
+        if !folded.remove(Self::RECENTS_KEY) {
+            folded.insert(Self::RECENTS_KEY.into());
+        }
+        self.persist(cx);
+        self.invalidate_chrome(cx);
+        cx.notify();
+    }
+
+    /// The `recent` tabs the sidebar lists: all of them, or folded the one
+    /// on screen and those chosen with it.
+    pub(super) fn browse_shown_recents(&self, mut recent: Vec<i64>) -> Vec<i64> {
+        if self.browse_recents_folded() {
+            let browse = &self.workspace.browse;
+            recent.retain(|pane| browse.active == Some(*pane) || browse.selection.contains(pane));
+        }
+        recent
+    }
+
+    /// A project's pages and, apart from them, those agents opened, which
+    /// fold into one row. A single one stays with the rest.
+    pub(super) fn browse_agent_pages(&self, project: &BrowseProject) -> (Vec<i64>, Vec<i64>) {
+        let (agents, own): (Vec<i64>, Vec<i64>) = project.panes.iter().partition(|pane| {
+            (self.workspace.browser_panes.get(pane)).is_some_and(|state| state.opened_by.is_some())
+        });
+        if agents.len() < 2 {
+            return (project.panes.clone(), Vec::new());
+        }
+        (own, agents)
+    }
+
+    /// The `folded` entry that says a project's agent pages are listed.
+    fn browse_agents_key(project: &str) -> String {
+        format!("agents-open:{}", socode_core::files::path_key(project))
+    }
+
+    pub(super) fn browse_agents_open(&self, project: &str) -> bool {
+        (self.workspace.browse.folded).contains(&Self::browse_agents_key(project))
+    }
+
+    pub(super) fn browse_toggle_agents(&mut self, project: &str, cx: &mut Context<Self>) {
+        let key = Self::browse_agents_key(project);
+        let folded = &mut self.workspace.browse.folded;
+        if !folded.remove(&key) {
+            folded.insert(key);
+        }
+        self.persist(cx);
+        self.invalidate_chrome(cx);
+        cx.notify();
     }
 
     pub(super) fn browse_folded(&self, project: &str) -> bool {
@@ -759,6 +828,7 @@ impl Shell {
         let browse = &self.workspace.browse;
         self.workspace.browse.active = (browse.model.active_tab())
             .and_then(|tab| browse.pane_of(tab.id))
+            .or_else(|| browse.order().first().copied())
             .or_else(|| self.browse_entries().first().copied());
     }
 
@@ -1644,7 +1714,7 @@ impl Shell {
             items.push(MenuAction::new("move:pinned", "Pinned"));
         }
         if section != Some(BrowseSection::Today) {
-            items.push(MenuAction::new("move:today", "Today"));
+            items.push(MenuAction::new("move:today", "Recents"));
         }
         items.push(MenuAction::new("folder:new", "New Folder…"));
         for (id, path, _) in browse.folder_paths() {
@@ -1906,7 +1976,7 @@ impl Shell {
                 .into(),
             MenuAction::new("new-folder", "New Folder").into(),
             MenuItem::Separator,
-            MenuAction::new("clear", "Clear Today")
+            MenuAction::new("clear", "Clear Recents")
                 .disabled(browse.today().is_empty())
                 .into(),
         ];
@@ -2124,7 +2194,8 @@ impl Shell {
     /// Development hook, not a user feature: with `SOCODE_MODES_DEV=<file>`
     /// set, the app reads a command a script writes to the file, then
     /// removes it, and appends what it did to `<file>.log`:
-    /// `mode dev|browser`, `tab <url>`, `favorite`, `tint <name>`,
+    /// `mode dev|browser`, `theme light|dark`,
+    /// `tab <url>`, `favorite`, `tint <name>`,
     /// `hold <position>` (holds the rail mid-swipe, as fingers would),
     /// `release`, `compact on|off`, `onboarded` (closes a fresh data
     /// folder's onboarding), `tour`, `tour-next` (Help > Feature Tour and
@@ -2214,6 +2285,10 @@ impl Shell {
             "mode" => {
                 let mode = AppMode::from_id(arg).ok_or("unknown mode")?;
                 self.set_mode(mode, window, cx);
+            }
+            "theme" => {
+                self.workspace.preferences.theme = arg.to_string();
+                self.apply_preferences(cx);
             }
             "onboarded" => {
                 if self.onboarding.take().is_some() {
@@ -2528,6 +2603,167 @@ mod tests {
             .unwrap();
     }
 
+    #[gpui::test]
+    fn the_address_is_over_the_page_and_projects_sit_at_the_foot(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, session) = browse_window(cx);
+        let (own, agents) = window
+            .update(cx, |shell, window, cx| {
+                shell.open(session, window, cx);
+                let mut open = |url: &str| {
+                    shell.new_browser_pane(Some(url.into()), window, cx);
+                    shell.workspace.active.unwrap()
+                };
+                let own = open("https://own.test/");
+                let agents = [open("https://a.test/"), open("https://b.test/")];
+                for pane in agents {
+                    let state = shell.workspace.browser_panes.get_mut(&pane).unwrap();
+                    state.opened_by = Some(session);
+                }
+                shell.set_mode(AppMode::Browser, window, cx);
+                shell.browse_new_tab(Some("https://mine.test/".into()), None, true, window, cx);
+                (own, agents)
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let at = |visual: &mut gpui::VisualTestContext, id: &str| {
+            visual.debug_bounds(Box::leak(id.to_string().into_boxed_str()))
+        };
+        let sidebar = at(visual, "browse-sidebar").unwrap();
+        let address = at(visual, "browse-address").expect("the bar's address");
+        assert!(address.left() >= sidebar.right(), "{address:?} {sidebar:?}");
+        assert!(at(visual, "browse-copilot-toggle").unwrap().left() > address.right());
+        let tabs = at(visual, "browse-tabs").unwrap();
+        let projects = at(visual, "browse-projects").unwrap();
+        assert!(projects.top() >= tabs.bottom() - px(0.5));
+        assert!(projects.bottom() <= sidebar.bottom());
+        assert!(at(visual, &format!("browse-tab-{own}")).is_some());
+        // What agents opened is folded, and the keyboard walks what shows.
+        let listed = |visual: &mut gpui::VisualTestContext| {
+            window
+                .update(visual, |shell, _, _| {
+                    let entries = shell.browse_entries();
+                    assert!(entries.contains(&own));
+                    agents.iter().filter(|p| entries.contains(p)).count()
+                })
+                .unwrap()
+        };
+        assert!(at(visual, &format!("browse-tab-{}", agents[0])).is_none());
+        assert_eq!(listed(visual), 0);
+        let fold = at(visual, "browse-agents").unwrap();
+        visual.simulate_click(fold.center(), Default::default());
+        visual.run_until_parked();
+        assert!(at(visual, &format!("browse-tab-{}", agents[0])).is_some());
+        assert_eq!(listed(visual), 2);
+    }
+
+    #[gpui::test]
+    fn recents_fold_to_the_tab_on_screen(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _) = browse_window(cx);
+        let (a, b) = window
+            .update(cx, |shell, window, cx| {
+                shell.set_mode(AppMode::Browser, window, cx);
+                let mut open =
+                    |url: &str| shell.browse_new_tab(Some(url.into()), None, true, window, cx);
+                (open("https://a.test/"), open("https://b.test/"))
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let row = |visual: &mut gpui::VisualTestContext, pane: i64| {
+            visual
+                .debug_bounds(Box::leak(format!("browse-tab-{pane}").into_boxed_str()))
+                .is_some()
+        };
+        let press = |visual: &mut gpui::VisualTestContext, id: &'static str| {
+            let at = visual.debug_bounds(id).expect(id);
+            // The heading's own room is at its left, by its name.
+            visual.simulate_click(
+                gpui::point(at.left() + px(12.), at.center().y),
+                Default::default(),
+            );
+            visual.run_until_parked();
+        };
+        // Clear and + show without the pointer.
+        assert!(visual.debug_bounds("browse-clear-tabs").is_some());
+        assert!(row(visual, a) && row(visual, b));
+        press(visual, "browse-heading-recents");
+        assert!(!row(visual, a) && row(visual, b));
+        window
+            .update(visual, |shell, window, cx| {
+                // The keyboard walks what shows, and the fold is saved.
+                assert_eq!(shell.browse_entries(), [b]);
+                let saved = serde_json::to_string(&shell.workspace).unwrap();
+                assert!(saved.contains("recents-folded"));
+                // Another tab on screen takes the place.
+                shell.browse_select(a, window, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(row(visual, a) && !row(visual, b));
+        // + opens the Command Bar and leaves the fold.
+        press(visual, "browse-new-tab");
+        window
+            .update(visual, |shell, window, cx| {
+                assert!(shell.command_bar.is_some());
+                assert!(shell.browse_recents_folded());
+                shell.browse_close_command_bar(window, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        press(visual, "browse-heading-recents");
+        assert!(row(visual, a) && row(visual, b));
+    }
+
+    #[gpui::test]
+    fn a_narrow_page_keeps_its_bars_tools_in_reach(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, session) = browse_window(cx);
+        window
+            .update(cx, |shell, window, cx| {
+                shell.open(session, window, cx);
+                shell.set_mode(AppMode::Browser, window, cx);
+                shell.browse_new_tab(Some("https://own.test/".into()), None, true, window, cx);
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let mut check =
+            |width: f32, copilot: bool, shown: &[&'static str], left: &[&'static str]| {
+                window
+                    .update(visual, |shell, _, cx| {
+                        shell.workspace.browse.copilot.open = copilot;
+                        shell.invalidate_chrome(cx);
+                        cx.notify();
+                    })
+                    .unwrap();
+                visual.simulate_resize(gpui::size(px(width), px(700.)));
+                visual.run_until_parked();
+                let bar = visual.debug_bounds("browse-bar").unwrap();
+                for id in shown {
+                    let tool = visual.debug_bounds(id).expect(id);
+                    assert!(
+                        tool.left() >= bar.left() && tool.right() <= bar.right(),
+                        "{id} at {width}: {tool:?} in {bar:?}"
+                    );
+                }
+                for id in left {
+                    assert!(visual.debug_bounds(id).is_none(), "{id} at {width}");
+                }
+            };
+        let (layers, ask) = ("browse-layers-badge", "browse-copilot-toggle");
+        check(1500., true, &["browse-reload", layers, ask], &[]);
+        // The main window's least width, without and with the Copilot.
+        check(820., false, &["browse-site-controls", ask], &[]);
+        check(
+            820.,
+            true,
+            &["browse-back", "browse-address", "browse-site-controls"],
+            &[layers, ask, "browse-reload"],
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn the_extensions_menu_shows_without_hover_and_pins_and_manages(cx: &mut TestAppContext) {
@@ -2568,14 +2804,16 @@ mod tests {
             })
             .unwrap();
         visual.run_until_parked();
-        let field = visual.debug_bounds("browse-address").unwrap();
+        // On the bar over the page: the pinned ones (pinned until told
+        // otherwise), the puzzle button, then the page's own tools.
+        let bar = visual.debug_bounds("browse-bar").unwrap();
+        let address = visual.debug_bounds("browse-address").unwrap();
+        let pinned = visual.debug_bounds("browse-pinned-extensions").unwrap();
         let puzzle = (visual.debug_bounds("browser-extensions")).expect("shows without hover");
-        assert!(field.contains(&puzzle.center()));
-        // The buttons that show under the pointer leave it free.
-        let actions = visual.debug_bounds("browse-address-actions").unwrap();
-        assert!(actions.right() <= puzzle.left());
-        // Pinned until told otherwise.
-        assert!(visual.debug_bounds("browse-pinned-extensions").is_some());
+        let layers = visual.debug_bounds("browse-layers-badge").unwrap();
+        assert!(bar.contains(&pinned.center()) && bar.contains(&puzzle.center()));
+        assert!(address.right() <= pinned.left() && pinned.right() <= puzzle.left());
+        assert!(puzzle.right() <= layers.left());
         visual.simulate_click(puzzle.center(), Default::default());
         visual.run_until_parked();
         assert!(visual.debug_bounds("browser-extension-row-0").is_some());

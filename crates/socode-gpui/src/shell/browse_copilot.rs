@@ -33,7 +33,7 @@ const BUILT_IN_ACTIONS: [(&str, &str, &str); 5] = [
     (
         "Tidy tabs",
         "folder-tree",
-        "Tidy my Today tabs: put them into pinned folders by topic and archive duplicates and \
+        "Tidy my Recents tabs: put them into pinned folders by topic and archive duplicates and \
          ones I am clearly done with. Show me the plan first.",
     ),
     (
@@ -254,6 +254,16 @@ impl Shell {
         self.browse_copilot_start(cx);
         self.persist(cx);
         cx.notify();
+    }
+
+    /// How much of the window's width the panel takes: none while closed.
+    pub(super) fn browse_copilot_room(&self, viewport: f32) -> f32 {
+        let copilot = &self.workspace.browse.copilot;
+        if copilot.open {
+            panel_width(copilot.width, viewport) + HANDLE_WIDTH
+        } else {
+            0.
+        }
     }
 
     /// The panel beside Browser mode's page, while open.
@@ -677,7 +687,7 @@ impl Shell {
         window.focus(&input.focus_handle(cx), cx);
     }
 
-    /// The address field's Layers badge: the panel opens on the Layers.
+    /// The page bar's Layers button: the panel opens on the Layers.
     pub(super) fn browse_open_layers(&mut self, cx: &mut Context<Self>) {
         self.workspace.browse.copilot.open = true;
         self.browse_live.copilot_layers = true;
@@ -1500,14 +1510,14 @@ fn folder_key(segments: &[&str]) -> String {
 
 impl Shell {
     /// Where the page of `pane` sits in Browser mode's sidebar, for agents
-    /// (`PageInfo::place`): "Today", "Favorites", "Pinned" or
+    /// (`PageInfo::place`): "Recents", "Favorites", "Pinned" or
     /// "Pinned › Work / Docs", with " · split" in a Split View.
     pub(super) fn browse_place_label(&self, pane: i64) -> Option<String> {
         let browse = &self.workspace.browse;
         let tab = browse.tab_of(pane)?;
         let mut label = match browse.section(pane)? {
             crate::modes::BrowseSection::Favorites => "Favorites".to_owned(),
-            crate::modes::BrowseSection::Today => "Today".to_owned(),
+            crate::modes::BrowseSection::Today => "Recents".to_owned(),
             crate::modes::BrowseSection::Pinned => match browse.parent_folder(pane) {
                 Some(folder) => format!(
                     "Pinned › {}",
@@ -1615,7 +1625,7 @@ impl Shell {
                 }
                 let mut parts = Vec::new();
                 if archived > 0 {
-                    parts.push(format!("archived {} of Today", tabs_text(archived)));
+                    parts.push(format!("archived {} of Recents", tabs_text(archived)));
                 }
                 if unloaded > 0 {
                     parts.push(format!(
@@ -1657,7 +1667,7 @@ impl Shell {
                 let place = match to {
                     BrowseSection::Pinned => "Pinned",
                     BrowseSection::Favorites => "Favorites",
-                    BrowseSection::Today => "Today",
+                    BrowseSection::Today => "Recents",
                 };
                 format!("Moved {} to {place}.", tabs_text(moved))
             }

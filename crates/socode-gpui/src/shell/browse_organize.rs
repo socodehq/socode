@@ -898,7 +898,7 @@ impl Shell {
                 .submenu({
                     let mut items = vec![
                         MenuAction::new("move:pinned", "Pinned"),
-                        MenuAction::new("move:today", "Today"),
+                        MenuAction::new("move:today", "Recents"),
                     ];
                     items.extend(
                         (browse.folder_paths().into_iter())

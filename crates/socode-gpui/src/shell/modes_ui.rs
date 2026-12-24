@@ -10,8 +10,6 @@ use crate::modes::{AppMode, presence};
 use crate::modes::{BrowseSection, PinnedRow};
 use gpui::{AnimationExt, Hsla, ScrollWheelEvent, img, linear_color_stop, linear_gradient};
 
-/// What the sidebar's address field reads while no page is open.
-const BROWSE_ADDRESS_PLACEHOLDER: &str = "Search or enter address";
 /// The mode bar's height, its inset and its buttons' height.
 const BAR_HEIGHT: f32 = 26.;
 const BAR_INSET: f32 = 2.;
@@ -24,17 +22,23 @@ const COMPACT_BUTTON: f32 = 26.;
 /// Favourites per row at most, their tiles' height, gap and corners.
 const FAVORITE_COLUMNS: usize = 4;
 const FAVORITE_HEIGHT: f32 = 44.;
-const FAVORITE_GAP: f32 = 8.;
+const FAVORITE_GAP: f32 = 6.;
 const FAVORITE_RADIUS: f32 = 12.;
 /// A tab row's plate, its corners and the gap between rows (Arc's 36 on a
 /// 40 pitch).
-const ROW_HEIGHT: f32 = 36.;
-const ROW_RADIUS: f32 = 10.;
-const ROW_GAP: f32 = 3.;
+pub(super) const ROW_HEIGHT: f32 = 36.;
+pub(super) const ROW_RADIUS: f32 = 10.;
+pub(super) const ROW_GAP: f32 = 3.;
 /// A row's favicon.
-const ROW_ICON: f32 = 16.;
-/// The address field at the sidebar's top.
-const URL_HEIGHT: f32 = 36.;
+pub(super) const ROW_ICON: f32 = 16.;
+/// The browser's quieter inks: headings and secondary rows, then counts and
+/// chevrons.
+pub(super) fn quiet() -> Hsla {
+    content(if crate::theme::is_light() { 0.7 } else { 0.64 })
+}
+pub(super) fn faint() -> Hsla {
+    content(if crate::theme::is_light() { 0.6 } else { 0.52 })
+}
 /// The gap around Browser mode's page card.
 const CARD_GAP: f32 = 8.;
 
@@ -472,104 +476,12 @@ impl Shell {
         if compact {
             return self.browse_sidebar_compact(cx);
         }
-        let browse = &self.workspace.browse;
-        let tabs = |panes: &[i64]| -> Vec<BrowseTab> {
-            panes
-                .iter()
-                .filter_map(|pane| self.browse_tab(*pane, cx))
-                .collect()
-        };
-        let favorites = tabs(&browse.favorite_panes());
-
-        let today = tabs(&browse.today());
-        let projects = self.browse_projects();
-        self.browse_note_rows(&today, &projects, cx);
-        let mut list: Vec<AnyElement> = Vec::new();
-        self.browse_pinned_rows(&mut list, cx);
-        list.push(self.browse_divider(!today.is_empty(), cx));
-        list.push(self.browse_new_tab_row(cx));
-        for tab in today {
-            let pane = tab.pane;
-            let row = self.browse_row(tab, 0, cx);
-            list.push(self.browse_row_in(IconTarget::Tab(pane), row));
-        }
-        for project in projects {
-            list.push(self.browse_project_heading(&project, cx));
-            if !self.browse_folded(&project.path) {
-                for pane in project.panes {
-                    if let Some(tab) = self.browse_tab(pane, cx) {
-                        let row = self.browse_row(tab, 0, cx);
-                        list.push(self.browse_row_in(IconTarget::Tab(pane), row));
-                    }
-                }
-            }
-        }
-        div()
-            .id("browse-sidebar")
-            .debug_selector(|| "browse-sidebar".into())
-            .role(Role::Navigation)
-            .aria_label("Browser tabs")
-            .size_full()
-            .flex()
-            .flex_col()
-            .relative()
-            .pl(px(6.))
-            .pr(px(6.))
-            .pt(px(4.))
-            // A pull down from the list's top: the tabs slide down.
-            .children(self.browse_user_pull_slide(false))
-            .child(self.browse_address_field(cx))
-            .children(self.browse_pinned_extensions(cx))
-            .child(self.browse_favorites(favorites, cx))
-            .child(
-                div()
-                    .id("browse-tabs")
-                    .debug_selector(|| "browse-tabs".into())
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.browse_live.tabs_scroll)
-                    .pb_2()
-                    .flex()
-                    .flex_col()
-                    .gap(px(ROW_GAP))
-                    .children(list)
-                    // The room under the last row: the sidebar's menu.
-                    .child(
-                        div()
-                            .id("browse-sidebar-room")
-                            .flex_1()
-                            .min_h(px(40.))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_menu(
-                                        MenuTarget::BrowseSidebar,
-                                        Anchor::Point(event.position),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .on_drop(cx.listener(|this, dragged: &DraggedBrowseTab, _, cx| {
-                                this.browse_place(dragged.pane, BrowseSection::Today, None, cx)
-                            })),
-                    ),
-            )
-            .children(self.browse_media_card(cx))
-            // Who browses here, at the foot as Arc's profile and Spaces
-            // are, over the mode bar (shell/browse_users.rs).
-            .children(self.browse_user_card(cx))
-            // Pulled far enough: the users' panel over the sidebar.
-            .children(self.browse_user_picker(false))
-            .child(self.browse_user_pull_catcher(cx))
-            .into_any_element()
+        self.browse_sidebar_wide(cx)
     }
 
     /// The fill of the selected row and tile: a light plate over the
     /// sidebar's colour, as Arc's.
-    fn browse_selected_fill(&self) -> Hsla {
+    pub(super) fn browse_selected_fill(&self) -> Hsla {
         if crate::theme::is_light() {
             white(0.82)
         } else {
@@ -578,228 +490,12 @@ impl Shell {
     }
 
     /// A row's fill under the pointer.
-    fn browse_hover_fill() -> Hsla {
+    pub(super) fn browse_hover_fill() -> Hsla {
         if crate::theme::is_light() {
             black(0.055)
         } else {
             white(0.07)
         }
-    }
-
-    /// The pinned extensions' buttons, under the address field, while a tab
-    /// is open.
-    fn browse_pinned_extensions(&self, cx: &App) -> Option<AnyElement> {
-        let (page, _) = self.browser_pages.get(&self.workspace.browse.active?)?;
-        let buttons = page.read(cx).pinned_extensions();
-        (!buttons.is_empty()).then(|| {
-            div()
-                .id("browse-pinned-extensions")
-                .debug_selector(|| "browse-pinned-extensions".into())
-                .flex_shrink_0()
-                .mt(px(-4.))
-                .mb(px(8.))
-                .px(px(6.))
-                .flex()
-                .flex_wrap()
-                .gap(px(2.))
-                .children(buttons)
-                .into_any_element()
-        })
-    }
-
-    /// The address field, which reads as a search box (a glass, and
-    /// [`BROWSE_ADDRESS_PLACEHOLDER`] when no page is open): the page on
-    /// screen's site, which a click (or ⌘L) edits in the Command Bar; a
-    /// new tab's when nothing is open.
-    fn browse_address_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.workspace.browse.active;
-        let url = (active)
-            .and_then(|pane| self.browse_tab(pane, cx))
-            .map(|tab| tab.url)
-            .unwrap_or_default();
-        let host = host_of(&url);
-        let light = crate::theme::is_light();
-        let has_url = !url.is_empty();
-        // The page's toolbar lives here in Browser mode.
-        let page = (active)
-            .and_then(|pane| self.browser_pages.get(&pane))
-            .map(|(page, _)| page.clone());
-        let (status, extensions, actions, controls_open, field_anchor) = match page {
-            Some(page) => page.update(cx, |page, cx| {
-                (
-                    page.address_status(cx),
-                    page.extensions_button(cx),
-                    Some(page.address_actions(cx)),
-                    page.site_controls_open(),
-                    Some(page.address_field_probe()),
-                )
-            }),
-            None => (None, None, None, false, None),
-        };
-        // The buttons under the pointer leave the extensions button free.
-        let actions_right = if extensions.is_some() { 31. } else { 4. };
-        // The site's Layers that are on, for the badge.
-        let layers = if has_url {
-            (self.workspace.browse.model.active_user_profile().boosts)
-                .matching(&url)
-                .count()
-        } else {
-            0
-        };
-        // Opaque enough to hide the host's end under the buttons.
-        let strip = if light {
-            gpui::hsla(0., 0., 0.97, 1.)
-        } else {
-            gpui::hsla(0., 0., 0.17, 1.)
-        };
-        div()
-            .id("browse-address")
-            .debug_selector(|| "browse-address".into())
-            .role(Role::Button)
-            .aria_label(if has_url {
-                SharedString::from(format!("Address: {host}"))
-            } else {
-                BROWSE_ADDRESS_PLACEHOLDER.into()
-            })
-            .group("browse-address")
-            .relative()
-            .cursor_pointer()
-            .h(px(URL_HEIGHT))
-            .mb(px(10.))
-            .pl(px(12.))
-            .pr(px(5.))
-            .flex_shrink_0()
-            .rounded(px(12.))
-            .bg(if light { white(0.5) } else { white(0.07) })
-            .hover(|s| s.bg(if light { white(0.7) } else { white(0.1) }))
-            .flex()
-            .items_center()
-            .gap(px(7.))
-            .text_size(px(13.))
-            // A search box: the glass leads, brighter under the pointer.
-            .child(
-                div()
-                    .id("browse-address-search-icon")
-                    .debug_selector(|| "browse-address-search-icon".into())
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .text_color(content(if has_url { 0.32 } else { 0.45 }))
-                    .group_hover("browse-address", |s| s.text_color(content(0.7)))
-                    .child(icon("search", 13.)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(content(if has_url { 0.72 } else { 0.4 }))
-                    .child(if has_url {
-                        SharedString::from(host)
-                    } else {
-                        BROWSE_ADDRESS_PLACEHOLDER.into()
-                    }),
-            )
-            // Where the Site Control Center opens before its button is drawn.
-            .children(field_anchor)
-            // The agent using the page shows at all times,
-            // and "Fill as …", the picker and a download under way.
-            .children(status)
-            .children(extensions)
-            // Under the pointer (and while the Site Control Center is open),
-            // over the host's end: Copy URL and Site Controls, as SOCode's;
-            // the panel has what the page's toolbar had.
-            .when(has_url, |d| {
-                d.child(
-                    div()
-                        .id("browse-address-actions")
-                        .debug_selector(|| "browse-address-actions".into())
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right(px(actions_right))
-                        .pl(px(6.))
-                        .flex()
-                        .items_center()
-                        .gap(px(2.))
-                        .rounded(px(10.))
-                        .bg(strip)
-                        .when(!controls_open, |d| {
-                            d.invisible().group_hover("browse-address", |s| s.visible())
-                        })
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .id("browse-layers-badge")
-                                .debug_selector(|| "browse-layers-badge".into())
-                                .role(Role::Button)
-                                .aria_label(if layers > 0 {
-                                    SharedString::from(format!("Layers: {layers} on"))
-                                } else {
-                                    "Layers".into()
-                                })
-                                .flex_shrink_0()
-                                .h(px(24.))
-                                .px(px(5.))
-                                .gap(px(3.))
-                                .rounded(px(7.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|s| s.bg(content(0.08)))
-                                .child(icon("wand", 13.).text_color(if layers > 0 {
-                                    crate::theme::accent_color()
-                                } else {
-                                    content(0.5)
-                                }))
-                                .when(layers > 0, |d| {
-                                    d.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(content(0.7))
-                                            .child(layers.to_string()),
-                                    )
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.browse_open_layers(cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("browse-copy-url")
-                                .debug_selector(|| "browse-copy-url".into())
-                                .role(Role::Button)
-                                .aria_label("Copy URL")
-                                .flex_shrink_0()
-                                .size(px(24.))
-                                .rounded(px(7.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|s| s.bg(content(0.08)))
-                                .child(icon("copy", 13.).text_color(content(0.5)))
-                                .on_click({
-                                    let url = url.clone();
-                                    move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            url.clone(),
-                                        ));
-                                    }
-                                }),
-                        )
-                        .children(actions),
-                )
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let target = match this.workspace.browse.active {
-                    Some(pane) => super::command_bar::BarTarget::Current(pane),
-                    None => super::command_bar::BarTarget::NewTab,
-                };
-                this.browse_open_command_bar(target, window, cx);
-            }))
     }
 
     /// How the favourites lie: the most columns up to four, then the fewest
@@ -814,7 +510,11 @@ impl Shell {
 
     /// Favourites as a grid of icon tiles. With none, a strip that a tab
     /// dragged over offers to make a favourite.
-    fn browse_favorites(&self, favorites: Vec<BrowseTab>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn browse_favorites(
+        &self,
+        favorites: Vec<BrowseTab>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if favorites.is_empty() {
             return div()
                 .id("browse-favorites-drop")
@@ -883,8 +583,8 @@ impl Shell {
                             .cursor_pointer()
                             .flex_1()
                             .min_w_0()
-                            .h(px(FAVORITE_HEIGHT))
-                            .rounded(px(FAVORITE_RADIUS))
+                            .h(px(42.))
+                            .rounded(px(11.))
                             .border_1()
                             .border_color(if selected {
                                 mix(
@@ -993,127 +693,8 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The line between the pinned tabs and Today, with Clear at its end
-    /// while the pointer is over it. A Today tab dropped on it is pinned;
-    /// a pinned one goes back to Today.
-    fn browse_divider(&self, has_today: bool, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("browse-divider")
-            .debug_selector(|| "browse-divider".into())
-            .group("browse-divider")
-            .flex_shrink_0()
-            .h(px(22.))
-            .px(px(10.))
-            .relative()
-            .flex()
-            .items_center()
-            // The line runs the whole width, ending before Clear while it
-            // shows.
-            .child(
-                div()
-                    .flex_1()
-                    .h(px(1.))
-                    .bg(content(0.1))
-                    .when(has_today, |d| {
-                        d.group_hover("browse-divider", |s| s.mr(px(58.)))
-                    }),
-            )
-            .when(has_today, |d| {
-                d.child(
-                    div()
-                        .id("browse-clear-tabs")
-                        .debug_selector(|| "browse-clear-tabs".into())
-                        .role(Role::Button)
-                        .aria_label("Clear: close the tabs under the line")
-                        .cursor_pointer()
-                        .absolute()
-                        .right(px(6.))
-                        .invisible()
-                        .group_hover("browse-divider", |s| s.visible())
-                        .px_1p5()
-                        .h(px(18.))
-                        .rounded_sm()
-                        .flex()
-                        .items_center()
-                        .gap(px(3.))
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(content(0.45))
-                        .hover(|s| s.bg(content(0.08)).text_color(content(0.9)))
-                        .child("↓")
-                        .child("Clear")
-                        .on_click(cx.listener(|this, _, window, cx| this.browse_clear(window, cx))),
-                )
-            })
-            .drag_over::<DraggedBrowseTab>(|style, _, _, _| style.bg(content(0.06)).rounded(px(6.)))
-            .drag_over::<DraggedBrowseFolder>(|style, _, _, _| {
-                style.bg(content(0.06)).rounded(px(6.))
-            })
-            .on_drop(cx.listener(|this, dragged: &DraggedBrowseFolder, _, cx| {
-                cx.stop_propagation();
-                this.browse_move_folder(dragged.id, PinSpot::End, cx)
-            }))
-            .on_drop(cx.listener(|this, dragged: &DraggedBrowseTab, _, cx| {
-                cx.stop_propagation();
-                let section = match this.workspace.browse.section(dragged.pane) {
-                    Some(BrowseSection::Today) => BrowseSection::Pinned,
-                    _ => BrowseSection::Today,
-                };
-                this.browse_place(dragged.pane, section, None, cx)
-            }))
-            .into_any_element()
-    }
-
-    /// "+ New Tab", the first row under the line: new tabs open under it.
-    fn browse_new_tab_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let hover = Self::browse_hover_fill();
-        div()
-            .id("browse-new-tab")
-            .debug_selector(|| "browse-new-tab".into())
-            .role(Role::Button)
-            .aria_label("New Tab")
-            .group("browse-new-tab")
-            .cursor_pointer()
-            .flex_shrink_0()
-            .h(px(ROW_HEIGHT))
-            .px(px(10.))
-            .rounded(px(ROW_RADIUS))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .text_size(px(13.5))
-            .text_color(content(0.5))
-            .hover(move |s| s.bg(hover).text_color(content(0.85)))
-            .child(
-                div()
-                    .size(px(ROW_ICON))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon("plus", 15.).text_color(content(0.35))),
-            )
-            .child(div().flex_1().child("New Tab"))
-            .child(
-                div()
-                    .invisible()
-                    .group_hover("browse-new-tab", |s| s.visible())
-                    .text_size(px(11.))
-                    .text_color(content(0.35))
-                    .child(format!("{MOD}T")),
-            )
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.browse_open_command_bar(super::command_bar::BarTarget::NewTab, window, cx);
-            }))
-            .drag_over::<DraggedBrowseTab>(|style, _, _, _| style.bg(content(0.06)))
-            .on_drop(cx.listener(|this, dragged: &DraggedBrowseTab, _, cx| {
-                cx.stop_propagation();
-                this.browse_place(dragged.pane, BrowseSection::Today, None, cx)
-            }))
-            .into_any_element()
-    }
-
     /// A project's heading over its pages, which it folds away.
-    fn browse_project_heading(
+    pub(super) fn browse_project_heading(
         &self,
         project: &super::modes::BrowseProject,
         cx: &mut Context<Self>,
@@ -1130,6 +711,15 @@ impl Shell {
         let target = key.clone();
         let panes = project.panes.clone();
         let hover = Self::browse_hover_fill();
+        let chevron = icon(
+            if folded {
+                "chevron-right"
+            } else {
+                "chevron-down"
+            },
+            12.,
+        )
+        .text_color(faint());
         div()
             .id(SharedString::from(format!("browse-project-{key}")))
             .debug_selector(move || {
@@ -1141,17 +731,16 @@ impl Shell {
             .group("browse-project")
             .cursor_pointer()
             .flex_shrink_0()
-            .mt(px(8.))
-            .h(px(30.))
+            .h(px(34.))
             .px(px(10.))
             .rounded(px(ROW_RADIUS))
             .flex()
             .items_center()
             .gap(px(10.))
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(content(0.5))
-            .hover(move |s| s.bg(hover).text_color(content(0.85)))
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(content(1.))
+            .hover(move |s| s.bg(hover))
             .child(
                 div()
                     .size(px(ROW_ICON))
@@ -1160,24 +749,20 @@ impl Shell {
                     .justify_center()
                     .child(self.project_mark(&path, 14.)),
             )
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(content(0.3))
-                    .child(count.to_string()),
-            )
-            .child(
-                icon(
-                    if folded {
-                        "chevron-right"
-                    } else {
-                        "chevron-down"
-                    },
-                    12.,
+            // The chevron follows the name; the count only says what a folded
+            // project hides.
+            .child(div().min_w_0().truncate().child(label))
+            .child(chevron.ml(px(-4.)))
+            .child(div().flex_1())
+            .when(folded, |d| {
+                d.child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(faint())
+                        .child(count.to_string()),
                 )
-                .text_color(content(0.3)),
-            )
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.browse_toggle_fold(&path, cx)))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .drag_over::<DraggedBrowseProject>(|style, _, _, _| style.bg(content(0.08)))
@@ -1216,7 +801,12 @@ impl Shell {
     /// One tab: its icon, title (and, away from its pinned address, the
     /// site it is on), sound, and a close button under the pointer. A
     /// pinned tab's or favourite's button puts it away (−) instead.
-    fn browse_row(&self, tab: BrowseTab, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn browse_row(
+        &self,
+        tab: BrowseTab,
+        depth: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if let Some(panes) = self.browse_split_of(tab.pane) {
             return self.browse_split_row(tab.pane, panes, depth, cx);
         }
@@ -1282,7 +872,7 @@ impl Shell {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(13.5))
+                                    .text_size(px(13.))
                                     .line_height(px(17.))
                                     .font_weight(if selected {
                                         FontWeight::MEDIUM
@@ -1433,7 +1023,7 @@ impl Shell {
 
     /// The pinned tabs' rows: tabs, and folders with their entries under
     /// them while open. A closed folder still shows the tab on screen.
-    fn browse_pinned_rows(&self, out: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+    pub(super) fn browse_pinned_rows(&self, out: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
         for row in self.workspace.browse.pinned_rows() {
             match row {
                 PinnedRow::Tab { pane, depth } => {
@@ -1457,7 +1047,7 @@ impl Shell {
 
     /// Notes which rows the sidebar shows now: those it did not show in
     /// its last frame (a new tab, a folder's tabs as it opens) fade in.
-    fn browse_note_rows(
+    pub(super) fn browse_note_rows(
         &mut self,
         today: &[BrowseTab],
         projects: &[super::modes::BrowseProject],
@@ -1496,7 +1086,7 @@ impl Shell {
     }
 
     /// `row`, fading in while it is new to the sidebar.
-    fn browse_row_in(&self, key: IconTarget, row: AnyElement) -> AnyElement {
+    pub(super) fn browse_row_in(&self, key: IconTarget, row: AnyElement) -> AnyElement {
         if !self.browse_live.fresh_rows.contains_key(&key) {
             return row;
         }
@@ -1574,7 +1164,7 @@ impl Shell {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.5))
+                        .text_size(px(13.))
                         .text_color(content(0.78))
                         .child(name.clone()),
                 )
@@ -1971,7 +1561,6 @@ impl Shell {
                 }
             }
         }
-        let in_sidebar = !self.browse_rail_compact();
         let pages: Vec<(i64, Entity<crate::browser::BrowserPage>)> = (panes.iter())
             .filter_map(|pane| Some((*pane, self.browser_page(*pane, cx)?)))
             .collect();
@@ -1988,13 +1577,30 @@ impl Shell {
             .flatten();
             page.update(cx, |page, cx| {
                 page.set_peek_host(peek_host);
-                if page.nav_in_sidebar != in_sidebar {
-                    page.nav_in_sidebar = in_sidebar;
+                // The bar over the page has its toolbar's buttons.
+                if !page.nav_in_sidebar {
+                    page.nav_in_sidebar = true;
                     cx.notify();
                 }
+                page.ensure_tone(cx);
             });
         }
         let split = pages.len() > 1;
+        // What the bar over the page has to fit in: a Split View's also runs
+        // over the Copilot.
+        let viewport = f32::from(window.viewport_size().width);
+        let mut bar_room = viewport - self.browse_rail_width() - CARD_GAP;
+        if !split {
+            bar_room -= self.browse_copilot_room(viewport);
+        }
+        // A Split View's one bar is over its cards and serves the pane in use.
+        let split_bar = split
+            .then(|| {
+                let pane = self.workspace.browse.active?;
+                let page = pages.iter().find(|(id, _)| *id == pane)?.1.clone();
+                Some(self.browse_page_bar(pane, &page, true, bar_room, cx))
+            })
+            .flatten();
         let active = self.workspace.browse.active;
         let ring = self.workspace.browse.active_tint().swatch();
         let frames = self.browse_live.pane_frames.clone();
@@ -2010,7 +1616,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .rounded(px(10.))
+                .rounded(px(12.))
                 .border_1()
                 .border_color(content(0.09))
                 // Opaque: the wash stays around the card, not in it.
@@ -2060,6 +1666,7 @@ impl Shell {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .child(self.browse_page_bar(pane, &page, false, bar_room, cx))
                     .child(page)
                     .into_any_element();
                 cards.push(card("browse-card".into(), Some(pane), body));
@@ -2143,6 +1750,7 @@ impl Shell {
                     .right_0()
                     .h(px(top)),
             )
+            .children(split_bar)
             .child(
                 div()
                     .flex_1()
@@ -2313,79 +1921,6 @@ impl Shell {
         } else {
             48.
         }
-    }
-
-    /// The rail's header in Browser mode: the traffic lights' room, the
-    /// sidebar toggle and, at the sidebar's far edge, the page on screen's
-    /// Back, Forward and Reload, as Arc's.
-    pub(super) fn browse_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let compact = self.browse_rail_compact();
-        let page = (self.workspace.browse.active)
-            .and_then(|pane| self.browser_pages.get(&pane))
-            .map(|(page, _)| page.clone());
-        let (back, forward, loading) = page.as_ref().map_or((false, false, false), |page| {
-            let page = page.read(cx);
-            (page.can_go_back(), page.can_go_forward(), page.loading())
-        });
-        let has_page = page.is_some();
-        let nav = |id: &'static str, label: &'static str, path: &'static str, enabled: bool| {
-            icon_button_enabled(id, label, path, enabled)
-                .size(px(28.))
-                .rounded(px(7.))
-                .debug_selector(move || id.into())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        };
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .h(px(TITLE_BAR_HEIGHT))
-            .when(!compact, |d| d.w(px(self.browse_rail_width())).pr(px(8.)))
-            .flex()
-            .items_center()
-            .child(
-                titlebar_drag_area()
-                    .w(px(self.traffic_lights()))
-                    .h_full()
-                    .flex_shrink_0(),
-            )
-            .child(self.sidebar_toggle(cx))
-            .when(!compact, |d| {
-                d.child(titlebar_drag_area().flex_1().h_full())
-                    .child(
-                        nav("browse-back", "Back", "arrow-left-2", back).on_click(
-                            cx.listener(|this, _, _, cx| this.browse_history_step(true, cx)),
-                        ),
-                    )
-                    .child(
-                        nav("browse-forward", "Forward", "arrow-right-2", forward).on_click(
-                            cx.listener(|this, _, _, cx| this.browse_history_step(false, cx)),
-                        ),
-                    )
-                    .child(
-                        nav(
-                            "browse-reload",
-                            if loading { "Stop" } else { "Reload" },
-                            if loading { "x" } else { "refresh-cw" },
-                            has_page,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some((page, _)) = (this.workspace.browse.active)
-                                .and_then(|p| this.browser_pages.get(&p))
-                            {
-                                page.clone().update(cx, |page, _| page.reload_or_stop());
-                            }
-                        })),
-                    )
-                    .child(
-                        nav("browse-copilot-toggle", "Copilot", "sparkles", true)
-                            .when(self.workspace.browse.copilot.open, |d| d.bg(content(0.1)))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_browse_copilot(window, cx)
-                            })),
-                    )
-            })
-            .into_any_element()
     }
 
     /// Browser mode in a layout without the project rail: the browser's

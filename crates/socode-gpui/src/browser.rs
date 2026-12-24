@@ -62,6 +62,7 @@ pub(crate) mod passwords;
 /// Signing in as the browser user: Google's bar, and its email to fill.
 mod sign_in;
 mod suggest;
+mod tone;
 /// Protected media sites in WebKit instead of Chromium.
 pub(crate) mod webkit;
 
@@ -679,9 +680,13 @@ pub(crate) struct BrowserPage {
     /// A blank tab's page.
     new_tab: new_tab::NewTab,
     suggest: suggest::Suggestions,
-    /// Back, forward and reload live in Browser mode's sidebar while the
-    /// page shows there: the toolbar leaves them out. The shell sets it.
+    /// The page shows in Browser mode, whose own chrome has the toolbar's
+    /// buttons: the page leaves its toolbar out. The shell sets it.
     pub(crate) nav_in_sidebar: bool,
+    /// The colour at the page's top, as 0xRRGGBB, and the address and theme
+    /// (light or not) it was last asked at (`browser/tone.rs`).
+    pub(crate) tone: Option<u32>,
+    tone_read: Option<(String, bool)>,
     /// The shell draws the page's popovers (Browser mode's child window):
     /// the page leaves them out. The shell sets it.
     pub(crate) popovers_elsewhere: bool,
@@ -805,6 +810,8 @@ impl BrowserPage {
             new_tab: Default::default(),
             suggest: Default::default(),
             nav_in_sidebar: false,
+            tone: None,
+            tone_read: None,
             popovers_elsewhere: false,
             site_controls: Default::default(),
             capture: None,
@@ -1021,6 +1028,7 @@ impl BrowserPage {
                     self.snapshot_when_settled(cx);
                     self.restore_scroll();
                     self.load_ended(cx);
+                    self.read_tone(cx);
                     self.check_sign_in(cx);
                 }
             }
@@ -1504,8 +1512,8 @@ impl BrowserPage {
                             .on_click(cx.listener(|this, _, _, cx| this.set_zoom(100, cx))),
                     )
                 })
-                .children(self.pinned_extensions())
-                .children(self.extensions_button(cx))
+                .children(self.pinned_extensions(None))
+                .children(self.extensions_button(None, cx))
                 .child(self.grab_button(ready, cx))
                 .child(
                     icon_button_enabled("browser-devtools", "DevTools", "code", ready)
@@ -1517,23 +1525,10 @@ impl BrowserPage {
         ]
     }
 
-    /// Browser mode draws no toolbar: under the pointer the sidebar's
-    /// address field shows Copy URL (the shell's) and the Site Controls
-    /// button, as SOCode's; the toolbar's other buttons are in the Site
-    /// Control Center (`browser/site_controls.rs`).
-    pub(crate) fn address_actions(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .child(self.site_controls_button(cx))
-            .into_any_element()
-    }
-
-    /// What the sidebar's address field always shows: the agent using the
-    /// page, "Not secure", the picker while it is up, and the downloads
-    /// while one is coming. "Fill as …" is not among them: it shows under
-    /// the focused sign-in field, in the page (`browser_passwords.rs`).
+    /// What Browser mode's bar shows beside the address: the agent using the
+    /// page, "Not secure" and the picker while it is up. "Fill as …" is not
+    /// among them: it shows under the focused sign-in field, in the page
+    /// (`browser_passwords.rs`).
     pub(crate) fn address_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let presence = self.presence_bar(cx);
         let unsafe_ = matches!(
@@ -1546,10 +1541,7 @@ impl BrowserPage {
         let grab = self
             .picking()
             .then(|| self.grab_button(ready, cx).into_any_element());
-        let downloads = (self.downloads_shown_in_field())
-            .then(|| self.downloads_button(cx))
-            .flatten();
-        if presence.is_none() && unsafe_.is_none() && grab.is_none() && downloads.is_none() {
+        if presence.is_none() && unsafe_.is_none() && grab.is_none() {
             return None;
         }
         Some(
@@ -1559,10 +1551,25 @@ impl BrowserPage {
                 .gap(px(2.))
                 .children(unsafe_)
                 .children(grab)
-                .children(downloads)
                 .children(presence)
                 .into_any_element(),
         )
+    }
+
+    /// For a button of the shell's that opens the page's downloads: where
+    /// the list hangs, and whether it is open. `None` with nothing to list.
+    pub(crate) fn downloads_place(&self) -> Option<(AnyElement, bool)> {
+        (!self.downloads.is_empty()).then(|| {
+            (
+                self.downloads_anchor.probe().into_any_element(),
+                self.downloads_open,
+            )
+        })
+    }
+
+    pub(crate) fn toggle_downloads(&mut self, cx: &mut Context<Self>) {
+        self.downloads_open = !self.downloads_open;
+        cx.notify();
     }
 
     /// ⌥⌘U: the page's source in a new tab beside it, which takes the
@@ -2374,8 +2381,8 @@ impl Render for BrowserPage {
             .size_full()
             .flex()
             .flex_col()
-            // In Browser mode the sidebar holds the toolbar's address and
-            // buttons (`address_actions`).
+            // In Browser mode the shell's bar over the page has the toolbar's
+            // address and buttons (`shell/browse_layout.rs`).
             .when(!self.nav_in_sidebar, |d| d.child(self.toolbar(cx)))
             .children(self.developer_bar(cx))
             .children(self.find_bar(cx))

@@ -75,26 +75,25 @@ Settings cover every mode. Picking a mode closes them.
 The rail becomes the browser's sidebar, laid out as Arc's (measures from
 ilo's Arc parity checklist), and the page sits on an inset card:
 
-- **Header**: the sidebar toggle, then the page on screen's **Back**,
-  **Forward** and **Reload** (Stop while loading) at the sidebar's far edge.
-  While they are there the page's own toolbar leaves them out
-  (`BrowserPage::nav_in_sidebar`); in a Dev pane or beside the narrow rail
-  the toolbar has them.
-- **Address field**: a search box at the top of the sidebar: a magnifying
-  glass (brighter under the pointer), then the page's site without `www.`,
-  or "Search or enter address" while no page is open. A click (or ⌘L)
-  opens the Command Bar on it; Copy URL shows under the pointer.
+- **Header**: the sidebar toggle, the browser user on screen by name (a
+  click opens the users' menu, §Browser users) and a search button that
+  opens the Command Bar for a new tab.
 - **Favourites**: icon tiles, at most 12, four to a row at most and spread
   evenly (5 as 3 + 2, 7 as 4 + 3). A double click goes back to the
-  favourite's address. With none, a tab dragged under the address field
-  makes one.
-- **Pinned tabs**: rows above the divider, kept across quits.
-- **The divider**, with **Clear** under the pointer: it sends the Today
-  tabs but the one on screen to the archive. A Today tab dropped on it is pinned; a pinned
-  tab or favourite dropped on it goes back to Today.
-- **+ New Tab**, then **Today**: the other tabs, newest first.
-- **Projects**: every project's browser pages, under the project's name and
-  mark, folding away. Pages an agent opened carry a robot badge.
+  favourite's address. With none, a tab dragged under the header makes
+  one.
+- **Pinned**: the pinned tabs and folders under their heading, kept across
+  quits.
+- **Recents**: the other tabs, newest first (`BrowseSection::Today` in the
+  code). A click on its heading folds it to the tab on screen, saved with
+  the workspace. At the heading's end **Clear** sends the tabs but the one on
+  screen to the archive and **+** opens the Command Bar for a new tab. A
+  recent tab dropped on the heading is pinned; a pinned tab or favourite
+  dropped on it goes back to Recents.
+- **Projects**, at the sidebar's foot with a scroll of its own (at most 52%
+  of the height): every project's browser pages, under the project's name
+  and mark, folding away one by one or all at once. Pages an agent opened
+  are folded in one row that counts them.
 
 Rows are 36 points tall on a 39 pitch, with the favicon, the title and,
 under the pointer, the close button. The selected row is a light plate over
@@ -112,21 +111,20 @@ URL** returns, **Replace Pinned URL with Current** keeps the new address.
 ⌘W, the row's − and a middle click put a pinned tab or favourite away: it
 goes back to its pinned address and its page unloads; its place stays.
 **Delete Tab** in its menu removes it. A link it opens goes to the top of
-Today.
+Recents.
 
-Drag a tab onto a tile, a pinned row or a Today row to put it there, onto
-**+ New Tab** or the empty room under the list for the top of Today.
+Drag a tab onto a tile, a pinned row or a Recents row to put it there, onto
+the empty room under the list for the top of Recents.
 
 ### Command Bar
 
-⌘T, **+ New Tab** and the sidebar's menu open the Command Bar over the page;
-⌘L and a click on the sidebar's address open it on the address, with the
+⌘T, the **+** of Recents and the sidebar's menu open the Command Bar over the page;
+⌘L and a click on the bar's address (§The bar over the page) open it on the address, with the
 page's address chosen (`shell/command_bar.rs`). The address is typed there:
-in Browser mode the page's toolbar has no address field, only the site's
-button, the password key and its tools.
+the bar only shows the page's site.
 
 It lists (`browse_command::rows`): a sum's answer (Enter copies
-it), the commands the words name (best five: Pin Tab, Clear Today, Undo,
+it), the commands the words name (best five: Pin Tab, Clear Recents, Undo,
 Find in Page, Send to Chat, Switch to Dev Mode, …), the address typed (a
 local address such as `localhost:5173` is never searched), the open tabs
 that match (**Switch to Tab**: the browser user on screen's, then the
@@ -157,7 +155,7 @@ In Browser mode it draws in the overlay window, over the live page
   (`dismiss_suggestion`). The first time they show, a note under the bar
   says what is sent, with **Search Settings…** and **Dismiss**
   (`notice_dismissed`); the ⓘ in the field shows it again.
-- **Look**, as SOCode's: 764 points wide (420 on the sidebar's address),
+- **Look**, as SOCode's: 764 points wide,
   its field 18-point semibold in a 64-point band, 46-point rows with a
   24-point icon tile (a page's favicon, a command's glyph on a faint tile),
   the hint at the right (Switch to Tab, the tab's place, Copy) and an arrow
@@ -194,30 +192,40 @@ without icons, the chosen row blue with white ink, submenus alike. A
 tab's menu: Copy Link (⇧⌘C) · Share › · Rename… · Reset Name · Change
 Icon… · Reset Icon · Mute ·
 Edit Pinned Page › (pinned tabs and favourites) · Add Split View (⌃⇧=) /
-Open in Split View · Duplicate (⌥D) · Move to › (Favorites, Pinned, Today,
+Open in Split View · Duplicate (⌥D) · Move to › (Favorites, Pinned, Recents,
 New Folder…, each folder) · Send to Chat · Show in Dev Mode (a project's
 page) · Remove Favorite / Remove Pin / Archive Tab and Archive Tabs Below.
 
-### No toolbar
+### The bar over the page
 
-In Browser mode a page has no toolbar. Back, forward and reload are in the
-sidebar's header; the address is typed in the Command Bar. Under the
-pointer the end of the sidebar's address field shows, as SOCode's, Copy URL
-and Site Controls (`BrowserPage::address_actions`), which opens the Site
-Control Center: the toolbar's other buttons (the site's details,
-passwords, history, zoom, extensions, Grab, DevTools, downloads) are there.
-The address field shows at all times (`BrowserPage::address_status`) the
+In Browser mode a page has no toolbar of its own but a 44-point bar on its
+card (`Shell::browse_page_bar`, `shell/browse_layout.rs`): **Back**,
+**Forward**, **Reload** (Stop while loading) and the page's site without
+`www.`, which opens the Command Bar on the address; at the far end the
+downloads, the pinned extensions and the puzzle button, **Layers** (a dot
+while one is on for the site), **Split View**, **Site Controls** and
+**Ask**, which opens the Copilot. The Site Control Center has the rest: the
+site's details, passwords, history, zoom, Grab and DevTools.
+
+The bar takes the colour at the page's top edge (`browser/tone.rs`), and its
+ink is near black or near white, whichever reads better on it. A narrow page
+leaves out Layers, Split View and Ask's word (`BAR_NARROW`), then Forward,
+Reload, the pinned extensions and, with the Copilot open, Ask (`BAR_TIGHT`). A Split View
+has one bar over all its panes, on the frame's colour, for the pane in use.
+
+After the address the bar shows at all times (`BrowserPage::address_status`) the
 agent using the page, "Not secure" on a page without a
-trusted connection, "Fill as …" while a sign-in field has the focus
-, the picker while Grab is on, and the downloads while one is coming.
+trusted connection, "Fill as …" while a sign-in field has the focus and
+the picker while Grab is on.
 A page in Developer Mode has SOCode's developer bar over it instead.
 
-The puzzle button at the field's end (`browser/extensions_menu.rs`) shows at
-all times while a tab is open: its menu lists the enabled extensions. A
+The puzzle button (`browser/extensions_menu.rs`) shows at all times while a
+tab is open: its menu lists the enabled extensions. A
 press on one opens its popup, the pin beside it shows or hides its button in
-the row under the field, and **Manage Extensions** opens Settings → Browser
+the bar before the puzzle, and **Manage Extensions** opens Settings → Browser
 at the installed ones. Extensions are pinned until unpinned
-(`extensions.json`). In Dev mode the page's toolbar has the pinned buttons
+(`extensions.json`); the ones a narrow bar has no room for stay in the menu.
+In Dev mode the page's toolbar has the pinned buttons
 and the puzzle button. A popup opened from the menu waits until the child
 window is gone (`Shell::after_browse_overlay`), which would take the
 keyboard from it.
@@ -225,7 +233,7 @@ keyboard from it.
 ### Site Control Center
 
 As SOCode's (`browser/site_controls.rs`): a 236-point panel under the
-address field's Site Controls button, also opened by the Command Bar's
+bar's Site Controls button, also opened by the Command Bar's
 **Site Controls** and the developer bar's first button. From the top:
 
 - Tiles: **Capture**, **Grab** (an element for an agent),
@@ -328,9 +336,9 @@ window of its own, without the sidebar (`shell/browse_little.rs`). Its
 46-point header holds the traffic lights, Back, Forward and Reload, the
 page's site (the window drags by it) with **Copy URL** (⇧⌘C), and **Open in
 Browser** (⌘O). ⌘O moves the page, keeping it and its history, into Browser
-mode as the first Today tab, as Peek's ⌘O does; the main window comes
+mode as the first Recents tab, as Peek's ⌘O does; the main window comes
 forward. Closing the window (⌘W, its close button) drops the page and
-archives nothing. A link the page opens in a new tab goes to Today.
+archives nothing. A link the page opens in a new tab goes to Recents.
 
 The page is a browser pane of the shell's with no owner, as Browser mode's
 own tabs (`BrowseState::little` keeps it from being pruned and is not
@@ -355,7 +363,7 @@ without its subdomains). It sends the link to:
 
 | Target | Opens |
 | --- | --- |
-| Browser mode | A tab at the top of Today, on screen |
+| Browser mode | A tab at the top of Recents, on screen |
 | A project | A browser page of that project (a project gone from the workspace: the clicked window's) |
 | Little window | A new Little window |
 | System browser | The user's own browser |
@@ -391,9 +399,9 @@ Each model tab, of every user, shows in a browser pane (`BrowseState::panes`);
 tabs that went, after every change to the model, so switching users closes
 and reloads nothing.
 
-- **⌘W** on a Today tab, **Clear** and **Close Tabs Below** send tabs to the
+- **⌘W** on a Recents tab, **Clear** and **Close Tabs Below** send tabs to the
   archive; **⇧⌘T** brings back the last one the user on screen archived.
-- Today tabs unseen for 12 hours go to the archive on their own; the page on
+- Recents tabs unseen for 12 hours go to the archive on their own; the page on
   screen and pages playing sound stay.
 - **⌘Z / ⇧⌘Z** (outside the page, whose own editing keys win) undo and redo
   the sidebar's changes: closing, clearing, pinning, moving, folders.
@@ -433,14 +441,14 @@ and reloads nothing.
 
 | Where | Items |
 | --- | --- |
-| Today tab | Copy Link · Copy Link as Markdown · Mute — Add to Favorites (⌘D) · Pin Tab · Duplicate Tab — Send to Chat — Close Tab (⌘W) · Close Tabs Below · Close Other Tabs |
+| Recents tab | Copy Link · Copy Link as Markdown · Mute — Add to Favorites (⌘D) · Pin Tab · Duplicate Tab — Send to Chat — Close Tab (⌘W) · Close Tabs Below · Close Other Tabs |
 | Pinned tab | Back to Pinned URL · Replace Pinned URL with Current — the copy items — Add to Favorites · Unpin Tab · Duplicate — Send to Chat — Close Tab (unloads) · Delete Tab |
 | Favourite | Back to / Replace Favorite URL — the copy items — Remove from Favorites · Pin Tab · Duplicate — Send to Chat — Close Tab (unloads) · Delete Tab |
 | A project's page | the copy items — Duplicate — Send to Chat · Show in Dev Mode — Close Tab |
-| Today, pinned, favourite (also) | Add to Folder › (New Folder, each folder by path) · Rename… · Reset Name · Change Icon… · Reset Icon |
+| Recents, pinned, favourite (also) | Add to Folder › (New Folder, each folder by path) · Rename… · Reset Name · Change Icon… · Reset Icon |
 | Folder | Rename Folder… · Change Icon… · Reset Icon · New Folder Inside — Copy All Links · Copy All Links as Markdown · Paste URL as New Tab — Close All Tabs (unloads) · Delete Folder |
 | Rows chosen together | Copy Links · Copy Links as Markdown — Pin / Unpin Tabs · Add to Folder › — Close N Tabs |
-| The empty room | New Tab · Reopen Closed Tab · New Folder — Clear Today |
+| The empty room | New Tab · Reopen Closed Tab · New Folder — Clear Recents |
 
 The window's live agents stay in the sidebar's card beneath the list, so a
 working agent is always in view.
@@ -450,7 +458,7 @@ working agent is always in view.
 | Keys | Action |
 | --- | --- |
 | ⌘T | Command Bar for a new tab |
-| ⌘W | Today tab to the archive; pinned tab or favourite home and unloaded (a project's page closes in its project) |
+| ⌘W | Recents tab to the archive; pinned tab or favourite home and unloaded (a project's page closes in its project) |
 | ⇧⌘T | The tab archived last comes back |
 | ⌘Z / ⇧⌘Z | Undo / redo the sidebar's last change (outside the page) |
 | ⌃Tab, ⇧⌘], ⌥⌘↓ / ⌃⇧Tab, ⇧⌘[, ⌥⌘↑ | Next / previous tab |
@@ -470,7 +478,7 @@ has the keyboard are resolved the same way (`shell/shortcuts.rs`).
 ### DevTools
 
 As SOCode's (`browser/devtools.rs`), in both modes; in Browser mode they are
-reached from the sidebar address field's DevTools button, the keys and the
+reached from the Site Control Center's DevTools button, the keys and the
 Command Bar.
 
 | Command | Keys | What it does |
@@ -564,19 +572,16 @@ sign-ins, passwords, history and extension data are deleted from the Mac
 first one no user has, unless chosen) and, if typed, an email; Settings
 does not open its sign-in.
 
-**The user card** sits at the foot of Browser mode's sidebar, under the
-media card and over the mode bar, as Arc keeps its profile and
-Spaces at the foot (`Shell::browse_user_card`, `shell/browse_users.rs`):
-the user's initial on its colour, its name and its email, or a muted "Add
-email". Each user's sidebar has its own, so the card slides with the rail
-between users. A click opens a menu over it (in the child window,
+**The user's name** heads Browser mode's sidebar (`Shell::browse_header`,
+`shell/browse_layout.rs`). A click opens a menu under it (in the child
+window,
 §Overlays): the users, the one on screen checked (picking one shows it) ·
 **Sign in to Gmail** / **Outlook** (the user's mail sign-in with the
 address filled in, when it has an email) · **Add Email…** / **Edit
 Email…** · **Passwords…** (Settings → Browser → Saved passwords, showing
 that user's logins) · **New Browser User…** · **Manage Users…** (this
 group). The
-email and the new user open the rail's form over the card; the email form
+email and the new user open the rail's form by the name; the email form
 has the address alone, and Save with it empty forgets it.
 
 Settings only asks: it emits `SettingsEvent::BrowserUser` naming the user by
@@ -680,7 +685,7 @@ sends the address to a site before the user clicks (`browser/sign_in.rs`).
   `login.live.com` with the hint. **Not now** works as on Google's.
 - **Other sites' sign-in forms.** When a user name field the password
   watcher recognises gets the focus on a site with no saved login, the
-  address field shows "Fill as <email>" where "Fill as …" shows for saved
+  page's bar shows "Fill as <email>" where "Fill as …" shows for saved
   logins, but only in a sign-in form (`sign_in::sign_in_form`): the field's
   form (or, outside any form, the document's formless fields) has a
   password field, shown or not (a two-step sign-in hides it); the field

@@ -40,7 +40,7 @@ pub struct PageInfo {
     /// An agent keeps it visible to itself while it is out of sight
     /// ([`Page::keep_visible`]).
     pub kept_visible: bool,
-    /// Where the page sits in Browser mode's sidebar ("Today", "Pinned",
+    /// Where the page sits in Browser mode's sidebar ("Recents", "Pinned",
     /// "Pinned › Work › Docs", "Favorites"), with " · split" when it shares
     /// a Split View; `None` outside Browser mode.
     pub place: Option<String>,

@@ -138,7 +138,7 @@ fn the_toolbar_shows_one_button_per_extension_with_an_action(cx: &mut TestAppCon
     cx.update(|_| {
         use crate::browser::extensions::toolbar;
         let profile = socode_cef::Profile::Default;
-        assert!(toolbar::pinned_buttons(&profile, 1).is_empty());
+        assert!(toolbar::pinned_buttons(&profile, 1, None).is_empty());
         assert_eq!(toolbar::buttons(&profile, 1).len(), 1);
         let rows = toolbar::menu_rows(&profile, 1);
         assert_eq!(rows.len(), 1);

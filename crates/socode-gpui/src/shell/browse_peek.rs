@@ -91,9 +91,9 @@ pub(super) struct BrowseLive {
     /// mode bar, which it opens over (`shell/browse_users.rs`).
     pub(super) user_form: Option<super::browse_users::UserForm>,
     pub(super) user_anchor: AnchorSlot,
-    /// The user card at the sidebar's foot, which its menu and the email
+    /// The user's name in the sidebar's header, which its menu and the email
     /// form open over.
-    pub(super) user_card_anchor: AnchorSlot,
+    pub(super) user_name_anchor: AnchorSlot,
     /// The user on screen's tab list, scrolled: a pull down from its top
     /// opens the users' panel (`shell/browse_users.rs`, "Pulling down").
     pub(super) tabs_scroll: gpui::ScrollHandle,

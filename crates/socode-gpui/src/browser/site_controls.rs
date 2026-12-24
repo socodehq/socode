@@ -1,5 +1,5 @@
 //! Browser mode's Site Control Center (docs/native/modes.md §Site Control
-//! Center), as SOCode's: one panel under the address field's Site Controls
+//! Center), as SOCode's: one panel under the page bar's Site Controls
 //! button for what the page's toolbar had. Tiles first (Capture, Grab,
 //! History, DevTools), then the page's zoom, its downloads and the site's
 //! saved passwords, the extensions' actions, the site's Settings (each
@@ -30,9 +30,9 @@ pub(crate) struct SiteControls {
     open: bool,
     /// More's list is out.
     more: bool,
-    /// The address field's Site Controls button, as last drawn.
+    /// The bar's Site Controls button, as last drawn.
     button: AnchorSlot,
-    /// The address field, for when its button was not drawn yet (opened from
+    /// The bar's place for it, for when the button was not drawn yet (opened from
     /// the Command Bar).
     field: AnchorSlot,
     /// The developer bar's button.
@@ -84,13 +84,13 @@ impl BrowserPage {
         self.site_controls.open
     }
 
-    /// Goes in the address field: where the panel opens when its button
+    /// Goes in the page's bar: where the panel opens when its button
     /// has not been drawn.
     pub(crate) fn address_field_probe(&self) -> AnyElement {
         self.site_controls.field.probe().into_any_element()
     }
 
-    /// Opens the panel under the address field's button, or closes it.
+    /// Opens the panel under the bar's button, or closes it.
     pub(crate) fn toggle_site_controls(&mut self, cx: &mut Context<Self>) {
         let at = (self.site_controls.button.get()).or_else(|| self.site_controls.field.get());
         self.toggle_site_controls_at(at, cx);
@@ -237,26 +237,6 @@ impl BrowserPage {
         .collect()
     }
 
-    /// The address field's Site Controls button.
-    pub(super) fn site_controls_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .relative()
-            .flex_shrink_0()
-            .child(self.site_controls.button.probe())
-            .child(
-                icon_button("browse-site-controls", "Site Controls", "sliders")
-                    .debug_selector(|| "browse-site-controls".into())
-                    .size(px(24.))
-                    .when(self.site_controls.open, |b| b.bg(content(0.1)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_site_controls(cx);
-                    })),
-            )
-            .into_any_element()
-    }
-
     /// The panel, under its button.
     fn site_controls_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.site_controls.open {
@@ -352,7 +332,7 @@ impl BrowserPage {
                 .on_click(cx.listener(|this, _, _, cx| {
                     let at = this.controls_anchor();
                     this.close_site_controls(cx);
-                    if at.is_some() && !this.downloads_shown_in_field() {
+                    if at.is_some() && this.downloads_anchor.get().is_none() {
                         this.downloads_anchor.set(at);
                     }
                     this.downloads_open = true;
@@ -536,12 +516,6 @@ impl BrowserPage {
                 )
                 .into_any_element(),
         )
-    }
-
-    /// Whether the address field shows the downloads button itself (while
-    /// something downloads), which its list opens under.
-    pub(super) fn downloads_shown_in_field(&self) -> bool {
-        (self.downloads.iter()).any(|d| d.state == socode_cef::DownloadState::InProgress)
     }
 
     /// The zoom row: −, the percentage (a press goes back to 100%), +.
