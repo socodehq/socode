@@ -159,6 +159,8 @@ impl FileEditor {
         self.close_document(cx);
         let root = self.extensions.doc.root.clone();
         self.path = path.clone();
+        // Its Git state is another path's too: the next check reads both.
+        self.disk_stamp = None;
         self.input
             .update(cx, |input, _| input.set_editor_path(path.clone()));
         let doc = Rc::new(DocumentInfo::new(&path, root));

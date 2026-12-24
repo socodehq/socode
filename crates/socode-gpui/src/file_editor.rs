@@ -12,8 +12,14 @@ use gpui::{
     ImageFormat, ImageSource, KeyBinding, ObjectFit, PromptLevel, RenderImage, Role, SharedString,
     Subscription, Task, Window, actions, div, img, prelude::*, px, rgb,
 };
-use socode_core::files::document::{self, Document, TextDocument};
+use socode_core::files::document::{self, Document, FileStamp, TextDocument};
 use std::{path::PathBuf, sync::Arc, time::Duration};
+
+/// How often a visible editor checks its file on disk.
+const FILE_POLL: Duration = Duration::from_secs(2);
+/// A watched checkout's Git state is still read this often, in case an event
+/// went missing.
+const GIT_REPAIR: Duration = Duration::from_secs(30);
 
 mod chrome;
 mod context_menu;
@@ -293,6 +299,7 @@ pub(crate) struct FileEditor {
     match_offset: usize,
     match_text: SharedString,
     document: Option<TextDocument>,
+    disk_stamp: Option<FileStamp>,
     image: Option<Arc<Image>>,
     media: Option<Entity<media::MediaPreview>>,
     media_events: Option<Subscription>,
@@ -322,7 +329,7 @@ pub(crate) struct FileEditor {
     plugin_editor: Option<plugin_editor::PluginEditor>,
     plugin_view: bool,
     _subscriptions: Vec<Subscription>,
-    _poll: Task<()>,
+    poll: Option<Task<()>>,
 }
 impl EventEmitter<FileEvent> for FileEditor {}
 impl Focusable for FileEditor {
@@ -399,8 +406,8 @@ impl FileEditor {
             cx.subscribe(&goto, |this, _, _: &input::Submitted, cx| {
                 this.go_to_line(cx)
             }),
-            cx.subscribe(&git, |this, _, _: &GitChanged, cx| {
-                if this.visible {
+            cx.subscribe(&git, |this, git, _: &GitChanged, cx| {
+                if this.visible && git.read(cx).project() == this.cwd {
                     this.refresh_git(cx);
                 }
             }),
@@ -412,22 +419,6 @@ impl FileEditor {
                 cx.notify();
             }),
         ];
-        let poll = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(2)).await;
-                if this
-                    .update(cx, |this, cx| {
-                        if this.visible && !this.saving {
-                            this.load(false, cx);
-                            this.refresh_git(cx);
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
         cx.on_release(|this, cx| {
             if let Some(image) = this.svg_preview.take() {
                 cx.drop_image(image, None);
@@ -473,6 +464,7 @@ impl FileEditor {
             match_offset: 0,
             match_text: SharedString::default(),
             document: None,
+            disk_stamp: None,
             image: None,
             media: None,
             media_events: None,
@@ -494,7 +486,7 @@ impl FileEditor {
             navigation: None,
             reported_caret: None,
             _subscriptions: subscriptions,
-            _poll: poll,
+            poll: None,
         }
     }
     pub(crate) fn navigate(&mut self, line: usize, column: usize, cx: &mut Context<Self>) {
@@ -572,6 +564,7 @@ impl FileEditor {
         let was = self.visible;
         self.visible = visible;
         if !visible {
+            self.poll = None;
             self.code_menu = None;
         }
         if let Some(media) = &self.media {
@@ -580,7 +573,39 @@ impl FileEditor {
         if visible && !was {
             self.load(false, cx);
             self.refresh_git(cx);
+            self.start_polling(cx);
         }
+    }
+    fn start_polling(&mut self, cx: &mut Context<Self>) {
+        self.poll = Some(cx.spawn(async move |this, cx| {
+            let mut elapsed = Duration::ZERO;
+            loop {
+                cx.background_executor().timer(FILE_POLL).await;
+                elapsed += FILE_POLL;
+                if this
+                    .update(cx, |this, cx| {
+                        if this.saving {
+                            return;
+                        }
+                        // A stage or commit leaves the file as it is. The
+                        // project's Git status reports those, but only for
+                        // the checkout it watches, so another one's file is
+                        // read here while the app is in front.
+                        let unwatched =
+                            cx.active_window().is_some() && !this.git.read(cx).watches(&this.cwd);
+                        let git_due = unwatched || elapsed >= GIT_REPAIR;
+                        this.load_document(false, !git_due, cx);
+                        if git_due {
+                            this.refresh_git(cx);
+                            elapsed = Duration::ZERO;
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
     }
     fn is_markdown(&self) -> bool {
         matches!(
@@ -591,24 +616,47 @@ impl FileEditor {
         )
     }
     fn load(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.load_document(force, false, cx);
+    }
+    /// Reads the file unless it is as last read. `update_git` reads its Git
+    /// state again too when the file changed.
+    fn load_document(&mut self, force: bool, update_git: bool, cx: &mut Context<Self>) {
         if self.loading || self.saving {
             return;
         }
         // A file an editor of bytes opens (a PNG with a drawing in it) is
         // read as bytes: as an image document it could not be saved.
         if self.opens_as_bytes(cx) {
+            self.disk_stamp = None;
             self.load_plugin_bytes(force, cx);
             return;
         }
         self.loading = true;
         let path = PathBuf::from(&self.path);
-        let work = cx
-            .background_executor()
-            .spawn(async move { document::read_document(&path).and_then(media::prepare_document) });
+        let previous = self.disk_stamp;
+        // A version kept off the screen by unsaved edits loads once they are
+        // undone, so it is read until then.
+        let skip_unchanged = !force && !self.disk_changed;
+        let work = cx.background_executor().spawn(async move {
+            // Taken before the read: a write in between shows as a change.
+            let stamp = document::file_stamp(&path);
+            if skip_unchanged && stamp.is_some() && stamp == previous {
+                return None;
+            }
+            let result = document::read_document(&path).and_then(media::prepare_document);
+            Some((stamp, result))
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
+                let Some((stamp, result)) = result else {
+                    return;
+                };
+                this.disk_stamp = stamp.filter(|_| result.is_ok());
+                if update_git && this.visible && stamp != previous {
+                    this.refresh_git(cx);
+                }
                 match result {
                     Ok(Document::Text(doc)) => {
                         if !force
@@ -825,13 +873,7 @@ impl FileEditor {
             return;
         };
         let work = cx.background_executor().spawn(async move {
-            let files = socode_core::scm::diff_files(&cwd).ok()?;
-            let staged = files
-                .files
-                .iter()
-                .find(|f| f.relative == relative)
-                .is_some_and(|f| f.staged && !f.unstaged);
-            let diff = socode_core::scm::file_diff(&cwd, &relative, staged).ok()?;
+            let (diff, staged) = socode_core::scm::editor_file_diff(&cwd, &relative).ok()?;
             (!diff.binary && !diff.too_large).then(|| {
                 (
                     diff.original.replace("\r\n", "\n").replace('\r', "\n"),
@@ -1844,12 +1886,22 @@ mod tests {
             })
             .unwrap();
         git(&["add", "."]);
+        cx.executor().advance_clock(FILE_POLL);
+        finish_analysis(cx);
         window
-            .update(cx, |view, _, cx| view.refresh_git(cx))
+            .update(cx, |view, _, _| {
+                assert!(!view.git_staged, "an unchanged file skips the Git poll");
+            })
+            .unwrap();
+        window
+            .update(cx, |view, _, cx| {
+                view.git.update(cx, |_, cx| cx.emit(GitChanged));
+            })
             .unwrap();
         finish_analysis(cx);
         window
             .update(cx, |view, _, _| {
+                assert!(view.git_staged);
                 assert_eq!(
                     view.git_original.as_deref(),
                     Some(base),
@@ -1858,9 +1910,7 @@ mod tests {
             })
             .unwrap();
         std::fs::write(&path, "const value = 2;\n").unwrap();
-        window
-            .update(cx, |view, _, cx| view.refresh_git(cx))
-            .unwrap();
+        cx.executor().advance_clock(FILE_POLL);
         finish_analysis(cx);
         window
             .update(cx, |view, _, cx| {
@@ -1870,7 +1920,19 @@ mod tests {
                     "mixed staged/unstaged changes compare to the index"
                 );
                 assert_eq!(view.input.read(cx).editor_analysis().changes.len(), 1);
+                assert!(!view.git_staged);
             })
+            .unwrap();
+        // Nothing watches this checkout, so with the app in front the check
+        // of the file reads its Git state too.
+        window.update(cx, |_, w, _| w.activate_window()).unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.active_window().is_some()));
+        git(&["add", "."]);
+        cx.executor().advance_clock(FILE_POLL);
+        finish_analysis(cx);
+        window
+            .update(cx, |view, _, _| assert!(view.git_staged))
             .unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -2855,8 +2917,12 @@ mod tests {
             })
             .unwrap();
         cx.run_until_parked();
-        std::fs::write(&path, "external\n").unwrap();
-        window.update(cx, |e, _, cx| e.load(false, cx)).unwrap();
+        let replacement = path.with_extension("swap");
+        std::fs::write(&replacement, "external\n").unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        window
+            .update(cx, |e, _, cx| e.set_visible(true, cx))
+            .unwrap();
         cx.run_until_parked();
         window
             .update(cx, |e, _, cx| {
@@ -2874,6 +2940,26 @@ mod tests {
             })
             .unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "external\n");
+        // With the draft undone, the next check shows what is on disk, though
+        // the file has not changed since the check that reported it.
+        window
+            .update(cx, |e, w, cx| {
+                let saved = e.document.as_ref().unwrap().text.clone();
+                e.input.update(cx, |i, cx| {
+                    i.select_range(0..i.content.len(), cx);
+                    i.replace_text_in_range(None, &saved, w, cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(FILE_POLL);
+        cx.run_until_parked();
+        window
+            .update(cx, |e, _, cx| {
+                assert!(!e.dirty && !e.disk_changed);
+                assert_eq!(e.input.read(cx).content.as_ref(), "external\n");
+            })
+            .unwrap();
         std::fs::write(&path, include_bytes!("../assets/socode.png")).unwrap();
         window.update(cx, |e, _, cx| e.load(true, cx)).unwrap();
         cx.run_until_parked();
