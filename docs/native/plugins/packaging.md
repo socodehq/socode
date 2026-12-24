@@ -171,7 +171,7 @@ the plugins:
 | `plugins.consent.<key>` | the approved fingerprint |
 | `plugins.devFolders` | `[{ "path", "approvedPath" }]`: development folders |
 | `plugins.modePins` | `[{ "slot", "mode" }]` |
-| `plugins.tools.<key>` | per-project enablement of the plugin's agent tools and MCP servers |
+| `plugins.projectDisabled.<project>` | `["<key>", …]`: plugins turned off in that project only; `<project>` is the main checkout's path |
 | `plugins.keepWarm.<key>` | `false` when the user chose "stop when hidden" for the plugin's mode (default: keep warm) |
 | `plugins.settings.<key>` | the plugin's declared settings (global scope) |
 | `plugins.updatePolicy` | `manual` or `auto` (later, with the catalog) |
@@ -179,6 +179,20 @@ the plugins:
 A plugin's state is `disabled` if its key is in `plugins.disabled`, else
 `approved` if `plugins.consent.<key>` equals its current fingerprint, else
 `needs review`.
+
+**Off in one project.** A plugin that is on may be turned off in single
+projects (Plugins → Installed, or its `⋯` menu). There it adds nothing: no
+editors, commands, shortcuts, buttons, new-file templates, modes, panels,
+status items, editor providers, language servers, agent tools, skills or MCP
+servers; its hooks do not run for that project's sessions and files, it gets
+no events from it, and `workspace.readContext` answers `{ "project": "" }`
+while the project is focused. A plugin that `requires` it is off there too.
+Worktrees and folders inside a repository follow the main checkout; a hook of
+an agent session goes by the project the session started in, not by where the
+agent went with `cd`. Themes belong to the whole app and stay, so a plugin
+with nothing but themes has no such switch. The worker keeps running for the
+other projects. An agent session picks a change up at its next turn. This decides where a plugin shows up; it is not a
+sandbox, and what the plugin may reach is still what its access says.
 
 ## 6. Sources
 

@@ -158,7 +158,7 @@ mod tests {
 
     /// The release after the newest tag when the tables were derived;
     /// raise it with each release.
-    const NEXT_RELEASE: &str = "0.1.22";
+    const NEXT_RELEASE: &str = "0.1.23";
 
     fn manifest(engine: &str, capabilities: &str, contributes: &str) -> Manifest {
         Manifest::parse(&format!(

@@ -156,11 +156,16 @@ fn handle(call: Call, cx: &mut App) {
             let payload = input["payload"].clone();
             // `plugin dev hook` names one plugin; Claude's hook runs them all.
             let plugin = input["plugin"].as_str().map(str::to_owned);
+            let project = input["project"].as_str().map(str::to_owned);
             let _ = std::thread::Builder::new()
                 .name("plugin-hook".into())
                 .spawn(move || {
-                    let decision =
-                        socode_core::plugin_hooks::run_for(&hook, payload, plugin.as_deref());
+                    let decision = socode_core::plugin_hooks::run_for(
+                        &hook,
+                        payload,
+                        plugin.as_deref(),
+                        project.as_deref(),
+                    );
                     let _ = reply.send(socode_core::plugin_hooks::door_answer(&decision));
                 });
         }
@@ -186,6 +191,7 @@ fn status(key: &str, cx: &App) -> Value {
         "key": key,
         "state": plugin.state,
         "active": plugin.active(),
+        "offInProjects": socode_core::plugin_scope::projects_without(key),
         "tier": plugin.manifest().map(|m| m.execution.as_str()),
         "version": plugin.manifest().map(|m| m.version.clone()),
         "devFolder": plugin.dev_folder(),

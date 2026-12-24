@@ -428,6 +428,25 @@ impl PluginsView {
             }))
             .into_any_element();
         }
+        if let Some((project, name)) =
+            super::installed::off_in_project(key).filter(|(project, _)| {
+                socode_core::plugin_scope::projects_without(key).contains(project)
+            })
+        {
+            return button(
+                id,
+                format!("Turn on in {name}"),
+                Look::Primary,
+                true,
+                true,
+                ink,
+            )
+            .debug_selector(|| "plugin-turn-on-here".into())
+            .on_click(cx.listener(move |_, _, _, cx| {
+                crate::plugins::set_off_in(owned.clone(), project.clone(), false, cx)
+            }))
+            .into_any_element();
+        }
         if let Some((theme, title)) = first_theme(plugin) {
             let used = current_theme(cx) == theme;
             return button(

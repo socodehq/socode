@@ -660,8 +660,8 @@ P0, to do (smaller follow-ups):
 
 - [ ] Plugin skills listed in Settings → Skills; Codex sessions (no
       per-session skill option yet).
-- [ ] Plugin MCP servers for ACP providers, and a per-project on/off switch
-      in Settings → MCP.
+- [ ] Plugin MCP servers for ACP providers. (The per-project switch is per
+      plugin: packaging.md §5.)
 - [ ] `keybindings` to a plugin's own commands and `when: view:<id>` (need
       workers and views, P2–P3).
 

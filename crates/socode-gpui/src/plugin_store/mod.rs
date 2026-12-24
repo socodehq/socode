@@ -22,6 +22,7 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, Render,
     Role, ScrollHandle, SharedString, Subscription, Task, Window, canvas, div, prelude::*, px,
 };
+use socode_core::plugin_scope;
 use socode_core::plugins::socode_plugins::catalog::{Compatibility, Host, Risk, select, types};
 
 use crate::inbox::document::InboxDocument;
@@ -396,6 +397,18 @@ impl PluginsView {
                         .into(),
                 );
             }
+            if let Some((project, name)) = installed::switchable(plugin) {
+                let off = installed::off_in_project(key).is_some();
+                let own = plugin_scope::projects_without(key).contains(&project);
+                let label = format!("Turn {} in {name}", if off { "on" } else { "off" });
+                items.push(
+                    MenuAction::new("project", label)
+                        .icon("folder")
+                        // Off only because one it needs is.
+                        .disabled(off && !own)
+                        .into(),
+                );
+            }
             if !items.is_empty() && listed {
                 items.push(MenuItem::Separator);
             }
@@ -448,6 +461,12 @@ impl PluginsView {
             "logs" => self.open_sheet(Sheet::Logs(key), window, cx),
             "versions" => self.open_sheet(Sheet::Versions(key), window, cx),
             "uninstall" => self.open_sheet(Sheet::Uninstall(key), window, cx),
+            "project" => {
+                if let Some((project, _)) = crate::plugins::project_here() {
+                    let off = installed::off_in_project(&key).is_some();
+                    crate::plugins::set_off_in(key, project, !off, cx);
+                }
+            }
             "restart" => {
                 let name = crate::plugin_workers::plugin_name(&key, cx);
                 let this = cx.weak_entity();

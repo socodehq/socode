@@ -357,7 +357,8 @@ command with `--approve spf1-…`. The MCP tools have no approve parameter.
 **Mutating agent tools ask every time.** An `agentTools` entry without
 `"readOnly": true` asks the user on each call, like `browser_eval`, with the
 plugin name, tool name and arguments. A read-only tool runs without asking.
-The user can turn off a plugin's tools per project.
+The user can turn off a plugin, its tools included, per project
+(packaging.md §5).
 
 ## 12. Audit log
 

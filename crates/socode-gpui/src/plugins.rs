@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use gpui::{App, Global};
 use serde_json::Value;
+use socode_core::plugin_scope;
 use socode_core::plugins::{
     self, LoadedTheme, Plugin, SettingValues,
     socode_plugins::{
@@ -323,10 +324,33 @@ pub(crate) struct Alias {
     pub action: String,
 }
 
+/// The plugins that are off in the focused project.
+pub(crate) fn off_here() -> std::sync::Arc<BTreeSet<String>> {
+    crate::plugin_workers::current_project()
+        .map(|project| plugin_scope::off_at(&project))
+        .unwrap_or_default()
+}
+
+/// The focused project's own folder (a worktree's main checkout) and name,
+/// as the per-project switches mean it.
+pub(crate) fn project_here() -> Option<(String, String)> {
+    let project = plugin_scope::project_of(&crate::plugin_workers::current_project()?)?;
+    let name = crate::open_projects::project_name(&project);
+    Some((project, name))
+}
+
+/// Turns `key` off or on again in `project` only.
+pub(crate) fn set_off_in(key: String, project: String, off: bool, cx: &mut App) {
+    change(cx, move |store| {
+        plugin_scope::set_off(store, &key, &project, off)
+    });
+}
+
 impl Plugins {
-    /// Shortcuts of active plugins, in plugin order (first installed first).
+    /// Shortcuts of the plugins active in the focused project, in plugin
+    /// order (first installed first).
     pub(crate) fn bindings(&self) -> Vec<Binding> {
-        self.active()
+        self.active_at(None)
             .flat_map(|(key, manifest)| {
                 manifest
                     .contributes
@@ -346,9 +370,9 @@ impl Plugins {
             .collect()
     }
 
-    /// Command palette aliases of active plugins.
+    /// Command palette aliases of the plugins active in the focused project.
     pub(crate) fn aliases(&self) -> Vec<Alias> {
-        self.active()
+        self.active_at(None)
             .flat_map(|(key, manifest)| {
                 manifest.contributes.commands.iter().filter_map(move |c| {
                     Some(Alias {
@@ -363,9 +387,10 @@ impl Plugins {
             .collect()
     }
 
-    /// Commands active script and native plugins run in their workers.
+    /// Commands the script and native plugins active in the focused project
+    /// run in their workers.
     pub(crate) fn handler_commands(&self) -> Vec<HandlerCommand> {
-        self.active()
+        self.active_at(None)
             .filter(|(_, m)| m.execution.has_worker())
             .flat_map(|(key, manifest)| {
                 manifest
@@ -383,11 +408,12 @@ impl Plugins {
             .collect()
     }
 
-    /// New-file templates of active plugins.
+    /// New-file templates of the plugins active in the focused project.
     pub(crate) fn new_files(&self) -> Vec<NewFile> {
+        let off = off_here();
         self.list
             .iter()
-            .filter(|p| p.active())
+            .filter(|p| p.active() && !off.contains(p.key()))
             .filter_map(|p| Some((p, p.manifest()?)))
             .flat_map(|(plugin, manifest)| {
                 manifest.contributes.new_files.iter().map(move |f| NewFile {
@@ -423,7 +449,7 @@ impl Plugins {
             .to_string_lossy()
             .to_lowercase();
         let mut best: Option<(usize, EditorChoice)> = None;
-        for (key, manifest) in self.active() {
+        for (key, manifest) in self.active_at(Some(path)) {
             for editor in &manifest.contributes.custom_editors {
                 if (editor.priority == EditorPriority::Default) != default {
                     continue;
@@ -464,6 +490,16 @@ impl Plugins {
             .iter()
             .filter(|p| p.active())
             .filter_map(|p| Some((p.key(), p.manifest()?)))
+    }
+
+    /// [`Self::active`] without the plugins that are off in the project
+    /// `place` (a folder or file) is in; the focused project for `None`.
+    pub(crate) fn active_at(
+        &self,
+        place: Option<&str>,
+    ) -> impl Iterator<Item = (&str, &socode_core::plugins::socode_plugins::Manifest)> {
+        let off = place.map_or_else(off_here, plugin_scope::off_at);
+        self.active().filter(move |(key, _)| !off.contains(*key))
     }
 }
 
@@ -513,6 +549,7 @@ fn reload_with(verify: Verify, cx: &mut App) {
             })
             .collect();
         let (themes, mut problems) = plugins::themes(&list);
+        plugin_scope::publish(stored.off_in.clone(), &list);
         // Skills and MCP servers reach agents started from now on.
         if let Err(error) = plugins::publish_agent_contributions(&stored.data_dir, &list) {
             problems.push(format!("agent skills and MCP servers: {error}"));

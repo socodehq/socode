@@ -31,7 +31,7 @@ fn missing_servers(call: &Call, path: &Path) -> Vec<String> {
     };
     let toolchain = call.context.toolchain();
     lsp::Registry::builtin()
-        .for_language(language)
+        .for_place(language, &call.context.checkout)
         .filter(|spec| {
             let root = lsp::registry::find_root(path, &call.context.checkout, spec.root_markers);
             spec.resolve(&toolchain, None, &root).is_none()

@@ -190,6 +190,7 @@ impl Shell {
     }
 
     pub(super) fn plugins_menu(&self, cx: &mut App) -> Vec<MenuItem> {
+        let off = crate::plugins::off_here();
         let mut plugins: Vec<(String, String, String)> = (cx
             .try_global::<crate::plugins::Plugins>())
         .map_or(&[][..], |p| &p.list)
@@ -197,6 +198,8 @@ impl Shell {
         .map(|p| {
             let state = if attention(p).is_some() {
                 "Needs attention".into()
+            } else if p.active() && off.contains(p.key()) {
+                "Off here".into()
             } else if p.active() {
                 p.manifest().map_or_else(String::new, |m| m.version.clone())
             } else {

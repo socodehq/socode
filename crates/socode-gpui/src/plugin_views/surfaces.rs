@@ -93,10 +93,25 @@ struct Entry {
     /// Its plugin is loaded and on, and runs a worker (or the panel is an
     /// HTML page, which needs none).
     available: bool,
+    /// It would be available, but the user turned its plugin off in the
+    /// focused project.
+    off_here: bool,
     /// A mode that draws its own rail (`modes[].sidebar`).
     sidebar: bool,
     /// Its plugin is in the list at all (on or off).
     installed: bool,
+}
+
+impl Entry {
+    /// Why it cannot be shown, when it cannot.
+    fn missing(&self) -> Option<&'static str> {
+        match self {
+            e if e.available => None,
+            e if e.off_here => Some("Turned off in this project"),
+            e if e.installed => Some("Turned off"),
+            _ => Some("Not installed"),
+        }
+    }
 }
 
 static REGISTRY: LazyLock<RwLock<Vec<Entry>>> = LazyLock::new(Default::default);
@@ -131,6 +146,7 @@ fn intern(id: &str, kind: Kind) -> Option<u32> {
         icon: FALLBACK_ICON,
         plugin: key,
         available: false,
+        off_here: false,
         installed: false,
         sidebar: false,
     });
@@ -196,11 +212,7 @@ impl PluginModeId {
 
     /// Why it cannot be shown, when it cannot.
     pub(crate) fn missing(self) -> Option<&'static str> {
-        match self.entry() {
-            Some(e) if e.available => None,
-            Some(e) if e.installed => Some("Turned off"),
-            _ => Some("Not installed"),
-        }
+        self.entry().map_or(Some("Not installed"), |e| e.missing())
     }
 }
 
@@ -256,11 +268,8 @@ pub(crate) fn entered(id: PluginModeId, window: &mut Window, cx: &mut App) {
 /// Switches the window to `id` (pinned or not).
 fn open_mode(id: PluginModeId, window: &mut Window, cx: &mut App) {
     if !id.available() {
-        crate::code_shell::context::notice(
-            format!("{} is not available: its plugin is off.", id.title()),
-            window,
-            cx,
-        );
+        let text = missing_text(id.title(), id.missing());
+        crate::code_shell::context::notice(text, window, cx);
         return;
     }
     crate::code_shell::with_shell(window, cx, |shell, window, cx| {
@@ -384,11 +393,13 @@ fn placeholder(text: String) -> AnyElement {
 }
 
 /// "Launchpad is not installed", for a contribution whose plugin is gone.
-fn missing_text(title: &str, installed: bool) -> String {
-    if installed {
-        format!("{title} is not available: its plugin is turned off.")
-    } else {
-        format!("{title} is not installed.")
+fn missing_text(title: &str, why: Option<&str>) -> String {
+    match why {
+        Some("Turned off") => format!("{title} is not available: its plugin is turned off."),
+        Some("Turned off in this project") => {
+            format!("{title} is not available: its plugin is turned off in this project.")
+        }
+        _ => format!("{title} is not installed."),
     }
 }
 
@@ -411,7 +422,7 @@ pub(crate) fn open_contribution(
         return Err(format!("{key} has no mode or panel \"{contribution}\""));
     };
     if !entry.available {
-        return Err(missing_text(entry.title, entry.installed));
+        return Err(missing_text(entry.title, entry.missing()));
     }
     open_entry(ix, window, cx);
     Ok(match entry.kind {
@@ -427,7 +438,7 @@ fn open_entry(ix: u32, window: &mut Window, cx: &mut App) {
         return;
     };
     if !entry.available {
-        crate::code_shell::context::notice(missing_text(entry.title, entry.installed), window, cx);
+        crate::code_shell::context::notice(missing_text(entry.title, entry.missing()), window, cx);
         return;
     }
     match entry.kind {
@@ -608,10 +619,10 @@ pub(crate) fn tab_face(mode: &str) -> (String, &'static str) {
 pub(crate) fn tab_body(pane: i64, mode: &str, workspace: &Workspace, cx: &mut App) -> AnyElement {
     let Some((_, entry)) = find(mode) else {
         let (title, _) = tab_face(mode);
-        return placeholder(missing_text(&title, false));
+        return placeholder(missing_text(&title, None));
     };
     if !entry.available {
-        return placeholder(missing_text(entry.title, entry.installed));
+        return placeholder(missing_text(entry.title, entry.missing()));
     }
     let open = cx
         .try_global::<Surfaces>()
@@ -826,7 +837,8 @@ fn update_warm(cx: &App) {
 
 /// Registers the surfaces of loaded plugins (called after plugins load):
 /// their modes and panels join the registry and the palette, and views of
-/// plugins that went away close.
+/// plugins that went away close. Called again when the focused project
+/// changes to one with other plugins off.
 pub(crate) fn reconcile(cx: &mut App) {
     let Some(plugins) = cx.try_global::<crate::plugins::Plugins>() else {
         return;
@@ -840,6 +852,7 @@ pub(crate) fn reconcile(cx: &mut App) {
         available: bool,
         sidebar: bool,
     }
+    let off = crate::plugins::off_here();
     let mut seen = Vec::new();
     for plugin in &plugins.list {
         let Some(manifest) = plugin.manifest() else {
@@ -885,7 +898,9 @@ pub(crate) fn reconcile(cx: &mut App) {
             match seen.iter().find(|s| s.id == entry.id) {
                 Some(item) => {
                     entry.kind = item.kind;
-                    entry.available = item.available;
+                    let off_here = off.contains(entry.key);
+                    entry.available = item.available && !off_here;
+                    entry.off_here = item.available && off_here;
                     entry.sidebar = item.sidebar;
                     entry.installed = true;
                     if entry.title != item.title {
@@ -901,6 +916,7 @@ pub(crate) fn reconcile(cx: &mut App) {
                 }
                 None => {
                     entry.available = false;
+                    entry.off_here = false;
                     entry.installed = false;
                 }
             }
@@ -937,7 +953,12 @@ fn close_unavailable(cx: &mut App) {
         .filter(|id| gone(id))
         .collect();
     let tabs: Vec<i64> = (surfaces.tabs.iter())
-        .filter(|(_, surface)| gone(surface.read(cx).surface))
+        // A tab belongs to its project, which may not be the focused one:
+        // it keeps its view while its plugin is on at all.
+        .filter(|(_, surface)| {
+            let surface = surface.read(cx).surface;
+            gone(surface) && !find(surface).is_some_and(|(_, e)| e.off_here)
+        })
         .map(|(pane, _)| *pane)
         .collect();
     for id in modes {

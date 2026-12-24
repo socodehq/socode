@@ -6,9 +6,10 @@ use gpui::{
     AnyElement, Context, FontWeight, PathPromptOptions, Role, SharedString, Window, div,
     prelude::*, px,
 };
-use socode_core::plugins::Plugin;
+use socode_core::plugin_scope;
 use socode_core::plugins::socode_plugins::catalog::Risk;
 use socode_core::plugins::socode_plugins::consent::State;
+use socode_core::plugins::{Plugin, has_project_parts};
 
 use super::discover::{empty_state, section};
 use super::parts::{ago, author, capital, name_of, risk_fact};
@@ -31,6 +32,21 @@ pub(crate) fn attention(plugin: &Plugin) -> Option<String> {
         return Some("Off until you approve what it can do.".into());
     }
     plugin.waiting.clone()
+}
+
+/// The focused project and its name, when `plugin` can be turned off in it: it
+/// is on, and adds more than themes, which belong to the whole app.
+pub(super) fn switchable(plugin: &Plugin) -> Option<(String, String)> {
+    (plugin.active() && plugin.manifest().is_some_and(has_project_parts))
+        .then(plugins::project_here)
+        .flatten()
+}
+
+/// The focused project and its name, when `key` is off in it.
+pub(crate) fn off_in_project(key: &str) -> Option<(String, String)> {
+    (plugins::off_here().contains(key))
+        .then(plugins::project_here)
+        .flatten()
 }
 
 /// Asks for a plugin folder, then installs it or adds it as a development
@@ -332,6 +348,8 @@ impl PluginsView {
         let mut facts = Vec::new();
         if !on {
             facts.push("Off".to_owned());
+        } else if let Some((_, project)) = off_in_project(&key) {
+            facts.push(format!("Off in {project}"));
         }
         if let Some(m) = plugin.manifest() {
             facts.push(m.version.clone());
@@ -480,6 +498,38 @@ impl PluginsView {
                     .into_any_element(),
                 ));
             }
+        }
+        if let Some((project, name)) = switchable(plugin) {
+            let own = plugin_scope::projects_without(&key);
+            let off = off_in_project(&key).is_some();
+            // Off by the user's own switch, or because it needs one that is.
+            let needs = off && !own.contains(&project);
+            let mut note = match (off, needs) {
+                (_, true) => "It needs a plugin that is off in this project.".to_owned(),
+                (true, _) => "Off here. It keeps working in your other projects.".into(),
+                (false, _) => "Turn it off for this project only.".into(),
+            };
+            let others: Vec<String> = (own.iter())
+                .filter(|path| **path != project)
+                .map(|path| crate::open_projects::project_name(path))
+                .collect();
+            if !others.is_empty() {
+                note.push_str(&format!(" Also off in {}.", others.join(", ")));
+            }
+            let title = format!("Use in {name}");
+            let switch = key.clone();
+            body = body.child(line(
+                title.clone(),
+                note,
+                switch_control(
+                    SharedString::from(format!("plugin-here-{key}")),
+                    format!("plugin-here-{key}"),
+                    title,
+                    !off,
+                    needs,
+                    move |on, _, cx| plugins::set_off_in(switch.clone(), project.clone(), !on, cx),
+                ),
+            ));
         }
         let listed = (cx.try_global::<Store>()).is_some_and(|s| s.summary(&key).is_some());
         if listed && plugin.dev_folder().is_none() {

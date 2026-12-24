@@ -433,7 +433,20 @@ impl Registry {
         }
     }
 
-    /// The servers for `language`, most preferred first.
+    /// The servers for `language` in the project `place` (a folder or a file)
+    /// is in: [`Self::for_language`] without those of plugins turned off
+    /// there.
+    pub fn for_place(&self, language: Language, place: &Path) -> impl Iterator<Item = &ServerSpec> {
+        let off = crate::plugin_scope::off_at(&place.to_string_lossy());
+        self.for_language(language).filter(move |server| {
+            // Only a plugin's server has its key before a slash.
+            server
+                .id
+                .split_once('/')
+                .is_none_or(|(plugin, _)| !off.contains(plugin))
+        })
+    }
+
     /// The servers for `language`: the table's, then those of active
     /// plugins (`set_plugin_servers`), so a built-in server answers first
     /// where both serve a file and the plugin's adds what it lacks.

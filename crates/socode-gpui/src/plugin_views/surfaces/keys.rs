@@ -70,7 +70,8 @@ fn specs(cx: &App) -> Vec<Spec> {
         return Vec::new();
     };
     let mut specs: Vec<Spec> = Vec::new();
-    for plugin in plugins.list.iter().filter(|p| p.active()) {
+    let off = crate::plugins::off_here();
+    for plugin in (plugins.list.iter()).filter(|p| p.active() && !off.contains(p.key())) {
         let Some(manifest) = plugin.manifest() else {
             continue;
         };

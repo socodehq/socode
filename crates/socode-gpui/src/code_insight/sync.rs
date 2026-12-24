@@ -46,14 +46,14 @@ pub(super) static REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::builtin
 /// once the project switched it on.
 pub(super) fn served(path: &Path, chosen: &settings::InsightSettings) -> bool {
     Language::of(path)
-        .is_some_and(|language| (REGISTRY.for_language(language)).any(|spec| chosen.runs(spec)))
+        .is_some_and(|language| (REGISTRY.for_place(language, path)).any(|spec| chosen.runs(spec)))
 }
 
 /// `served` for an editor's document, under its project's settings.
 pub(super) fn serves(info: &DocumentInfo, cx: &App) -> bool {
     // Most files have no server at all: those never ask where they belong.
     let known = Language::of(&info.path)
-        .is_some_and(|language| REGISTRY.for_language(language).next().is_some());
+        .is_some_and(|language| REGISTRY.for_place(language, &info.path).next().is_some());
     if !known {
         return false;
     }

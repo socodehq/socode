@@ -104,11 +104,21 @@ impl HostApi {
         }
     }
 
+    /// The project open now, as `key` may know it: none while the plugin is
+    /// off in it.
+    fn context(&self, key: &str) -> Value {
+        let context = self.app.context();
+        match context["project"].as_str() {
+            Some(project) if crate::plugin_scope::is_off(key, project) => json!({ "project": "" }),
+            _ => context,
+        }
+    }
+
     /// What scope roots stand for in a call from `key`: the project open
     /// now, the home folder and the plugin's data folder.
     fn roots(&self, key: &str) -> scope::Roots {
         scope::Roots {
-            project: self.app.context()["project"]
+            project: self.context(key)["project"]
                 .as_str()
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from),
@@ -139,13 +149,13 @@ impl HostApi {
 
     /// Where a stored key lives: as given for `scope: "global"` (the
     /// default), under the focused (or given) project for `"project"`.
-    fn storage_slot(&self, params: &Value) -> Result<String, WireError> {
+    fn storage_slot(&self, key: &str, params: &Value) -> Result<String, WireError> {
         match params.get("scope").and_then(Value::as_str) {
             None | Some("global") => Ok(String::new()),
             Some("project") => {
                 let project = match params.get("project").and_then(Value::as_str) {
                     Some(project) => project.to_owned(),
-                    None => self.app.context()["project"]
+                    None => self.context(key)["project"]
                         .as_str()
                         .filter(|p| !p.is_empty())
                         .map(str::to_owned)
@@ -163,7 +173,7 @@ impl HostApi {
             .lock()
             .map_err(|_| failed("storage is unavailable"))?;
         let mut values = self.read_storage(key);
-        let slot = self.storage_slot(params)?;
+        let slot = self.storage_slot(key, params)?;
         let stored = |name: &str| format!("{slot}{name}");
         match method {
             "storage.get" => {
@@ -230,9 +240,14 @@ impl HostApi {
     /// `settings.get { keys?, project? }` → `{ values }`: the values in
     /// `project` (default: the focused one), only `keys` when given.
     /// `secret` settings are never in [`Granted::settings`].
-    fn settings_get(&self, granted: &Granted, params: &Value) -> Result<Value, WireError> {
+    fn settings_get(
+        &self,
+        key: &str,
+        granted: &Granted,
+        params: &Value,
+    ) -> Result<Value, WireError> {
         let project = match params.get("project") {
-            None | Some(Value::Null) => self.app.context()["project"]
+            None | Some(Value::Null) => self.context(key)["project"]
                 .as_str()
                 .filter(|p| !p.is_empty())
                 .map(str::to_owned),
@@ -297,7 +312,7 @@ impl Host for HostApi {
         }
         match method {
             m if m.starts_with("storage.") => self.storage(key, m, &params),
-            "settings.get" => self.settings_get(&granted, &params),
+            "settings.get" => self.settings_get(key, &granted, &params),
             "notifications.show" => {
                 let title = param_str(&params, "title")?;
                 let body = params
@@ -324,7 +339,7 @@ impl Host for HostApi {
                 self.app.clipboard(key, text);
                 Ok(json!({}))
             }
-            "workspace.readContext" => Ok(self.app.context()),
+            "workspace.readContext" => Ok(self.context(key)),
             m if host_api::served_by_ui(m) => self.app.call(key, m, params.clone(), &granted),
             m if m.starts_with("fs.") => {
                 fs::call(m, &params, &granted.capabilities, &self.roots(key))

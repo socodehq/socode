@@ -60,7 +60,7 @@ fn registry_event(event: RunEvent, cx: &mut App) {
             let config = cx
                 .try_global::<Runs>()
                 .and_then(|runs| runs.configs.get(&id).cloned());
-            crate::plugin_workers::emit("run.started", event_payload(id, config, None), cx);
+            send("run.started", id, event_payload(id, config, None), cx);
         }
         RunEvent::Changed(id) => {
             let Some(info) = services().runs().get(id) else {
@@ -78,7 +78,7 @@ fn registry_event(event: RunEvent, cx: &mut App) {
                 RunState::Exited(code) => code,
                 RunState::Running | RunState::Stopped => None,
             };
-            crate::plugin_workers::emit("run.finished", event_payload(id, config, code), cx);
+            send("run.finished", id, event_payload(id, config, code), cx);
         }
         RunEvent::Removed(id) => {
             let runs = cx.default_global::<Runs>();
@@ -87,6 +87,13 @@ fn registry_event(event: RunEvent, cx: &mut App) {
         }
         RunEvent::Output(_) | RunEvent::StopRequested(_) => {}
     }
+}
+
+/// A run's event, for the plugins that are on in its checkout.
+fn send(event: &'static str, id: RunId, payload: Value, cx: &mut App) {
+    let checkout = services().runs().get(id).map(|info| info.checkout);
+    let place = checkout.as_ref().map(|path| path.to_string_lossy());
+    crate::plugin_workers::emit_at(event, payload, place.as_deref(), cx);
 }
 
 fn event_payload(id: RunId, config: Option<String>, code: Option<i32>) -> Value {

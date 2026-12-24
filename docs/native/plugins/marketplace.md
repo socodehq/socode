@@ -789,8 +789,8 @@ grows into:
 
 - State: running, idle, stopped, waiting for `requires`, needs review,
   errored (with the reason), disabled, killed.
-- Switches: on/off everywhere, on/off for this project
-  (`plugins.projectDisabled.<project>`), agent tools per project (exists),
+- Switches: on/off everywhere, on/off for this project, its agent tools
+  included (`plugins.projectDisabled.<project>`, packaging.md §5),
   auto-update (inherits `plugins.updatePolicy`).
 - Actions: open, settings, view access, view logs, restart, roll back to
   the previous version, update, report, uninstall (with "keep data").
@@ -943,7 +943,7 @@ Not built now. What the design keeps open:
 | M2 Store | built 2026-12-24 for the release after 0.1.22: the native store (§9), the website at `socode.dev/plugins`, deep links, download counts, update checks and auto-update (off by default). Left for later: search over command and tool titles, video, "more from" an author, install disabled, install buttons for `requires`, updates that wait for a newer SOCode in the Updates tab | install from the website button |
 | M3 Community | `socodehq/community-plugins`, store lint, reproducible builds, smoke test runner, AI review note, `plugin publish`, reviewer guide, report button, kill list in use | a first outside author's plugin, reviewed and listed |
 | M4 Accounts | GitHub sign-in, ratings and reviews, verified authors, author page with install charts | — |
-| M5 Control | plugin monitor, per-project switches, safe start, culprit finder, active install counts | — |
+| M5 Control | per-project switches (built 2026-12-24); plugin monitor, safe start, culprit finder, active install counts | — |
 | Later | private catalogs, Seatbelt for native, paid plugins | — |
 
 ## 16. Decisions

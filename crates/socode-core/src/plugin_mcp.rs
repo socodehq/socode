@@ -229,6 +229,7 @@ pub fn tool_definitions() -> Vec<Value> {
 pub fn agent_server(data_dir: &Path) -> Option<AgentMcpServer> {
     let executable = std::env::current_exe().ok()?;
     Some(AgentMcpServer {
+        plugin: None,
         name: SERVER_NAME.into(),
         command: executable.to_string_lossy().into_owned(),
         args: vec![
@@ -582,13 +583,24 @@ fn plugin_tool_definition(tool: &PluginTool) -> Value {
     })
 }
 
-/// The agent tools of the plugins installed in `database`'s data folder;
+/// The agent tools of the plugins installed in `database`'s data folder and
+/// not turned off for the folder this process (the agent's own) runs in;
 /// none when it cannot be read.
 fn installed_tools(database: &Path) -> Vec<PluginTool> {
-    match Store::open_monocode(database) {
-        Ok(store) => plugin_tools(&plugins::load(&store, Verify::Lockfile)),
-        Err(_) => Vec::new(),
-    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    tools_at(database, &cwd.to_string_lossy())
+}
+
+fn tools_at(database: &Path, cwd: &str) -> Vec<PluginTool> {
+    let Ok(store) = Store::open_monocode(database) else {
+        return Vec::new();
+    };
+    let plugins = plugins::load(&store, Verify::Lockfile);
+    let own = crate::plugin_scope::stored(&store);
+    let off = crate::plugin_scope::find(&crate::plugin_scope::with_dependents(&own, &plugins), cwd);
+    let mut tools = plugin_tools(&plugins);
+    tools.retain(|tool| !off.contains(&tool.key));
+    tools
 }
 
 /// Read-only plugin tools as Claude names them, published when the plugins
@@ -697,7 +709,7 @@ fn call_plugin_tool(database: &Path, name: &str, arguments: Value) -> Value {
         .find(|t| t.name == name)
     else {
         return tool_error(format!(
-            "No plugin tool \"{name}\": its plugin may have been turned off or removed."
+            "No plugin tool \"{name}\": its plugin may have been turned off (here or everywhere) or removed."
         ));
     };
     tool_result(&door(

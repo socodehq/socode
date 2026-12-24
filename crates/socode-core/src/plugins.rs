@@ -203,6 +203,8 @@ pub struct Stored {
     pub data_dir: PathBuf,
     pub disabled: BTreeSet<String>,
     pub dev_folders: Vec<PathBuf>,
+    /// What is off in one project only.
+    pub off_in: crate::plugin_scope::ByProject,
     pub consents: std::collections::BTreeMap<String, String>,
 }
 
@@ -222,6 +224,7 @@ pub fn stored(store: &Store) -> Option<Stored> {
         data_dir,
         disabled: disabled(store),
         dev_folders: dev_folders(store),
+        off_in: crate::plugin_scope::stored(store),
         consents,
     })
 }
@@ -330,6 +333,31 @@ fn blocked_by_requires(entries: &[(&str, &[String], bool)]) -> Vec<(usize, Strin
         }
     }
     blocked
+}
+
+/// The active plugins that cannot run where `off` are off: each requires one
+/// of them, or one that requires one.
+pub(crate) fn required_off(plugins: &[Plugin], off: &BTreeSet<String>) -> Vec<String> {
+    let entries: Vec<(&str, &[String], bool)> = plugins
+        .iter()
+        .filter(|p| p.active())
+        .map(|p| {
+            let requires = p.manifest().map_or(&[][..], |m| m.requires.as_slice());
+            (p.key(), requires, !off.contains(p.key()))
+        })
+        .collect();
+    blocked_by_requires(&entries)
+        .into_iter()
+        .map(|(ix, _)| entries[ix].0.to_owned())
+        .collect()
+}
+
+/// Whether turning the plugin off in one project changes anything there:
+/// themes belong to the whole app.
+pub fn has_project_parts(manifest: &Manifest) -> bool {
+    let mut contributes = manifest.contributes.clone();
+    contributes.themes.clear();
+    contributes != Default::default()
 }
 
 /// A theme an active plugin contributes, parsed and checked.
@@ -688,6 +716,7 @@ pub fn uninstall(store: &Store, key: &str) -> Result<(), String> {
     clear_consent(store, key)?;
     set_disabled(store, key, false)?;
     clear_setting_values(store, key)?;
+    crate::plugin_scope::forget(store, key)?;
     set_plugin_auto_update(store, key, None)?;
     install::uninstall(&plugins_root(data_dir), key).map_err(|e| e.message)?;
     let data = plugin_data_dir(data_dir, key);
@@ -705,6 +734,8 @@ pub fn uninstall(store: &Store, key: &str) -> Result<(), String> {
 /// `${pluginRoot}` already replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentMcpServer {
+    /// The key of the plugin it comes from; `None` for SOCode's own.
+    pub plugin: Option<String>,
     /// `plugin_<id>_<publisher>` (or `…_<name>` when a plugin has several).
     pub name: String,
     pub command: String,
@@ -719,22 +750,50 @@ pub struct AgentContributions {
     /// A folder of generated Claude Code plugins holding plugin skills, for
     /// `claude --plugin-dir`. `None` when no active plugin has skills.
     pub claude_plugin_dir: Option<PathBuf>,
+    /// The generated plugins in that folder, by plugin key.
+    pub claude_plugins: Vec<(String, PathBuf)>,
     /// Claude Code's settings `hooks` running plugins' `agent.tool.before`
     /// (`crate::plugin_hooks::claude_settings_hooks`). `None` when no
     /// active plugin may hook agent tool calls.
     pub claude_hooks: Option<serde_json::Value>,
 }
 
+impl AgentContributions {
+    /// The folders `claude --plugin-dir` takes.
+    pub fn claude_plugin_dirs(&self) -> Vec<PathBuf> {
+        match &self.claude_plugin_dir {
+            Some(all) => vec![all.clone()],
+            None => (self.claude_plugins.iter())
+                .map(|(_, dir)| dir.clone())
+                .collect(),
+        }
+    }
+
+    /// Without the plugins in `off`.
+    fn without(mut self, off: &BTreeSet<String>) -> Self {
+        self.mcp_servers
+            .retain(|s| s.plugin.as_ref().is_none_or(|key| !off.contains(key)));
+        let before = self.claude_plugins.len();
+        self.claude_plugins.retain(|(key, _)| !off.contains(key));
+        if self.claude_plugins.len() != before {
+            // The folder of them all has one too many.
+            self.claude_plugin_dir = None;
+        }
+        self
+    }
+}
+
 static AGENT_CONTRIBUTIONS: std::sync::RwLock<Option<AgentContributions>> =
     std::sync::RwLock::new(None);
 
-/// What agents started from now on receive.
-pub fn agent_contributions() -> AgentContributions {
+/// What agents started in `cwd` from now on receive.
+pub fn agent_contributions(cwd: &Path) -> AgentContributions {
     AGENT_CONTRIBUTIONS
         .read()
         .ok()
         .and_then(|c| c.clone())
         .unwrap_or_default()
+        .without(&crate::plugin_scope::off_at(&cwd.to_string_lossy()))
 }
 
 /// Collects active plugins' skills and MCP servers, writes the Claude
@@ -765,7 +824,7 @@ pub fn build_agent_contributions(
     if claude_root.exists() {
         std::fs::remove_dir_all(&claude_root).map_err(|e| e.to_string())?;
     }
-    let mut any_skills = false;
+    let mut claude_plugins = Vec::new();
     let mut tool_hooks = false;
     for plugin in plugins.iter().filter(|p| p.active()) {
         let Some(manifest) = plugin.manifest() else {
@@ -798,6 +857,7 @@ pub fn build_agent_contributions(
                 name = format!("{name}_{}", server.name.replace('-', "_"));
             }
             mcp_servers.push(AgentMcpServer {
+                plugin: Some(plugin.key().to_owned()),
                 name,
                 command: substitute(&server.command),
                 args: server.args.iter().map(|a| substitute(a)).collect(),
@@ -838,8 +898,8 @@ pub fn build_agent_contributions(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "skill".into());
             link_dir(&source, &skills_dir.join(name))?;
-            any_skills = true;
         }
+        claude_plugins.push((plugin.key().to_owned(), generated));
     }
     let claude_hooks = tool_hooks
         .then(|| std::env::current_exe().ok())
@@ -847,7 +907,8 @@ pub fn build_agent_contributions(
         .map(|executable| crate::plugin_hooks::claude_settings_hooks(&executable, data_dir));
     Ok(AgentContributions {
         mcp_servers,
-        claude_plugin_dir: any_skills.then_some(claude_root),
+        claude_plugin_dir: (!claude_plugins.is_empty()).then_some(claude_root),
+        claude_plugins,
         claude_hooks,
     })
 }
@@ -870,9 +931,9 @@ fn link_dir(source: &Path, link: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `-c mcp_servers.<name>.…` arguments for Codex.
-pub fn configure_codex(command: &mut std::process::Command) {
-    for server in agent_contributions().mcp_servers {
+/// `-c mcp_servers.<name>.…` arguments for Codex running in `cwd`.
+pub fn configure_codex(command: &mut std::process::Command, cwd: &Path) {
+    for server in agent_contributions(cwd).mcp_servers {
         let toml_string = |text: &str| serde_json::Value::from(text).to_string();
         command.args([
             "-c",
@@ -918,9 +979,9 @@ pub fn configure_codex(command: &mut std::process::Command) {
     }
 }
 
-/// MCP servers for a Claude Code process, by name.
-pub fn claude_mcp_servers() -> Vec<(String, serde_json::Value)> {
-    agent_contributions()
+/// MCP servers for a Claude Code process running in `cwd`, by name.
+pub fn claude_mcp_servers(cwd: &Path) -> Vec<(String, serde_json::Value)> {
+    agent_contributions(cwd)
         .mcp_servers
         .into_iter()
         .map(|s| {
@@ -1209,6 +1270,7 @@ mod tests {
         assert_eq!(
             built.mcp_servers,
             vec![AgentMcpServer {
+                plugin: Some("local.ops".into()),
                 name: "plugin_ops_local".into(),
                 command: format!("{}/bin/k8s-mcp", root.display()),
                 args: vec!["--stdio".into()],
@@ -1227,7 +1289,9 @@ mod tests {
         // Codex gets the same server through -c overrides.
         publish_agent_contributions(dir.path(), &plugins).unwrap();
         let mut command = std::process::Command::new("codex");
-        configure_codex(&mut command);
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        configure_codex(&mut command, &project);
         let args: Vec<String> = command
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -1235,6 +1299,23 @@ mod tests {
         assert!(args.contains(&"mcp_servers.plugin_ops_local.args=[\"--stdio\"]".to_owned()));
         assert!(args
             .contains(&"mcp_servers.plugin_ops_local.env={ KUBE_CONTEXT = \"prod\" }".to_owned()));
+
+        // Off in one project: sessions there get neither, others do.
+        let at = project.to_string_lossy().into_owned();
+        crate::plugin_scope::set_off(&store, "local.ops", &at, true).unwrap();
+        crate::plugin_scope::publish(crate::plugin_scope::stored(&store), &plugins);
+        assert_eq!(crate::plugin_scope::projects_without("local.ops").len(), 1);
+        let has_ops = |cwd: &Path| {
+            let given = agent_contributions(cwd);
+            let server = (given.mcp_servers.iter()).any(|s| s.name == "plugin_ops_local");
+            assert_eq!(server, !given.claude_plugin_dirs().is_empty());
+            server
+        };
+        assert!(!has_ops(&project));
+        assert!(has_ops(dir.path()));
+        crate::plugin_scope::set_off(&store, "local.ops", &at, false).unwrap();
+        crate::plugin_scope::publish(crate::plugin_scope::stored(&store), &plugins);
+        assert!(has_ops(&project));
 
         // Turned off: the generated folder goes away.
         set_disabled(&store, "local.ops", true).unwrap();

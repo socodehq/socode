@@ -1823,7 +1823,7 @@ fn launch_command(
             crate::code::bridge::configure_codex(&mut command, &request.settings.environment);
             crate::browser::bridge::configure_codex(&mut command, &request.settings.environment);
             crate::emulator_bridge::configure_codex(&mut command, &request.settings.environment);
-            crate::plugins::configure_codex(&mut command);
+            crate::plugins::configure_codex(&mut command, &request.cwd);
             crate::mono::bridge::configure_codex(
                 &mut command,
                 request.settings.mono.as_ref(),
@@ -1950,8 +1950,8 @@ fn launch_command(
             // MCP servers and skills of active plugins. Their tools are not
             // allowed up front: Claude asks the user before each call.
             if !settings.text_only {
-                let plugins = crate::plugins::agent_contributions();
-                for (name, server) in crate::plugins::claude_mcp_servers() {
+                let plugins = crate::plugins::agent_contributions(&request.cwd);
+                for (name, server) in crate::plugins::claude_mcp_servers(&request.cwd) {
                     servers.insert(name, server);
                 }
                 // SOCode's plugin authoring tools and plugins' agent tools:
@@ -1959,7 +1959,7 @@ fn launch_command(
                 if servers.contains_key(crate::plugin_mcp::SERVER_NAME) {
                     allowed.push(crate::plugin_mcp::claude_allowed_tools());
                 }
-                if let Some(dir) = plugins.claude_plugin_dir {
+                for dir in plugins.claude_plugin_dirs() {
                     command.arg("--plugin-dir").arg(dir);
                 }
             }
@@ -1992,7 +1992,9 @@ fn launch_command(
             let mut config = json!({});
             if settings.disable_claude_hooks || settings.text_only {
                 config["disableAllHooks"] = true.into();
-            } else if let Some(hooks) = crate::plugins::agent_contributions().claude_hooks {
+            } else if let Some(hooks) =
+                crate::plugins::agent_contributions(&request.cwd).claude_hooks
+            {
                 // Plugins' `agent.tool.before` runs as a PreToolUse command
                 // hook; with Claude's hooks turned off, it runs on approval
                 // requests instead (`approval`).

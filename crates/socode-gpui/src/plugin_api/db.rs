@@ -29,7 +29,7 @@ pub(super) fn call(request: Request, cx: &mut App) {
         Ok(arguments) => arguments,
         Err(error) => return request.answer(Err(error)),
     };
-    let Some(project) = crate::plugin_workers::current_project() else {
+    let Some(project) = crate::plugin_workers::project_for(&request.key) else {
         return request.fail(
             ErrorCode::Unavailable,
             "No project is open: databases are shared per project",

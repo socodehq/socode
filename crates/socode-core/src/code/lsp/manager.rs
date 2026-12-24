@@ -517,7 +517,7 @@ impl Shared {
         }
         Some(
             self.registry
-                .for_language(language)
+                .for_place(language, &context.checkout)
                 .filter(|spec| {
                     settings.is_none_or(|settings| !settings.disabled_servers.contains(spec.id))
                 })

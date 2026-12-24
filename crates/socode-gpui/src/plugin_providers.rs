@@ -210,12 +210,14 @@ fn register(cx: &mut App) {
     .detach();
 }
 
-/// The providers for `path`, of `kind` or of every kind.
+/// The providers for `path` in its project, of `kind` or of every kind.
 fn sources_for(path: &Path, kind: Option<&str>, cx: &App) -> Vec<Source> {
     let Some(state) = cx.try_global::<PluginProviders>() else {
         return Vec::new();
     };
+    let off = socode_core::plugin_scope::off_at(&path.to_string_lossy());
     (state.sources.iter())
+        .filter(|source| !off.contains(&source.key))
         .filter(|source| kind.is_none_or(|kind| source.kind == kind))
         .filter(|source| matches(&source.languages, path))
         .cloned()

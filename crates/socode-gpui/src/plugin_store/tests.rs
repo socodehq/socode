@@ -547,3 +547,102 @@ fn a_native_plugin_offers_its_commands_and_its_worker_waits_for_use(cx: &mut Tes
         assert!(cx.has_global::<crate::plugin_workers::Workers>());
     });
 }
+
+#[gpui::test]
+fn a_plugin_turned_off_in_one_project_stays_on_in_the_others(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let project = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.join(".git")).unwrap();
+        path.canonicalize().unwrap().to_string_lossy().into_owned()
+    };
+    let (web, api) = (project("web"), project("api"));
+    let plugin = tempfile::tempdir().unwrap();
+    std::fs::write(
+        plugin.path().join("socode-plugin.json"),
+        r#"{"manifestVersion":1,"id":"ops","name":"Ops","version":"1.0.0",
+            "engines":{"socode":">=0.1.0"},"execution":"native","pluginApi":1,
+            "main":"main.py","runtime":"python3",
+            "capabilities":[{"kind":"editor:write"}],
+            "contributes":{"commands":[{"id":"deploy","title":"Ops: Deploy"}],
+                "buttons":[{"id":"go","title":"Go","command":"deploy",
+                    "place":"editor.toolbar","icon":"play"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(plugin.path().join("main.py"), "").unwrap();
+    let database = Database::open_monocode(&dir.path().join("monocode.db")).unwrap();
+    // The theme plugin has nothing a project could be without.
+    for folder in [plugin.path(), &example()] {
+        socode_core::plugins::add_dev_folder(&database, folder).unwrap();
+    }
+    let lockfile = socode_core::plugins::socode_plugins::discovery::Verify::Lockfile;
+    for found in socode_core::plugins::load(&database, lockfile) {
+        let fingerprint = found.fingerprint().expect("a valid manifest");
+        socode_core::plugins::approve(&database, found.key(), fingerprint).unwrap();
+    }
+    cx.update(|cx| crate::plugin_workers::set_context(&web, cx));
+    let window = window(Arc::new(Mutex::new(database)), cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let commands = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            cx.global::<crate::plugins::Plugins>()
+                .handler_commands()
+                .len()
+        })
+    };
+    let buttons = |cx: &mut VisualTestContext, project: &str| {
+        let file = format!("{project}/a.rs");
+        let place = socode_core::plugins::socode_plugins::contributions::ButtonPlace::EditorToolbar;
+        cx.update(|_, cx| crate::plugin_buttons::buttons(place, Some(&file), false, cx).len())
+    };
+    assert_eq!((commands(visual), buttons(visual, &web)), (1, 1));
+
+    click(visual, "plugins-section-installed");
+    click(visual, "plugin-settings-local.dracula-theme");
+    assert!(
+        visual
+            .debug_bounds("plugin-here-local.dracula-theme")
+            .is_none()
+    );
+    click(visual, "plugin-settings-local.ops");
+    click(visual, "plugin-here-local.ops");
+    assert_eq!((commands(visual), buttons(visual, &web)), (0, 0));
+    // A file of the other project keeps its button, and that project its
+    // commands.
+    assert_eq!(buttons(visual, &api), 1);
+    visual.update(|_, cx| crate::plugin_workers::set_context(&api, cx));
+    visual.run_until_parked();
+    assert_eq!(commands(visual), 1);
+    visual.update(|_, cx| {
+        assert!(
+            cx.global::<crate::plugins::Plugins>()
+                .list
+                .iter()
+                .all(|p| p.active())
+        );
+        assert_eq!(
+            crate::plugin_workers::project_for("local.ops"),
+            Some(api.clone())
+        );
+        crate::plugin_workers::set_context(&web, cx);
+        assert_eq!(crate::plugin_workers::project_for("local.ops"), None);
+    });
+    visual.run_until_parked();
+
+    // The `⋯` menu says it too, and turns it on again.
+    window
+        .update(visual, |view, window, cx| {
+            let label =
+                (view.more_items("local.ops", cx).into_iter()).find_map(|item| match item {
+                    crate::popover::MenuItem::Action(a) if &*a.id == "project" => {
+                        Some(a.label.to_string())
+                    }
+                    _ => None,
+                });
+            assert_eq!(label.as_deref(), Some("Turn on in web"));
+            view.more_action("local.ops".into(), "project", window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert_eq!((commands(visual), buttons(visual, &web)), (1, 1));
+}

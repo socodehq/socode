@@ -623,10 +623,12 @@ impl Shell {
         if previous == Some(status) || (previous.is_none() && status == "idle") {
             return;
         }
+        let cwd = self.session_metadata(id, cx).summary.cwd.clone();
         cx.defer(move |cx| {
-            crate::plugin_workers::emit(
+            crate::plugin_workers::emit_at(
                 "agent.statusChanged",
                 json!({ "session": id.to_string(), "status": status }),
+                Some(&cwd),
                 cx,
             );
         });
@@ -681,7 +683,8 @@ impl Shell {
         if let Some(error) = error {
             payload["error"] = json!(error);
         }
-        cx.defer(move |cx| crate::plugin_workers::emit(TURN_FINISHED, payload, cx));
+        let cwd = self.session_metadata(id, cx).summary.cwd.clone();
+        cx.defer(move |cx| crate::plugin_workers::emit_at(TURN_FINISHED, payload, Some(&cwd), cx));
     }
 }
 

@@ -460,6 +460,8 @@ pub(super) fn key(request: &Request) -> String {
             .as_ref()
             .map(|mono| (&mono.root, &mono.mono.id)),
         request.settings.disable_claude_hooks,
+        // Its skills and MCP servers were chosen when it started.
+        crate::plugin_scope::off_at(&request.cwd.to_string_lossy()).as_ref(),
         request.settings.claude_chrome,
         crate::accounts::claude_entrypoint()
     ]);

@@ -277,8 +277,8 @@ The server is added to agent sessions by `run_operation` in
 `--mcp-config` for Claude (the shape `mcp_server()` produces), through
 `-c mcp_servers.<name>.…` for Codex (`plugins::configure_codex()`). ACP
 providers do not get them yet. The server name agents see is
-`plugin_<id>_<publisher>` with `-` folded to `_`. Their tools are not pre-allowed, so Claude asks before each call. A per-project
-on/off switch in Settings → MCP is still to do. A server whose command or args change counts as growth on update.
+`plugin_<id>_<publisher>` with `-` folded to `_`. Their tools are not pre-allowed, so Claude asks before each call. A plugin
+turned off in a project adds no server to that project's sessions (packaging.md §5). A server whose command or args change counts as growth on update.
 
 ## 7. `newFiles` (P1, data)
 

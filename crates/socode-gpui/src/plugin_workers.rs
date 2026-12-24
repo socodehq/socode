@@ -17,6 +17,7 @@ use gpui::{App, ClipboardItem, Global, SharedString};
 use serde_json::{Value, json};
 use socode_core::plugin_hooks;
 use socode_core::plugin_host::{self, Granted, HostApi};
+use socode_core::plugin_scope;
 use socode_core::plugin_worker::{self, Spec, Worker};
 use socode_core::plugins::socode_plugins::host_api::may_receive;
 use socode_core::plugins::socode_plugins::protocol::{ErrorCode, WireError};
@@ -84,14 +85,38 @@ static CONTEXT: LazyLock<RwLock<Value>> = LazyLock::new(|| RwLock::new(json!({})
 pub(crate) fn set_context(project: &str, cx: &mut App) {
     let changed = match CONTEXT.write() {
         Ok(mut context) if context["project"].as_str() != Some(project) => {
+            let before = context["project"].as_str().unwrap_or_default().to_owned();
             *context = json!({ "project": project });
-            Some(context.clone())
+            Some((before, context.clone()))
         }
         _ => None,
     };
-    if let Some(context) = changed {
-        cx.defer(move |cx| emit("workspace.changed", context, cx));
+    if let Some((before, context)) = changed {
+        let project = project.to_owned();
+        cx.defer(move |cx| {
+            // Other plugins are off here: shortcuts, modes and panels follow.
+            if plugin_scope::off_at(&before) != plugin_scope::off_at(&project) {
+                crate::settings::reapply_keybindings(cx);
+                crate::plugin_views::surfaces::reconcile(cx);
+                cx.refresh_windows();
+            }
+            emit("workspace.changed", context, cx)
+        });
     }
+}
+
+/// The context as `key` may know it: no project while the plugin is off in
+/// the focused one.
+fn context_for(key: &str) -> Value {
+    match current_project() {
+        Some(project) if plugin_scope::is_off(key, &project) => json!({ "project": "" }),
+        _ => CONTEXT.read().map(|c| c.clone()).unwrap_or_default(),
+    }
+}
+
+/// The focused project, unless `key` is off in it.
+pub(crate) fn project_for(key: &str) -> Option<String> {
+    current_project().filter(|project| !plugin_scope::is_off(key, project))
 }
 
 /// The focused project's path, if one is open.
@@ -420,10 +445,11 @@ fn shown_statuses(cx: &App) -> Vec<(String, String, Status)> {
     let Some(workers) = cx.try_global::<Workers>() else {
         return Vec::new();
     };
+    let off = crate::plugins::off_here();
     let mut shown: Vec<(String, String, Status)> = workers
         .statuses
         .iter()
-        .filter(|(_, s)| !s.hidden && !s.text.is_empty())
+        .filter(|((key, _), s)| !s.hidden && !s.text.is_empty() && !off.contains(key))
         .map(|((key, id), s)| (key.clone(), id.clone(), s.clone()))
         .collect();
     shown.sort_by_cached_key(|(key, id, _)| (plugin_name(key, cx).to_lowercase(), id.clone()));
@@ -783,8 +809,7 @@ pub(crate) fn ensure(
             }
             // A subscriber hears where the user is first thing.
             if started {
-                let context = CONTEXT.read().map(|c| c.clone()).unwrap_or_default();
-                send_event(&key, "workspace.changed", context, cx);
+                send_event(&key, "workspace.changed", context_for(&key), cx);
             }
             for waiter in waiting {
                 waiter(result.clone(), cx);
@@ -857,7 +882,7 @@ pub(crate) fn invoke_with(
 ) {
     touch(&key, cx);
     let key_for_message = key.clone();
-    let context = CONTEXT.read().map(|c| c.clone()).unwrap_or_default();
+    let context = context_for(&key);
     ensure(key.clone(), cx, move |worker, cx| {
         let worker = match worker {
             Ok(worker) => worker,
@@ -964,8 +989,18 @@ fn document(doc: &DocumentInfo) -> Value {
 }
 
 /// Delivers `event` to every active plugin that subscribes to it and may
-/// receive it, starting stopped workers.
+/// receive it, starting stopped workers. Plugins that are off in the project
+/// the payload names do not hear of it.
 pub(crate) fn emit(event: &'static str, payload: Value, cx: &mut App) {
+    let place = plugin_scope::place(&payload).map(str::to_owned);
+    emit_at(event, payload, place.as_deref(), cx);
+}
+
+/// [`emit`] for an event whose payload does not say where it happened.
+pub(crate) fn emit_at(event: &'static str, payload: Value, place: Option<&str>, cx: &mut App) {
+    let off = place.map(plugin_scope::off_at).unwrap_or_default();
+    // They do learn that the user left the project they were in.
+    let moved = event == "workspace.changed";
     let Some(workers) = cx.try_global::<Workers>() else {
         return;
     };
@@ -973,10 +1008,15 @@ pub(crate) fn emit(event: &'static str, payload: Value, cx: &mut App) {
         .specs
         .values()
         .filter(|s| s.manifest.contributes.events.iter().any(|e| e.on == event))
+        .filter(|s| moved || !off.contains(&s.key))
         .map(|s| s.key.clone())
         .collect();
     for key in keys {
-        send_event(&key, event, payload.clone(), cx);
+        let payload = match moved {
+            true => context_for(&key),
+            false => payload.clone(),
+        };
+        send_event(&key, event, payload, cx);
     }
 }
 

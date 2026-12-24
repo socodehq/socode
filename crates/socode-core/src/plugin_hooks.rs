@@ -11,11 +11,11 @@
 //! <dir>` ([`claude_hook_command`]), which asks the running app through the
 //! development door (`hook.run`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use serde_json::{json, Value};
 use socode_plugins::capabilities::{Capability, Kind};
@@ -145,22 +145,34 @@ pub fn missed(key: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Runs `hook`'s chain on `payload`. Blocks for up to the hook's deadline
+/// Runs `hook`'s chain on `payload`, without the plugins that are off in the
+/// project the payload is about. Blocks for up to the hook's deadline
 /// per plugin: call it off the main thread. With no subscribers it
 /// continues with the payload unchanged.
 pub fn run(hook: &str, payload: Value) -> Decision {
-    run_for(hook, payload, None)
+    run_for(hook, payload, None, None)
 }
 
-/// [`run`] with only `plugin`'s hook when one is named (`plugin dev hook`).
-pub fn run_for(hook: &str, payload: Value, plugin: Option<&str>) -> Decision {
+/// [`run`] with only `plugin`'s hook when one is named (`plugin dev hook`),
+/// wherever it is. `project` is the folder the agent session belongs to,
+/// when the payload's `cwd` may have left it.
+pub fn run_for(
+    hook: &str,
+    payload: Value,
+    plugin: Option<&str>,
+    project: Option<&str>,
+) -> Decision {
+    let off = off_for(&payload, project);
     let subscribers: Vec<Subscriber> = SUBSCRIBERS
         .read()
         .ok()
         .and_then(|s| s.get(hook).cloned())
         .unwrap_or_default()
         .into_iter()
-        .filter(|s| plugin.is_none_or(|key| s.key == key))
+        .filter(|s| match plugin {
+            Some(key) => s.key == key,
+            None => !off.contains(&s.key),
+        })
         .collect();
     let payload = name_conversation(payload);
     let workers: HashMap<String, Worker> = subscribers
@@ -205,6 +217,16 @@ pub fn run_for(hook: &str, payload: Value, plugin: Option<&str>) -> Decision {
             }
         },
     )
+}
+
+/// The plugins a hook skips: those off in the session's `project`, or else in
+/// the place the payload names.
+fn off_for(payload: &Value, project: Option<&str>) -> Arc<BTreeSet<String>> {
+    project
+        .filter(|p| !p.is_empty())
+        .or_else(|| crate::plugin_scope::place(payload))
+        .map(crate::plugin_scope::off_at)
+        .unwrap_or_default()
 }
 
 /// [`hooks::run_chain`], with each failure written by `note` to the
@@ -301,7 +323,13 @@ pub fn claude_hook_command(hook: &str, data_dir: &Path) {
     let asked = crate::plugin_dev::request(
         data_dir,
         "hook.run",
-        json!({ "hook": hook, "payload": payload }),
+        json!({
+            "hook": hook,
+            "payload": payload,
+            // Where the session started: its `cwd` follows the agent's `cd`,
+            // which must not choose the plugins that watch it.
+            "project": std::env::var("CLAUDE_PROJECT_DIR").unwrap_or_default(),
+        }),
         |line| {
             answer = line;
             false
@@ -385,6 +413,28 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_agent_cannot_leave_a_guard_behind_with_cd() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.join(".git")).unwrap();
+            path.canonicalize().unwrap().to_string_lossy().into_owned()
+        };
+        let (guarded, open) = (folder("guarded"), folder("open"));
+        let own = [(open.clone(), ["a.guard".to_owned()].into())].into();
+        crate::plugin_scope::publish(own, &[]);
+        let skipped = |cwd: &str, project: Option<&str>| {
+            off_for(&json!({ "cwd": cwd }), project).contains("a.guard")
+        };
+        assert!(skipped(&open, None));
+        assert!(!skipped(&guarded, None));
+        // The session belongs to the guarded project wherever it goes.
+        assert!(!skipped(&open, Some(&guarded)));
+        assert!(skipped(&guarded, Some(&open)));
+        crate::plugin_scope::publish(Default::default(), &[]);
+    }
 
     #[test]
     fn no_subscribers_continue_unchanged() {

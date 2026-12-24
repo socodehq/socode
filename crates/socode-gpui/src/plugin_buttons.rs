@@ -48,13 +48,14 @@ impl Button {
 
 /// The buttons of active plugins for `place`, in plugin order. `path` is
 /// the file or folder the place is about (editor and file places), which
-/// `extensions` and `target` filter on.
+/// `extensions` and `target` filter on. Plugins that are off in its project
+/// (the focused one without a path) offer none.
 pub(crate) fn buttons(place: Place, path: Option<&str>, is_dir: bool, cx: &App) -> Vec<Button> {
     let Some(plugins) = cx.try_global::<crate::plugins::Plugins>() else {
         return Vec::new();
     };
     let mut found = Vec::new();
-    for (key, manifest) in plugins.active() {
+    for (key, manifest) in plugins.active_at(path) {
         // Commands run in a worker; a tier without one cannot answer.
         if !manifest.execution.has_worker() {
             continue;

@@ -26,7 +26,7 @@ pub(crate) fn mode_body(
     let sidebar = super::ensure_sidebar(id, cx);
     let body = match ensure_mode(id, cx) {
         Some(surface) => surface.into_any_element(),
-        None => placeholder(missing_text(id.title(), id.missing() == Some("Turned off"))),
+        None => placeholder(missing_text(id.title(), id.missing())),
     };
     let header = div()
         .px_3()
