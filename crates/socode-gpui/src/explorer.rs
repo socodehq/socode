@@ -410,6 +410,10 @@ impl Explorer {
             self.rebuild(cx);
         }
     }
+    #[cfg(test)]
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled
+    }
     pub(crate) fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         let was = self.enabled;
         self.enabled = enabled;

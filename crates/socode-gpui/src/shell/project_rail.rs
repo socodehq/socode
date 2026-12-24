@@ -90,7 +90,7 @@ pub(super) enum RailTerminal {
     Pane(i64),
 }
 pub(super) struct ProjectRailList {
-    state: ListState,
+    pub(super) state: ListState,
     pub(super) rows: Vec<ProjectRailRow>,
     compact: bool,
     pub(super) bounds: HashMap<String, AnchorSlot>,

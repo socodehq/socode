@@ -210,7 +210,10 @@ impl Shell {
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            if !window.default_prevented() {
+                                window.focus(&this.focus, cx);
+                            }
                             cx.stop_propagation();
                             this.press_tree_row(
                                 &drag_project,

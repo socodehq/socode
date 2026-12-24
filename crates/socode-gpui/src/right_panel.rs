@@ -554,6 +554,7 @@ impl RightPanel {
         }
     }
     /// The panes read and poll only while their tab is on screen.
+    #[cfg(test)]
     pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown == shown {
             return;

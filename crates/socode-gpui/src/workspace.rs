@@ -1211,7 +1211,14 @@ impl Workspace {
         let has_panel_places = saved
             .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
             .is_some_and(|value| value.get("panel_places").is_some());
-        if has_panel_places {
+        let legacy_overrides_default = state.panel_places
+            == crate::shell::panel_places::PanelPlaces::default()
+            && (state.right_panel_open
+                || state.right_panel_tab != crate::right_panel::RightTab::Files
+                || (state.right_panel_width - crate::right_panel::WIDTH_DEFAULT).abs() > 0.5
+                || state.right_panel_tabs != crate::right_panel::RightTab::normalize(&[])
+                || !state.right_panel_strip.is_empty());
+        if has_panel_places && !legacy_overrides_default {
             state.panel_places.normalize();
             state.sync_right_panel_from_places();
         } else {
@@ -1222,6 +1229,7 @@ impl Workspace {
                 &state.right_panel_tabs,
                 &state.right_panel_strip,
             );
+            state.sync_right_panel_from_places();
         }
         state
             .reviews

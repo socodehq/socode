@@ -628,7 +628,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .pl_1p5()
-                    .pr(px(cols.right_panel_overhang))
+                    .pr(px((cols.right_panel_overhang - 2.).max(0.)))
                     .child(controls)
                     .into_any_element(),
             );
@@ -706,7 +706,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap(px(2.))
-                            .mr(px(6.))
+                            .when(side == PanelSide::Left, |d| d.mr(px(6.)))
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |this, event, window, cx| {

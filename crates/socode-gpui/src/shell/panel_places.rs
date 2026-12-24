@@ -461,9 +461,8 @@ impl PanelPlaces {
         {
             return false;
         }
-        let changed = self.selected(side) != Some(key);
         self.set_selected_raw(side, Some(key.to_owned()));
-        changed
+        true
     }
 
     /// Ensures `side` has a valid selected tool if it has tools.
@@ -2009,5 +2008,997 @@ mod tests {
                 }
             }
         }
+    }
+
+    use crate::shell::{MenuTarget, SearchFiles, Shell, tests::window};
+    use gpui::{
+        AppContext, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, WindowHandle,
+        point, px, size,
+    };
+
+    fn setup_window(cx: &mut TestAppContext) -> (WindowHandle<Shell>, VisualTestContext, i64) {
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            crate::popover::bind(cx);
+        });
+        let (win, a, _) = window(cx);
+        let mut visual = VisualTestContext::from_window(win.into(), cx);
+        visual.simulate_resize(size(px(1400.), px(900.)));
+        win.update(&mut visual, |shell, w, cx| {
+            shell.focus_workspace(w, cx);
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        (win, visual, a)
+    }
+
+    /// Simulates a real pointer drag from `from` to `to`, pausing mid-drag so
+    /// the caller can inspect drop highlights before dropping.
+    fn drag_hold(visual: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+        visual.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(
+            from + point(px(10.), px(0.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        visual.run_until_parked();
+        visual.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+    }
+
+    fn drag_release(visual: &mut VisualTestContext, at: Point<Pixels>) {
+        visual.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+    }
+
+    #[gpui::test]
+    fn dragging_tools_between_panels_icon_bars_and_closed_sidebar(cx: &mut TestAppContext) {
+        let (win, mut visual, _) = setup_window(cx);
+        win.update(&mut visual, |shell, w, cx| {
+            shell.set_panel_open(PanelSide::Right, true, w, cx);
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        // 1. Drag Explorer tab from right header to left edge strip.
+        let explorer_tab = visual
+            .debug_bounds("right-panel-explorer")
+            .unwrap()
+            .center();
+        let ws = visual.debug_bounds("main-pane-frame").unwrap();
+        let left_strip_point = point(ws.left() + px(40.), px(200.));
+        drag_hold(&mut visual, explorer_tab, left_strip_point);
+        assert!(
+            visual.debug_bounds("layout-drop-strip-left").is_some(),
+            "left edge strip shows during drag"
+        );
+        assert!(
+            visual.debug_bounds("layout-drop-highlight").is_some(),
+            "left edge strip highlights under pointer"
+        );
+        drag_release(&mut visual, left_strip_point);
+
+        win.update(&mut visual, |shell, _, cx| {
+            assert_eq!(shell.tool_side(RightTab::Files), PanelSide::Left);
+            assert!(shell.panel_is_open(PanelSide::Left));
+            assert_eq!(
+                shell.panel_selected_tab(PanelSide::Left, cx),
+                Some(RightTab::Files)
+            );
+            assert!(shell.panel_is_open(PanelSide::Right));
+            assert_eq!(
+                shell.panel_selected_tab(PanelSide::Right, cx),
+                Some(RightTab::Graph)
+            );
+        })
+        .unwrap();
+
+        // 2. Drag Explorer back to the right header between History and Worktrees.
+        let left_explorer = visual
+            .debug_bounds("right-panel-explorer")
+            .unwrap()
+            .center();
+        let right_worktrees = visual.debug_bounds("right-panel-worktrees").unwrap();
+        let before_worktrees = point(right_worktrees.left() + px(2.), right_worktrees.center().y);
+        drag_hold(&mut visual, left_explorer, before_worktrees);
+        assert!(
+            visual.debug_bounds("layout-drop-line").is_some(),
+            "header insertion line shows"
+        );
+        drag_release(&mut visual, before_worktrees);
+
+        win.update(&mut visual, |shell, _, cx| {
+            assert_eq!(shell.tool_side(RightTab::Files), PanelSide::Right);
+            assert!(!shell.panel_is_open(PanelSide::Left));
+            assert_eq!(
+                shell.panel_selected_tab(PanelSide::Right, cx),
+                Some(RightTab::Files)
+            );
+            assert_eq!(
+                shell
+                    .workspace
+                    .panel_places
+                    .visible_tabs(PanelSide::Right, &[], &[]),
+                ["graph", "files", "worktrees"]
+            );
+        })
+        .unwrap();
+
+        // 3. Drag an icon between icon bars.
+        win.update(&mut visual, |shell, _, cx| {
+            shell.workspace.preferences.tool_window_bar = true;
+            shell.invalidate_chrome(cx);
+            cx.notify();
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let graph_icon = visual.debug_bounds("tool-bar-graph").unwrap().center();
+        let ws = visual.debug_bounds("main-pane-frame").unwrap();
+        let left_strip = point(ws.left() + px(40.), px(200.));
+        drag_hold(&mut visual, graph_icon, left_strip);
+        assert!(visual.debug_bounds("layout-drop-highlight").is_some());
+        drag_release(&mut visual, left_strip);
+        win.update(&mut visual, |shell, _, cx| {
+            assert_eq!(shell.tool_side(RightTab::Graph), PanelSide::Left);
+            assert!(shell.panel_is_open(PanelSide::Left));
+            assert_eq!(
+                shell.panel_selected_tab(PanelSide::Left, cx),
+                Some(RightTab::Graph)
+            );
+            assert!(shell.tool_bar_side_shown(PanelSide::Left, cx));
+        })
+        .unwrap();
+
+        // Drag Worktrees icon directly onto the left icon bar (above History).
+        let wt_icon = visual.debug_bounds("tool-bar-worktrees").unwrap().center();
+        let left_graph_icon = visual.debug_bounds("tool-bar-graph").unwrap();
+        let above_graph = point(left_graph_icon.center().x, left_graph_icon.top() + px(2.));
+        drag_hold(&mut visual, wt_icon, above_graph);
+        assert!(visual.debug_bounds("layout-drop-line").is_some());
+        drag_release(&mut visual, above_graph);
+        win.update(&mut visual, |shell, _, _| {
+            assert_eq!(
+                shell.workspace.panel_places.tools_on(PanelSide::Left, &[]),
+                ["worktrees", "graph"]
+            );
+        })
+        .unwrap();
+
+        // 4. Drag the closed sidebar's Explorer icon to the left edge strip.
+        win.update(&mut visual, |shell, w, cx| {
+            shell.workspace.preferences.tool_window_bar = false;
+            shell.reset_panel_layout(w, cx);
+            shell.workspace.project_rail_open = false;
+            shell.invalidate_chrome(cx);
+            cx.notify();
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let rail_files = visual
+            .debug_bounds("rail-workspace-files")
+            .unwrap()
+            .center();
+        let ws = visual.debug_bounds("main-pane-frame").unwrap();
+        let left_strip = point(ws.left() + px(40.), px(200.));
+        drag_hold(&mut visual, rail_files, left_strip);
+        assert!(visual.debug_bounds("layout-drop-highlight").is_some());
+        drag_release(&mut visual, left_strip);
+        win.update(&mut visual, |shell, _, cx| {
+            assert_eq!(shell.tool_side(RightTab::Files), PanelSide::Left);
+            assert!(shell.panel_is_open(PanelSide::Left));
+            assert_eq!(
+                shell.panel_selected_tab(PanelSide::Left, cx),
+                Some(RightTab::Files)
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn dragging_sidebar_by_heading_open_and_closed_and_row_drag_keeps_reordering(
+        cx: &mut TestAppContext,
+    ) {
+        let (win, mut visual, _) = setup_window(cx);
+        win.update(&mut visual, |shell, _, cx| {
+            shell.workspace.add_project("/work/second-project");
+            for i in 0..30 {
+                shell
+                    .workspace
+                    .add_project(&format!("/work/extra-project-{i}"));
+            }
+            shell
+                .workspace
+                .project_rail_expanded
+                .insert("/work/second-project".into());
+            shell.workspace.project_rail_width = 276.;
+            shell.invalidate_chrome(cx);
+            cx.notify();
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        // Scroll slightly so we can verify scroll position survives moving the sidebar.
+        let scroll_before = win
+            .update(&mut visual, |shell, _, cx| {
+                shell.scroll_project_rail(px(16.), cx);
+                shell.project_rail_list.state.logical_scroll_top()
+            })
+            .unwrap();
+        assert!(scroll_before.item_ix > 0 || scroll_before.offset_in_item > px(0.));
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        // Drag open sidebar by "Projects" heading to the right edge.
+        let heading = visual
+            .debug_bounds("rail-heading-projects")
+            .unwrap()
+            .center();
+        let right_edge = point(px(1360.), px(200.));
+        drag_hold(&mut visual, heading, right_edge);
+        let highlight = visual.debug_bounds("layout-drop-highlight").unwrap();
+        assert!((highlight.right() - px(1400.)).abs() <= px(1.));
+        assert!((highlight.size.width - px(276.)).abs() <= px(1.));
+        drag_release(&mut visual, right_edge);
+
+        let rail = visual.debug_bounds("project-rail-frame").unwrap();
+        let main = visual.debug_bounds("main-pane-frame").unwrap();
+        assert!((rail.right() - px(1400.)).abs() <= px(1.));
+        assert_eq!(main.left(), px(0.));
+        assert_eq!(rail.size.width, px(276.));
+        win.update(&mut visual, |shell, _, _| {
+            assert_eq!(shell.sidebar_side(), PanelSide::Right);
+            assert!(
+                shell
+                    .workspace
+                    .project_rail_expanded
+                    .contains("/work/second-project")
+            );
+            let scroll_after = shell.project_rail_list.state.logical_scroll_top();
+            assert_eq!(scroll_after.item_ix, scroll_before.item_ix);
+            assert_eq!(scroll_after.offset_in_item, scroll_before.offset_in_item);
+        })
+        .unwrap();
+
+        // Resize handle on the right sidebar widens it to the left.
+        let handle = visual.debug_bounds("project-rail-resize").unwrap().center();
+        let dragged = handle - point(px(30.), px(0.));
+        visual.simulate_mouse_down(handle, MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(dragged, MouseButton::Left, Default::default());
+        visual.simulate_mouse_up(dragged, MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        win.update(&mut visual, |shell, _, _| {
+            assert_eq!(shell.workspace.project_rail_width, 306.);
+        })
+        .unwrap();
+
+        // Dragging a project row still reorders projects and does NOT move the sidebar.
+        let (p0, p1) = win
+            .update(&mut visual, |shell, _, _| {
+                let projects: Vec<String> = shell
+                    .workspace
+                    .projects
+                    .iter()
+                    .filter(|p| !shell.workspace.is_chats(p))
+                    .cloned()
+                    .collect();
+                (projects[0].clone(), projects[1].clone())
+            })
+            .unwrap();
+        let name = |row: gpui::Bounds<Pixels>| point(row.left() + px(40.), row.center().y);
+        let row0 = name(visual.debug_bounds("rail-project-button-0").unwrap());
+        let row1 = name(visual.debug_bounds("rail-project-button-1").unwrap());
+        visual.simulate_mouse_down(row0, MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(row1, MouseButton::Left, Default::default());
+        visual.simulate_mouse_up(row1, MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        win.update(&mut visual, |shell, _, _| {
+            assert_eq!(shell.sidebar_side(), PanelSide::Right);
+            let after: Vec<String> = shell
+                .workspace
+                .projects
+                .iter()
+                .filter(|p| !shell.workspace.is_chats(p))
+                .cloned()
+                .collect();
+            assert_eq!(after[0], p1);
+            assert_eq!(after[1], p0);
+        })
+        .unwrap();
+
+        // Close sidebar and drag it back to the left from its empty room.
+        win.update(&mut visual, |shell, w, cx| {
+            shell.toggle_primary_sidebar(w, cx);
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let compact_room = visual
+            .debug_bounds("project-rail-compact-room")
+            .unwrap()
+            .center();
+        let left_edge = point(px(30.), px(200.));
+        drag_hold(&mut visual, compact_room, left_edge);
+        assert!(visual.debug_bounds("layout-drop-highlight").is_some());
+        drag_release(&mut visual, left_edge);
+        win.update(&mut visual, |shell, _, _| {
+            assert_eq!(shell.sidebar_side(), PanelSide::Left);
+            assert!(!shell.workspace.project_rail_open);
+        })
+        .unwrap();
+        let rail = visual.debug_bounds("project-rail-frame").unwrap();
+        assert_eq!(rail.left(), px(0.));
+    }
+
+    #[gpui::test]
+    fn escape_and_outside_release_change_nothing_and_clicks_stay_clicks(cx: &mut TestAppContext) {
+        let (win, mut visual, _) = setup_window(cx);
+        win.update(&mut visual, |shell, w, cx| {
+            shell.set_panel_open(PanelSide::Right, true, w, cx);
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        // Release outside every drop area changes nothing.
+        let explorer = visual
+            .debug_bounds("right-panel-explorer")
+            .unwrap()
+            .center();
+        let center = point(px(700.), px(450.));
+        drag_hold(&mut visual, explorer, center);
+        assert!(visual.debug_bounds("layout-drop-highlight").is_none());
+        drag_release(&mut visual, center);
+        win.update(&mut visual, |shell, _, _| {
+            assert_eq!(shell.tool_side(RightTab::Files), PanelSide::Right);
+            assert!(!shell.panel_is_open(PanelSide::Left));
+        })
+        .unwrap();
+
+        // Escape cancels an active drag over a valid drop area.
+        let explorer = visual
+            .debug_bounds("right-panel-explorer")
+            .unwrap()
+            .center();
+        let ws = visual.debug_bounds("main-pane-frame").unwrap();
+        let left_strip = point(ws.left() + px(40.), px(200.));
+        drag_hold(&mut visual, explorer, left_strip);
+        assert!(visual.debug_bounds("layout-drop-highlight").is_some());
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        drag_release(&mut visual, left_strip);
+        win.update(&mut visual, |shell, _, _| {
+            assert_eq!(shell.tool_side(RightTab::Files), PanelSide::Right);
+            assert!(!shell.panel_is_open(PanelSide::Left));
+        })
+        .unwrap();
+
+        // Click on History tab still selects History.
+        let history = visual.debug_bounds("right-panel-history").unwrap().center();
+        visual.simulate_click(history, Default::default());
+        visual.run_until_parked();
+        win.update(&mut visual, |shell, _, cx| {
+            assert_eq!(
+                shell.panel_selected_tab(PanelSide::Right, cx),
+                Some(RightTab::Graph)
+            );
+        })
+        .unwrap();
+
+        // Click on sidebar toggle still toggles the sidebar without moving it.
+        let toggle = visual.debug_bounds("toggle-sidebar").unwrap().center();
+        visual.simulate_click(toggle, Default::default());
+        visual.run_until_parked();
+        win.update(&mut visual, |shell, _, _| {
+            assert!(!shell.workspace.project_rail_open);
+            assert_eq!(shell.sidebar_side(), PanelSide::Left);
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn both_panels_open_simultaneously_draw_and_enable_both_views(cx: &mut TestAppContext) {
+        let (win, mut visual, _) = setup_window(cx);
+        win.update(&mut visual, |shell, w, cx| {
+            shell.move_tool_to_side(TOOL_FILES, PanelSide::Left, None, true, true, w, cx);
+            shell.open_tool(RightTab::Graph, false, w, cx);
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        assert!(visual.debug_bounds("left-panel-frame").is_some());
+        assert!(visual.debug_bounds("right-panel-frame").is_some());
+        win.update(&mut visual, |shell, _, cx| {
+            let panel = shell.right_panel.as_ref().unwrap().read(cx);
+            assert!(panel.explorer.read(cx).is_enabled());
+            assert!(panel.history.read(cx).is_enabled());
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn column_geometry_has_no_gaps_or_overlap_for_every_sidebar_and_panel_combination(
+        cx: &mut TestAppContext,
+    ) {
+        let (win, mut visual, _) = setup_window(cx);
+        win.update(&mut visual, |shell, w, cx| {
+            shell.move_tool_to_side(TOOL_FILES, PanelSide::Left, None, true, false, w, cx);
+        })
+        .unwrap();
+        visual.run_until_parked();
+
+        for side in [PanelSide::Left, PanelSide::Right] {
+            for rail_open in [true, false] {
+                for (left_open, right_open) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    win.update(&mut visual, |shell, w, cx| {
+                        shell.set_sidebar_side(side, cx);
+                        shell.workspace.project_rail_open = rail_open;
+                        shell.set_panel_open(PanelSide::Left, left_open, w, cx);
+                        shell.set_panel_open(PanelSide::Right, right_open, w, cx);
+                        shell.invalidate_chrome(cx);
+                        cx.notify();
+                    })
+                    .unwrap();
+                    visual.run_until_parked();
+                    visual.refresh().unwrap();
+
+                    let rail = visual.debug_bounds("project-rail-frame").unwrap();
+                    let main = visual.debug_bounds("main-pane-frame").unwrap();
+                    let left_p = visual.debug_bounds("left-panel-frame");
+                    let right_p = visual.debug_bounds("right-panel-frame");
+                    assert_eq!(left_p.is_some(), left_open);
+                    assert_eq!(right_p.is_some(), right_open);
+
+                    let mut columns = Vec::new();
+                    if side == PanelSide::Left {
+                        columns.push(rail);
+                    }
+                    if let Some(b) = left_p {
+                        columns.push(b);
+                    }
+                    columns.push(main);
+                    if let Some(b) = right_p {
+                        columns.push(b);
+                    }
+                    if side == PanelSide::Right {
+                        columns.push(rail);
+                    }
+                    assert_eq!(columns.first().unwrap().left(), px(0.));
+                    for pair in columns.windows(2) {
+                        assert!(
+                            (pair[0].right() - pair[1].left()).abs() <= px(1.),
+                            "gap or overlap for side={side:?} rail_open={rail_open} left={left_open} right={right_open}"
+                        );
+                    }
+                    assert!((columns.last().unwrap().right() - px(1400.)).abs() <= px(1.));
+
+                    if left_open {
+                        let explorer = visual.debug_bounds("right-panel-explorer").unwrap();
+                        let toggle = visual.debug_bounds("toggle-left-panel").unwrap();
+                        assert!(
+                            explorer.left() >= toggle.right(),
+                            "left tab overlapped navigation for side={side:?} rail_open={rail_open}"
+                        );
+                    }
+                    if right_open {
+                        let history = visual.debug_bounds("right-panel-history").unwrap();
+                        let diff = visual.debug_bounds("project-diff-stat").unwrap();
+                        assert!(
+                            history.right() <= diff.left(),
+                            "right tab overlapped corner for side={side:?} rail_open={rail_open}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn right_sidebar_keeps_sessions_list_and_preview_in_window_and_survives_browser_mode(
+        cx: &mut TestAppContext,
+    ) {
+        let (win, mut visual, session) = setup_window(cx);
+        win.update(&mut visual, |shell, _, cx| {
+            shell.set_sidebar_side(PanelSide::Right, cx);
+            shell.workspace.project_rail_open = false;
+            shell.invalidate_chrome(cx);
+            cx.notify();
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        // Click Sessions button in closed right sidebar -> menu stays inside window.
+        let sessions_btn = visual
+            .debug_bounds("rail-workspace-sessions")
+            .unwrap()
+            .center();
+        visual.simulate_click(sessions_btn, Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let menu_bounds = win
+            .update(&mut visual, |shell, _, cx| {
+                shell
+                    .menu
+                    .as_ref()
+                    .and_then(|m| m.menu.read(cx).surface_region().get())
+            })
+            .unwrap()
+            .expect("Sessions menu opened");
+        assert!(menu_bounds.left() >= px(0.));
+        assert!(menu_bounds.right() <= px(1400.));
+        assert!(menu_bounds.top() >= px(0.));
+        assert!(menu_bounds.bottom() <= px(900.));
+
+        // Close menu, open sidebar on right, trigger a session preview -> inside window.
+        win.update(&mut visual, |shell, _, cx| {
+            shell.close_menu(cx);
+            shell.workspace.project_rail_open = true;
+            let anchor = crate::popover::AnchorSlot::default();
+            anchor.set(Some(gpui::Bounds::new(
+                point(px(1200.), px(200.)),
+                size(px(180.), px(28.)),
+            )));
+            shell.session_preview = Some(crate::shell::SessionPreview {
+                id: session,
+                data: None,
+                anchor,
+                surface: Default::default(),
+            });
+            cx.notify();
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let preview_bounds = win
+            .update(&mut visual, |shell, _, _| {
+                shell.session_preview.as_ref().and_then(|p| p.surface.get())
+            })
+            .unwrap()
+            .expect("session preview rendered");
+        assert!(preview_bounds.left() >= px(0.));
+        assert!(preview_bounds.right() <= px(1400.));
+        assert!(
+            preview_bounds.right() <= px(1200.),
+            "preview opens toward workspace to the left of right sidebar"
+        );
+
+        // Switching to Browser mode and back keeps the sidebar on the right.
+        win.update(&mut visual, |shell, w, cx| {
+            shell.set_mode(crate::modes::AppMode::Browser, w, cx);
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let browse_rail = visual.debug_bounds("project-rail-frame").unwrap();
+        assert!((browse_rail.right() - px(1400.)).abs() <= px(1.));
+
+        win.update(&mut visual, |shell, w, cx| {
+            shell.set_mode(crate::modes::AppMode::Dev, w, cx);
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        win.update(&mut visual, |shell, _, _| {
+            assert_eq!(shell.sidebar_side(), PanelSide::Right);
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn shortcuts_diff_stat_reveal_and_compact_icons_open_whichever_panel_holds_the_tool(
+        cx: &mut TestAppContext,
+    ) {
+        let (win, mut visual, _) = setup_window(cx);
+        let extra_view = cx.new(|_| gpui::Empty);
+        cx.update(|cx| {
+            crate::code_shell::panel_tabs::show(
+                crate::code_shell::panel_tabs::PanelTab {
+                    id: "test-extra",
+                    title: "Extra",
+                    icon: "sparkles",
+                    view: extra_view.into(),
+                    focus: None,
+                    closable: true,
+                    on_close: None,
+                },
+                cx,
+            );
+        });
+        visual.run_until_parked();
+
+        win.update(&mut visual, |shell, w, cx| {
+            shell.move_tool_to_side(TOOL_FILES, PanelSide::Left, None, true, false, w, cx);
+            shell.move_tool_to_side(TOOL_CHANGES, PanelSide::Left, None, false, false, w, cx);
+            shell.move_tool_to_side("test-extra", PanelSide::Left, None, true, false, w, cx);
+            shell.set_panel_open(PanelSide::Left, false, w, cx);
+            shell.set_panel_open(PanelSide::Right, false, w, cx);
+            shell.workspace.project_rail_open = false;
+            shell.focus_workspace(w, cx);
+            shell.invalidate_chrome(cx);
+            cx.notify();
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        // 1. Explorer shortcut (SearchFiles) opens Left panel.
+        visual.dispatch_action(SearchFiles);
+        visual.run_until_parked();
+        win.update(&mut visual, |shell, w, cx| {
+            assert!(shell.panel_is_open(PanelSide::Left));
+            assert!(!shell.panel_is_open(PanelSide::Right));
+            assert_eq!(
+                shell.panel_selected_tab(PanelSide::Left, cx),
+                Some(RightTab::Files)
+            );
+            shell.set_panel_open(PanelSide::Left, false, w, cx);
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        // 2. Diff stat opens Changes in Left panel.
+        let diff = visual.debug_bounds("project-diff-stat").unwrap().center();
+        visual.simulate_click(diff, Default::default());
+        visual.run_until_parked();
+        win.update(&mut visual, |shell, w, cx| {
+            assert!(shell.panel_is_open(PanelSide::Left));
+            assert_eq!(
+                shell.panel_selected_tab(PanelSide::Left, cx),
+                Some(RightTab::Changes)
+            );
+            shell.set_panel_open(PanelSide::Left, false, w, cx);
+        })
+        .unwrap();
+        visual.run_until_parked();
+
+        // 3. reveal_panel_tab opens test-extra in Left panel.
+        win.update(&mut visual, |shell, w, cx| {
+            assert!(shell.reveal_panel_tab("test-extra", w, cx));
+            assert!(shell.panel_is_open(PanelSide::Left));
+            assert_eq!(
+                shell.panel_selected_tab(PanelSide::Left, cx),
+                Some(RightTab::Extra(ExtraTab("test-extra")))
+            );
+            shell.set_panel_open(PanelSide::Left, false, w, cx);
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        // 4. Compact sidebar's Explorer and Changes icons open Left panel.
+        let rail_files = visual
+            .debug_bounds("rail-workspace-files")
+            .unwrap()
+            .center();
+        visual.simulate_click(rail_files, Default::default());
+        visual.run_until_parked();
+        win.update(&mut visual, |shell, _, cx| {
+            assert!(shell.panel_is_open(PanelSide::Left));
+            assert_eq!(
+                shell.panel_selected_tab(PanelSide::Left, cx),
+                Some(RightTab::Files)
+            );
+        })
+        .unwrap();
+        let rail_changes = visual
+            .debug_bounds("rail-workspace-changes")
+            .unwrap()
+            .center();
+        visual.simulate_click(rail_changes, Default::default());
+        visual.run_until_parked();
+        win.update(&mut visual, |shell, _, cx| {
+            assert!(shell.panel_is_open(PanelSide::Left));
+            assert_eq!(
+                shell.panel_selected_tab(PanelSide::Left, cx),
+                Some(RightTab::Changes)
+            );
+        })
+        .unwrap();
+
+        cx.update(|cx| crate::code_shell::panel_tabs::remove("test-extra", cx));
+    }
+
+    #[gpui::test]
+    fn narrow_window_closes_first_panel_when_second_opens(cx: &mut TestAppContext) {
+        let (win, mut visual, _) = setup_window(cx);
+        visual.simulate_resize(size(px(880.), px(700.)));
+        visual.run_until_parked();
+        win.update(&mut visual, |shell, w, cx| {
+            shell.move_tool_to_side(TOOL_FILES, PanelSide::Left, None, true, false, w, cx);
+            shell.set_panel_open(PanelSide::Right, true, w, cx);
+            assert!(shell.panel_is_open(PanelSide::Right));
+            assert!(!shell.panel_is_open(PanelSide::Left));
+
+            shell.set_panel_open(PanelSide::Left, true, w, cx);
+            assert!(shell.panel_is_open(PanelSide::Left));
+            assert!(
+                !shell.panel_is_open(PanelSide::Right),
+                "right panel closed when both would squeeze the chat"
+            );
+
+            shell.set_panel_open(PanelSide::Right, true, w, cx);
+            assert!(shell.panel_is_open(PanelSide::Right));
+            assert!(!shell.panel_is_open(PanelSide::Left));
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn mono_hides_left_panel_and_restores_it_afterwards(cx: &mut TestAppContext) {
+        let (win, mut visual, session) = setup_window(cx);
+        win.update(&mut visual, |shell, w, cx| {
+            shell.move_tool_to_side(TOOL_FILES, PanelSide::Left, None, true, true, w, cx);
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("left-panel-frame").is_some());
+
+        win.update(&mut visual, |shell, w, cx| {
+            let manager = shell.mono_manager();
+            manager.update(cx, |m, cx| {
+                m.create(Vec::new(), w, cx);
+                m.dismiss_settings(w, cx);
+            });
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("left-panel-frame").is_none());
+
+        win.update(&mut visual, |shell, w, cx| {
+            shell.open(session, w, cx);
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("left-panel-frame").is_some());
+    }
+
+    #[gpui::test]
+    fn context_menus_move_sidebar_tools_buttons_terminal_and_reset_layout(cx: &mut TestAppContext) {
+        let (win, mut visual, _) = setup_window(cx);
+        win.update(&mut visual, |shell, w, cx| {
+            shell.set_panel_open(PanelSide::Right, true, w, cx);
+
+            let target = MenuTarget::PanelTab {
+                side: PanelSide::Right,
+                key: Some(TOOL_FILES.into()),
+            };
+            shell.run_menu(target, "move-tool", None, w, cx);
+            assert_eq!(shell.tool_side(RightTab::Files), PanelSide::Left);
+            assert!(shell.panel_is_open(PanelSide::Left));
+
+            shell.run_menu(
+                MenuTarget::CornerButton(CornerButton::DiffStat),
+                "move-changes-panel",
+                None,
+                w,
+                cx,
+            );
+            assert_eq!(shell.tool_side(RightTab::Changes), PanelSide::Left);
+            shell.run_menu(
+                MenuTarget::CornerButton(CornerButton::DiffStat),
+                "move-button",
+                None,
+                w,
+                cx,
+            );
+            assert_eq!(
+                shell
+                    .workspace
+                    .panel_places
+                    .button_side(CornerButton::DiffStat),
+                PanelSide::Left
+            );
+
+            shell.run_menu(
+                MenuTarget::CornerButton(CornerButton::Search),
+                "move-button",
+                None,
+                w,
+                cx,
+            );
+            shell.run_menu(
+                MenuTarget::CornerButton(CornerButton::PanelToggle),
+                "move-button",
+                None,
+                w,
+                cx,
+            );
+            assert_eq!(
+                shell.workspace.panel_places.buttons_on(PanelSide::Left),
+                [
+                    CornerButton::DiffStat,
+                    CornerButton::Search,
+                    CornerButton::PanelToggle
+                ]
+            );
+
+            shell.pick_sidebar_option("move-sidebar", w, cx);
+            assert_eq!(shell.sidebar_side(), PanelSide::Right);
+
+            shell.run_menu(
+                MenuTarget::ToolBarTerminal,
+                "move-terminal-icon",
+                None,
+                w,
+                cx,
+            );
+            assert_eq!(
+                shell.workspace.panel_places.terminal_bar_side(),
+                PanelSide::Left
+            );
+
+            shell
+                .workspace
+                .panel_places
+                .set_width(PanelSide::Left, 333.);
+            shell.workspace.right_panel_width = 411.;
+            shell
+                .workspace
+                .panel_places
+                .set_width(PanelSide::Right, 411.);
+            shell.run_menu(
+                MenuTarget::SidebarPosition,
+                "reset-panel-layout",
+                None,
+                w,
+                cx,
+            );
+            assert_eq!(shell.sidebar_side(), PanelSide::Left);
+            assert!(!shell.panel_is_open(PanelSide::Left));
+            assert_eq!(shell.tool_side(RightTab::Files), PanelSide::Right);
+            assert_eq!(shell.tool_side(RightTab::Changes), PanelSide::Right);
+            assert_eq!(shell.workspace.panel_places.buttons_on(PanelSide::Left), []);
+            assert_eq!(
+                shell.workspace.panel_places.terminal_bar_side(),
+                PanelSide::Right
+            );
+            assert_eq!(shell.workspace.panel_places.width(PanelSide::Left), 333.);
+            assert_eq!(shell.workspace.right_panel_width, 411.);
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn corner_buttons_and_terminal_icon_drag_to_left_and_back_and_work_there(
+        cx: &mut TestAppContext,
+    ) {
+        let (win, mut visual, _) = setup_window(cx);
+        let left_titlebar = point(px(300.), px(16.));
+        let right_titlebar = point(px(1360.), px(16.));
+
+        for selector in [
+            "project-diff-stat",
+            "titlebar-file-search",
+            "toggle-right-panel",
+        ] {
+            let from = visual.debug_bounds(selector).unwrap().center();
+            drag_hold(&mut visual, from, left_titlebar);
+            assert!(visual.debug_bounds("layout-drop-highlight").is_some());
+            assert!(visual.debug_bounds("layout-drop-line").is_some());
+            drag_release(&mut visual, left_titlebar);
+        }
+
+        win.update(&mut visual, |shell, _, cx| {
+            assert_eq!(
+                shell.workspace.panel_places.buttons_on(PanelSide::Left),
+                [
+                    CornerButton::DiffStat,
+                    CornerButton::Search,
+                    CornerButton::PanelToggle
+                ]
+            );
+            assert_eq!(
+                shell.workspace.panel_places.buttons_on(PanelSide::Right),
+                []
+            );
+            assert_eq!(shell.window_columns(cx).strip_trail, 0.);
+        })
+        .unwrap();
+
+        let diff_at_left = visual.debug_bounds("project-diff-stat").unwrap().center();
+        assert!(diff_at_left.x < px(500.));
+        visual.simulate_click(diff_at_left, Default::default());
+        visual.run_until_parked();
+        win.update(&mut visual, |shell, _, cx| {
+            assert!(shell.tool_is_open(RightTab::Changes, cx));
+            assert_eq!(
+                shell
+                    .workspace
+                    .panel_places
+                    .button_side(CornerButton::DiffStat),
+                PanelSide::Left
+            );
+        })
+        .unwrap();
+
+        for side in [PanelSide::Left, PanelSide::Right] {
+            for rail_open in [true, false] {
+                win.update(&mut visual, |shell, _, cx| {
+                    shell.set_sidebar_side(side, cx);
+                    shell.workspace.project_rail_open = rail_open;
+                    shell.invalidate_chrome(cx);
+                    cx.notify();
+                })
+                .unwrap();
+                visual.run_until_parked();
+                visual.refresh().unwrap();
+                let toggle = visual.debug_bounds("toggle-right-panel").unwrap();
+                let nav_back = visual.debug_bounds("visit-forward").unwrap();
+                assert!(toggle.left() >= nav_back.right());
+            }
+        }
+
+        let search_at_left = visual
+            .debug_bounds("titlebar-file-search")
+            .unwrap()
+            .center();
+        drag_hold(&mut visual, search_at_left, right_titlebar);
+        drag_release(&mut visual, right_titlebar);
+        win.update(&mut visual, |shell, _, _| {
+            assert_eq!(
+                shell
+                    .workspace
+                    .panel_places
+                    .button_side(CornerButton::Search),
+                PanelSide::Right
+            );
+        })
+        .unwrap();
+
+        win.update(&mut visual, |shell, w, cx| {
+            shell.reset_panel_layout(w, cx);
+            shell.workspace.preferences.tool_window_bar = true;
+            shell.invalidate_chrome(cx);
+            cx.notify();
+        })
+        .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        let term_icon = visual.debug_bounds("tool-bar-terminal").unwrap().center();
+        let ws = visual.debug_bounds("main-pane-frame").unwrap();
+        let left_strip = point(ws.left() + px(40.), px(200.));
+        drag_hold(&mut visual, term_icon, left_strip);
+        assert!(visual.debug_bounds("layout-drop-highlight").is_some());
+        drag_release(&mut visual, left_strip);
+        win.update(&mut visual, |shell, _, cx| {
+            assert_eq!(
+                shell.workspace.panel_places.terminal_bar_side(),
+                PanelSide::Left
+            );
+            assert!(shell.tool_bar_side_shown(PanelSide::Left, cx));
+        })
+        .unwrap();
+
+        let left_term = visual.debug_bounds("tool-bar-terminal").unwrap().center();
+        assert!(left_term.x < px(400.));
+        visual.simulate_click(left_term, Default::default());
+        visual.run_until_parked();
+        win.update(&mut visual, |shell, _, _| {
+            assert!(shell.dock_open());
+            let side = shell
+                .workspace
+                .docks
+                .get(&shell.workspace.project)
+                .map(|d| d.side);
+            assert_eq!(side, Some(crate::workspace::DockSide::Bottom));
+        })
+        .unwrap();
     }
 }

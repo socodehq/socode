@@ -2092,15 +2092,17 @@ impl Shell {
         }
         self.sync_right_panel(cx);
     }
-    /// Synchronizes any direct test or legacy mutation of `right_panel_open`
-    /// or `right_panel_width` into `panel_places`.
-    fn sync_legacy_right_from_workspace(&mut self) {
+    /// Synchronizes any direct test or legacy mutation of `right_panel_open`,
+    /// `right_panel_width`, or `RightPanel::select` into `panel_places`.
+    fn sync_legacy_right_from_workspace(&mut self, cx: &mut Context<Self>) {
         use panel_places::PanelSide;
+        let mut changed = false;
         if self.workspace.right_panel_open != self.workspace.panel_places.is_open(PanelSide::Right)
         {
             self.workspace
                 .panel_places
                 .set_open_raw(PanelSide::Right, self.workspace.right_panel_open);
+            changed = true;
         }
         if (self.workspace.right_panel_width - self.workspace.panel_places.width(PanelSide::Right))
             .abs()
@@ -2109,6 +2111,26 @@ impl Shell {
             self.workspace
                 .panel_places
                 .set_width(PanelSide::Right, self.workspace.right_panel_width);
+        }
+        if let Some(panel) = &self.right_panel {
+            let panel_tab = panel.read(cx).tab();
+            if panel_tab != self.workspace.right_panel_tab
+                && self.workspace.panel_places.side_of(panel_tab.key()) == PanelSide::Right
+            {
+                let extras = self.active_extra_keys(cx);
+                if self
+                    .workspace
+                    .panel_places
+                    .select(PanelSide::Right, panel_tab.key(), &extras)
+                {
+                    self.workspace.sync_right_panel_from_places();
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.sync_right_panel(cx);
+            self.invalidate_chrome(cx);
         }
     }
 
@@ -2263,6 +2285,7 @@ impl Shell {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn move_tool_to_side(
         &mut self,
         key: &str,
@@ -2421,7 +2444,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sync_legacy_right_from_workspace();
+        self.sync_legacy_right_from_workspace(cx);
         let open = !self.panel_is_open(side);
         self.set_panel_open(side, open, window, cx);
     }
@@ -2444,7 +2467,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         use panel_places::PanelSide;
-        self.sync_legacy_right_from_workspace();
+        self.sync_legacy_right_from_workspace(cx);
         let mono_right = side == PanelSide::Right && self.mono_active(cx);
         if side == PanelSide::Left && self.mono_active(cx) {
             return;
@@ -2460,10 +2483,12 @@ impl Shell {
         }
         // In a narrow window, opening the second panel closes the first when
         // both together would squeeze the narrowest chat below MIN_CHAT_WIDTH.
-        if open && !self.mono_active(cx) && self.panel_is_open(side.other()) {
-            if self.narrowest_chat_with_panels(true, true, cx) < MIN_CHAT_WIDTH {
-                self.set_panel_open(side.other(), false, window, cx);
-            }
+        if open
+            && !self.mono_active(cx)
+            && self.panel_is_open(side.other())
+            && self.narrowest_chat_with_panels(true, true, cx) < MIN_CHAT_WIDTH
+        {
+            self.set_panel_open(side.other(), false, window, cx);
         }
         let details_focus = if mono_right
             && let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).active.is_some())
@@ -2857,6 +2882,7 @@ impl Shell {
             .push(crate::code_shell::panel_tabs::observe(
                 cx,
                 |this: &mut Self, cx| {
+                    this.sync_legacy_right_from_workspace(cx);
                     let extras = this.active_extra_keys(cx);
                     let hidden = this.hidden_tab_keys();
                     this.workspace.panel_places.sync_extras(&extras, &hidden);
@@ -2868,12 +2894,16 @@ impl Shell {
             ));
         self.observations
             .push(cx.subscribe(&panel, |this, _, event: &PanelEvent, cx| {
+                this.sync_legacy_right_from_workspace(cx);
                 match event {
                     PanelEvent::Tab(tab) => {
                         let side = this.workspace.panel_places.side_of(tab.key());
                         let extras = this.active_extra_keys(cx);
                         this.workspace.panel_places.select(side, tab.key(), &extras);
                         this.workspace.sync_right_panel_from_places();
+                        this.sync_right_panel(cx);
+                        this.invalidate_chrome(cx);
+                        cx.notify();
                     }
                     PanelEvent::Hidden(hidden) => {
                         this.workspace.right_panel_hidden = hidden.clone();
@@ -7220,7 +7250,7 @@ impl Shell {
             PanelSide::Left => cols.left_panel_overhang + 12.,
             PanelSide::Right => {
                 if self.workspace.boxy_layout() {
-                    cols.right_panel_overhang + 12.
+                    cols.right_panel_overhang + 6.
                 } else {
                     self.diff_stat_room(cx) + CORNER_BUTTONS_WIDTH + 12. + self.window_controls
                 }
@@ -7549,7 +7579,7 @@ impl Shell {
                 let scratches = crate::scratches::tab_shown(cx);
                 let mut items = vec![
                     MenuItem::Header("Panel tabs".into()),
-                    MenuAction::new("toggle:files", RightTab::Files.label())
+                    MenuAction::new("files", RightTab::Files.label())
                         .checked(true)
                         .disabled(true)
                         .into(),
@@ -7557,14 +7587,14 @@ impl Shell {
                 for tab in [RightTab::Graph, RightTab::Worktrees] {
                     let shown = !self.workspace.right_panel_hidden.contains(&tab);
                     items.push(
-                        MenuAction::new(format!("toggle:{}", tab.key()), tab.label())
+                        MenuAction::new(tab.key(), tab.label())
                             .checked(shown)
                             .into(),
                     );
                 }
                 if let Some(shown) = scratches {
                     items.push(
-                        MenuAction::new("toggle:scratches", "Scratches")
+                        MenuAction::new("scratches", "Scratches")
                             .checked(shown)
                             .into(),
                     );
@@ -8127,14 +8157,12 @@ impl Shell {
                     }
                 }
                 "reset-panel-layout" => self.reset_panel_layout(window, cx),
-                "toggle:scratches" => {
+                "scratches" => {
                     let shown = crate::scratches::tab_shown(cx).unwrap_or(false);
                     cx.defer(move |cx| crate::scratches::set_tab_shown(!shown, cx));
                 }
-                other => {
-                    if let Some(tab_key) = other.strip_prefix("toggle:")
-                        && let Some(panel) = self.right_panel.clone()
-                    {
+                tab_key => {
+                    if let Some(panel) = self.right_panel.clone() {
                         let picked = [
                             crate::right_panel::RightTab::Graph,
                             crate::right_panel::RightTab::Worktrees,
@@ -9953,7 +9981,7 @@ impl Render for Shell {
             );
         }
         // Native fullscreen transitions resize the window, which redraws it.
-        self.sync_legacy_right_from_workspace();
+        self.sync_legacy_right_from_workspace(cx);
         self.fullscreen = window.is_fullscreen();
         self.window_controls = corner_controls_width(window);
         // The corner's tools share the panel's header with client-drawn
