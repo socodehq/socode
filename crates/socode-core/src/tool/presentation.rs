@@ -323,6 +323,10 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
         if shown.target.is_empty() && !input.is_object() {
             shown.target = call.input.clone();
         }
+    } else if shown.action == "Skill" {
+        if let Some(skill) = field(&["skill"]) {
+            shown.target = skill;
+        }
     }
     if shown.target.is_empty() {
         shown.target = path.or(query).unwrap_or_else(|| {
@@ -854,6 +858,16 @@ mod tests {
         let mut call = ToolCall::new("one", name);
         call.input = input.to_string();
         call
+    }
+
+    #[test]
+    fn skill_calls_name_the_skill() {
+        let shown = call("Skill", json!({"skill":"intentional-ui"})).presentation();
+        assert_eq!(
+            (shown.action.as_str(), shown.target.as_str()),
+            ("Skill", "intentional-ui")
+        );
+        assert!(call("Skill", json!({})).presentation().target.is_empty());
     }
 
     #[test]

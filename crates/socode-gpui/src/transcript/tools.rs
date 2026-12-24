@@ -142,6 +142,7 @@ impl TranscriptView {
             matches!(shown.action.as_str(), "Find" | "Search") && !shown.target.is_empty();
         let action = if is_search { "Search" } else { &shown.action };
         let is_file = matches!(shown.action.as_str(), "Read" | "Edit" | "Write" | "List");
+        let is_skill = shown.action == "Skill" && !shown.target.is_empty();
         let target_path = if is_file {
             shown.file_path.as_deref().map(|path| {
                 let (path, location) = crate::file_editor::file_location(
@@ -315,14 +316,17 @@ impl TranscriptView {
                                 )
                             })
                         })
-                        .when(is_file, |d| {
-                            d.rounded(px(4.)).px_1().bg(content(0.06)).child(
-                                if shown.action == "List" {
+                        .when(is_file || is_skill, |d| {
+                            d.rounded(px(4.))
+                                .px_1()
+                                .bg(content(0.06))
+                                .child(if is_skill {
+                                    icon("sparkles", 14.).into_any_element()
+                                } else if shown.action == "List" {
                                     icon("folder", 16.).into_any_element()
                                 } else {
                                     crate::activity::file_icon(&shown.target, 16.)
-                                },
-                            )
+                                })
                         })
                         .when_some(target_path, |d, path| {
                             d.role(Role::Button)
