@@ -1,6 +1,7 @@
 //! Original project navigation. Its list and shared image cache stay independent
 //! from streamed conversations.
 use super::classic_sidebar::ClassicSidebarTab;
+use super::panel_places::{DraggedLayoutItem, RailSection, ToolHost};
 use super::*;
 use crate::workspace;
 use gpui::{ListAlignment, ListState, list};
@@ -89,9 +90,29 @@ pub(super) enum RailTerminal {
     Dock(usize),
     Pane(i64),
 }
+/// One section's rows in the tool panel, with their own scroll position. It is
+/// kept while another tab is in front or the section is back in the sidebar.
+struct SectionList {
+    state: ListState,
+    rows: Vec<ProjectRailRow>,
+}
 pub(super) struct ProjectRailList {
+    owner: gpui::WeakEntity<Shell>,
+    /// The sidebar's own list.
     pub(super) state: ListState,
+    /// Every row being drawn: the sidebar's, then those of the section in the
+    /// tool panel. A project is in one section only, so each row is here once
+    /// and what looks a row up need not know which side draws it.
     pub(super) rows: Vec<ProjectRailRow>,
+    /// Where the panel's rows start in `rows`.
+    panel_start: usize,
+    /// The section the panel draws.
+    panel: Option<RailSection>,
+    /// The sections in the sidebar's list.
+    placed: Vec<RailSection>,
+    section_lists: HashMap<RailSection, SectionList>,
+    /// Whether the sidebar shows its list, not a tool or the compact rail.
+    sidebar_drawn: bool,
     compact: bool,
     pub(super) bounds: HashMap<String, AnchorSlot>,
     group_bounds: HashMap<String, AnchorSlot>,
@@ -105,26 +126,16 @@ pub(super) struct ProjectRailList {
 }
 impl ProjectRailList {
     pub(super) fn new(cx: &mut Context<Shell>) -> Self {
-        let state = ListState::new(0, ListAlignment::Top, px(96.));
         let owner = cx.weak_entity();
-        state.set_scroll_handler(move |_, _, cx| {
-            let _ = owner.update(cx, |this, cx| {
-                for bounds in this
-                    .project_rail_list
-                    .bounds
-                    .values()
-                    .chain(this.project_rail_list.group_bounds.values())
-                    .chain(this.project_rail_list.child_bounds.values())
-                    .chain(this.project_rail_list.row_bounds.values())
-                {
-                    bounds.set(None);
-                }
-                this.projects_frame.update(cx, |_, cx| cx.notify());
-            });
-        });
         Self {
-            state,
+            state: Self::list_state(&owner),
+            owner,
             rows: Vec::new(),
+            panel_start: 0,
+            panel: None,
+            placed: RailSection::ALL.to_vec(),
+            section_lists: HashMap::new(),
+            sidebar_drawn: false,
             compact: false,
             bounds: HashMap::new(),
             group_bounds: HashMap::new(),
@@ -135,35 +146,73 @@ impl ProjectRailList {
             skip_click: false,
         }
     }
-    fn update(&mut self, rows: Vec<ProjectRailRow>, compact: bool) {
+    fn list_state(owner: &gpui::WeakEntity<Shell>) -> ListState {
+        let state = ListState::new(0, ListAlignment::Top, px(96.));
+        let owner = owner.clone();
+        state.set_scroll_handler(move |_, _, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                this.project_rail_list.forget_bounds();
+                this.projects_frame.update(cx, |_, cx| cx.notify());
+            });
+        });
+        state
+    }
+    /// Rows are measured again where they are drawn next.
+    fn forget_bounds(&self) {
+        for bounds in (self.bounds.values())
+            .chain(self.group_bounds.values())
+            .chain(self.child_bounds.values())
+            .chain(self.row_bounds.values())
+        {
+            bounds.set(None);
+        }
+    }
+    /// Takes the sidebar's rows and those of the section in the panel, if one
+    /// is drawn there. `placed` are the sections in the sidebar's list.
+    fn update(
+        &mut self,
+        sidebar: Vec<ProjectRailRow>,
+        placed: Vec<RailSection>,
+        panel: Option<(RailSection, Vec<ProjectRailRow>)>,
+        compact: bool,
+    ) {
+        let section = panel.as_ref().map(|(section, _)| *section);
+        if self.placed != placed || self.panel != section {
+            self.placed = placed;
+            self.panel = section;
+            self.forget_bounds();
+        }
+        let same = self.rows[..self.panel_start] == sidebar[..]
+            && self.rows[self.panel_start..]
+                == panel.as_ref().map_or(&[][..], |(_, rows)| rows.as_slice())[..];
         // Rows that moved or left are measured again where they are drawn.
-        if compact != self.compact || self.rows != rows {
+        if compact != self.compact || !same {
             for bounds in self.row_bounds.values() {
                 bounds.set(None);
             }
         }
         if compact != self.compact {
             self.compact = compact;
-            self.rows = rows;
-            self.state.reset(self.rows.len());
-        } else if self.rows != rows {
-            let prefix = self
-                .rows
-                .iter()
-                .zip(&rows)
-                .take_while(|(a, b)| a == b)
-                .count();
-            let suffix = self.rows[prefix..]
-                .iter()
-                .rev()
-                .zip(rows[prefix..].iter().rev())
-                .take_while(|(a, b)| a == b)
-                .count();
-            self.state.splice(
-                prefix..self.rows.len() - suffix,
-                rows.len() - prefix - suffix,
-            );
-            self.rows = rows;
+            self.state.reset(sidebar.len());
+        } else {
+            splice_rows(&self.state, &self.rows[..self.panel_start], &sidebar);
+        }
+        if let Some((section, rows)) = &panel {
+            let owner = &self.owner;
+            let list = (self.section_lists.entry(*section)).or_insert_with(|| SectionList {
+                state: Self::list_state(owner),
+                rows: Vec::new(),
+            });
+            if list.rows != *rows {
+                splice_rows(&list.state, &list.rows, rows);
+                list.rows.clone_from(rows);
+            }
+        }
+        if !same {
+            self.panel_start = sidebar.len();
+            self.rows = sidebar;
+            self.rows
+                .extend(panel.into_iter().flat_map(|(_, rows)| rows));
         }
         // The global Mono roster is one naturally sized item, not a project
         // card. Its row count can change without the project list changing.
@@ -171,6 +220,31 @@ impl ProjectRailList {
             self.state.remeasure_items(0..1);
         }
     }
+    fn panel_state(&self) -> Option<&ListState> {
+        Some(&self.section_lists.get(&self.panel?)?.state)
+    }
+    /// The drawn list whose column holds `x`: the panel's section or the
+    /// sidebar's.
+    fn state_at(&self, x: Pixels) -> Option<&ListState> {
+        let drawn = self.sidebar_drawn.then_some(&self.state);
+        (self.panel_state().into_iter().chain(drawn)).find(|state| {
+            let bounds = state.viewport_bounds();
+            bounds.size.height > px(0.) && x >= bounds.left() && x <= bounds.right()
+        })
+    }
+}
+/// Tells a list which rows changed, so the others keep their heights and the
+/// scroll position.
+fn splice_rows(state: &ListState, old: &[ProjectRailRow], new: &[ProjectRailRow]) {
+    if old == new {
+        return;
+    }
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let suffix = (old[prefix..].iter().rev())
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    state.splice(prefix..old.len() - suffix, new.len() - prefix - suffix);
 }
 pub(super) struct ProjectRailDrag {
     path: String,
@@ -403,6 +477,9 @@ impl Shell {
             return;
         }
         if self.workspace.classic_layout && !self.settings_fill_window() {
+            if self.workspace.project_rail_open {
+                self.release_sidebar_tool_focus(window, cx);
+            }
             self.workspace.project_rail_open = !self.workspace.project_rail_open;
             self.project_resize = None;
             self.fit_sidebar(cx);
@@ -596,15 +673,15 @@ impl Shell {
             .into_any_element()
     }
     /// Tab row drawn under the sidebar's header when the sidebar holds at least
-    /// one visible tool: first the non-draggable "Projects" tab for the
-    /// sidebar's own list, then the tools placed in the sidebar in order.
+    /// one visible tool: first the non-draggable tab for the sidebar's own list
+    /// ("Projects", or "Home" while that section is in the panel), then the tools placed in the sidebar in order.
     fn sidebar_tool_tabs(
         &self,
         width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        use super::panel_places::{DraggedLayoutItem, ToolHost, tab_from_key};
+        use super::panel_places::tab_from_key;
         use crate::right_panel::RightTab;
         if !self.sidebar_tool_tabs_shown(cx) {
             self.layout_drag.sidebar_tabs_bar.set(None);
@@ -650,17 +727,21 @@ impl Shell {
                 .and_then(|r| r.progress(cur, window, cx))
         });
 
+        let (list_label, list_icon) = match self.section_host(RailSection::Projects) {
+            ToolHost::Sidebar => ("Projects", "folder"),
+            ToolHost::Panel => ("Home", "home-01"),
+        };
         let projects_tab = crate::project_tabs::tab_button(
             "sidebar-tab-projects",
-            crate::project_tabs::TabLabel::from("Projects").max_width(label_max),
-            "folder",
+            crate::project_tabs::TabLabel::from(list_label).max_width(label_max),
+            list_icon,
             projects_selected,
             false,
             if projects_selected { 1. } else { 0. },
             window,
         )
-        .tooltip(tip("Projects"))
-        .on_click(cx.listener(|this, _, _, cx| this.select_sidebar_list(cx)));
+        .tooltip(tip(list_label))
+        .on_click(cx.listener(|this, _, window, cx| this.select_sidebar_list(window, cx)));
 
         let tool_tabs = tabs.into_iter().map(|(id, label, path, tab)| {
             let selected = current == Some(tab);
@@ -747,6 +828,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.project_rail_list.sidebar_drawn = false;
         if compact {
             self.layout_drag.sidebar_tabs_bar.set(None);
             return div()
@@ -762,10 +844,9 @@ impl Shell {
                         .w_full()
                         .min_h(px(8.))
                         .flex_1()
-                        .on_drag(
-                            super::panel_places::DraggedLayoutItem::sidebar(),
-                            |dragged, _, _, cx| cx.new(|_| dragged.clone()),
-                        )
+                        .on_drag(DraggedLayoutItem::sidebar(), |dragged, _, _, cx| {
+                            cx.new(|_| dragged.clone())
+                        })
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -807,6 +888,7 @@ impl Shell {
                 .into_any_element();
         }
         self.prepare_project_rail(compact, cx);
+        self.project_rail_list.sidebar_drawn = true;
         let owner = cx.weak_entity();
         let rows = list(self.project_rail_list.state.clone(), move |ix, _, cx| {
             owner
@@ -827,98 +909,164 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .on_drag(
-                        super::panel_places::DraggedLayoutItem::sidebar(),
-                        |dragged, _, _, cx| cx.new(|_| dragged.clone()),
-                    )
+                    .on_drag(DraggedLayoutItem::sidebar(), |dragged, _, _, cx| {
+                        cx.new(|_| dragged.clone())
+                    })
                     .child(rows),
             )
             .into_any_element()
     }
+    /// The sections that have rows. Projects always does: without any it says
+    /// so, and its heading adds one.
+    pub(super) fn sections_with_rows(&self) -> Vec<RailSection> {
+        let workspace = &self.workspace;
+        RailSection::ALL
+            .into_iter()
+            .filter(|section| match section {
+                RailSection::Chats => workspace.chats.is_some(),
+                RailSection::Pinned => (workspace.projects.iter())
+                    .any(|p| !workspace.is_chats(p) && workspace.project_rail_pinned.contains(p)),
+                RailSection::Groups => !workspace.project_rail_groups.is_empty(),
+                RailSection::Projects => true,
+            })
+            .collect()
+    }
+    /// Whether the sections can be moved: with the project rail, and not over
+    /// a Mono, whose own panel is there then.
+    pub(super) fn sections_movable(&self, cx: &App) -> bool {
+        self.workspace.classic_layout && !self.mono_active(cx)
+    }
+    /// Where a section was put.
+    pub(super) fn section_host(&self, section: RailSection) -> ToolHost {
+        self.workspace.panel_places.host_of(section.key())
+    }
+    /// Whether the panel holds the section now. Over a Mono all of them are in
+    /// the sidebar's list; their places are kept.
+    fn section_in_panel(&self, section: RailSection, cx: &App) -> bool {
+        self.sections_movable(cx) && self.section_host(section) == ToolHost::Panel
+    }
+    /// The section the tool panel has in front, while the panel is drawn.
+    pub(super) fn drawn_panel_section(&self, cx: &App) -> Option<RailSection> {
+        if !self.sections_movable(cx) || !self.right_panel_shown(cx) {
+            return None;
+        }
+        RailSection::from_tab(self.panel_selected_tab(cx)?)
+    }
+    /// Prepares the rows again when the sections belong elsewhere than they
+    /// were last put, which a Mono or the panel closing changes. Returns
+    /// whether they moved.
+    pub(super) fn settle_sections(&mut self, cx: &App) -> bool {
+        let list = &self.project_rail_list;
+        let moved = list.panel != self.drawn_panel_section(cx)
+            || (RailSection::ALL.into_iter())
+                .any(|s| list.placed.contains(&s) == self.section_in_panel(s, cx));
+        if moved {
+            self.prepare_project_rail(self.project_rail_list.compact, cx);
+        }
+        moved
+    }
+    /// Lets go of a section that lost its last row, or takes one that has rows
+    /// again, as tools that leave and come back.
+    pub(super) fn sync_rail_sections(&mut self, cx: &mut Context<Self>) {
+        let sections = self.sections_with_rows();
+        let Some(known) = self.rail_sections.replace(sections.clone()) else {
+            return;
+        };
+        if known == sections {
+            return;
+        }
+        self.sync_legacy_right_from_workspace(cx);
+        let extras = self.active_extra_keys(cx);
+        let hidden = self.hidden_tab_keys();
+        self.workspace
+            .panel_places
+            .reconcile_selections(&extras, &hidden);
+        self.workspace.sync_right_panel_from_places();
+        self.sync_right_panel(cx);
+        cx.notify();
+    }
+    /// The rows of the sidebar's list and of the section in the panel.
     fn prepare_project_rail(&mut self, compact: bool, cx: &App) {
-        let mut rows = Vec::new();
+        let mut sidebar = Vec::new();
         if self.workspace.preferences.monos {
-            rows.push(ProjectRailRow::Monos);
+            sidebar.push(ProjectRailRow::Monos);
         }
-        // Chats leads the rail, above every section of the user's projects.
-        if let Some(chats) = &self.workspace.chats {
-            // A heading of its own, like Monos above it, so the Chats card
-            // does not read as one of the Monos.
-            if !compact {
-                rows.push(ProjectRailRow::Heading(crate::chats::NAME));
-            }
-            rows.push(ProjectRailRow::Project {
-                path: chats.clone(),
-                grouped: false,
-            });
-            rows.push(ProjectRailRow::Gap);
-        }
-        let projects: Vec<&String> = (self.workspace.projects.iter())
-            .filter(|p| !self.workspace.is_chats(p))
+        let placed: Vec<RailSection> = RailSection::ALL
+            .into_iter()
+            .filter(|section| !self.section_in_panel(*section, cx))
             .collect();
-        let pinned: Vec<_> = projects
-            .iter()
-            .filter(|p| self.workspace.project_rail_pinned.contains(**p))
-            .map(|p| (*p).clone())
-            .collect();
-        if !pinned.is_empty() {
-            if !compact {
-                rows.push(ProjectRailRow::Heading("Pinned"));
-            }
-            rows.extend(pinned.into_iter().map(|path| ProjectRailRow::Project {
-                path,
-                grouped: false,
-            }));
-            rows.push(ProjectRailRow::Gap);
+        for section in &placed {
+            sidebar.extend(self.rail_section_rows(*section, compact, cx));
         }
-        if !self.workspace.project_rail_groups.is_empty() {
-            if !compact {
-                rows.push(ProjectRailRow::Heading("Groups"));
+        let panel = self
+            .drawn_panel_section(cx)
+            .map(|section| (section, self.rail_section_rows(section, false, cx)));
+        self.project_rail_list
+            .update(sidebar, placed, panel, compact);
+    }
+    /// A section's heading and rows, with those of its open projects, or
+    /// nothing when it has none. The same rows on either side.
+    fn rail_section_rows(
+        &self,
+        section: RailSection,
+        compact: bool,
+        cx: &App,
+    ) -> Vec<ProjectRailRow> {
+        let mut rows = Vec::new();
+        let projects = || (self.workspace.projects.iter()).filter(|p| !self.workspace.is_chats(p));
+        let pinned = |path: &String| self.workspace.project_rail_pinned.contains(path);
+        let project = |path: &String| ProjectRailRow::Project {
+            path: path.clone(),
+            grouped: false,
+        };
+        match section {
+            // Chats leads the rail, above every section of the user's
+            // projects. It has a heading of its own, like Monos above it, so
+            // the Chats card does not read as one of the Monos.
+            RailSection::Chats => rows.extend(self.workspace.chats.iter().map(project)),
+            RailSection::Pinned => rows.extend(projects().filter(|p| pinned(p)).map(project)),
+            RailSection::Groups => {
+                for group in &self.workspace.project_rail_groups {
+                    if !compact {
+                        rows.push(ProjectRailRow::Group(group.id.clone()));
+                    }
+                    if compact || !group.collapsed {
+                        rows.extend(
+                            projects()
+                                .filter(|p| {
+                                    !pinned(p)
+                                        && self.workspace.project_rail_assignments.get(*p)
+                                            == Some(&group.id)
+                                })
+                                .map(|path| ProjectRailRow::Project {
+                                    path: path.clone(),
+                                    grouped: !compact,
+                                }),
+                        );
+                    }
+                }
             }
-            for group in &self.workspace.project_rail_groups {
-                let items: Vec<_> = projects
-                    .iter()
-                    .filter(|p| {
-                        !self.workspace.project_rail_pinned.contains(**p)
-                            && self.workspace.project_rail_assignments.get(**p) == Some(&group.id)
+            RailSection::Projects => {
+                let grouped = |path: &String| {
+                    (self.workspace.project_rail_assignments.get(path)).is_some_and(|id| {
+                        (self.workspace.project_rail_groups.iter()).any(|g| &g.id == id)
                     })
-                    .map(|p| (*p).clone())
-                    .collect();
-                if !compact {
-                    rows.push(ProjectRailRow::Group(group.id.clone()));
-                }
-                if compact || !group.collapsed {
-                    rows.extend(items.into_iter().map(|path| ProjectRailRow::Project {
-                        path,
-                        grouped: !compact,
-                    }));
+                };
+                rows.extend(
+                    projects()
+                        .filter(|p| !pinned(p) && !grouped(p))
+                        .map(project),
+                );
+                if rows.is_empty() && self.workspace.project_rail_groups.is_empty() {
+                    rows.push(ProjectRailRow::Empty);
                 }
             }
-            rows.push(ProjectRailRow::Gap);
         }
-        rows.push(ProjectRailRow::Heading("Projects"));
-        let mut count = 0;
-        for path in projects {
-            let grouped = self
-                .workspace
-                .project_rail_assignments
-                .get(path)
-                .is_some_and(|id| {
-                    self.workspace
-                        .project_rail_groups
-                        .iter()
-                        .any(|g| &g.id == id)
-                });
-            if !self.workspace.project_rail_pinned.contains(path) && !grouped {
-                count += 1;
-                rows.push(ProjectRailRow::Project {
-                    path: path.clone(),
-                    grouped: false,
-                });
-            }
+        if rows.is_empty() && section != RailSection::Projects {
+            return rows;
         }
-        if count == 0 && self.workspace.project_rail_groups.is_empty() {
-            rows.push(ProjectRailRow::Empty);
+        if !compact || section == RailSection::Projects {
+            rows.insert(0, ProjectRailRow::Heading(section.label()));
         }
         rows.push(ProjectRailRow::Gap);
         if !compact && self.project_rail_tree_on() {
@@ -937,7 +1085,34 @@ impl Shell {
             }
             rows = tree;
         }
-        self.project_rail_list.update(rows, compact);
+        rows
+    }
+    /// The body of a section's tab in the tool panel: its rows as the sidebar
+    /// draws them, under the heading with its buttons.
+    pub(super) fn panel_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.prepare_project_rail(false, cx);
+        let Some(state) = self.project_rail_list.panel_state().cloned() else {
+            return div().into_any_element();
+        };
+        let owner = cx.weak_entity();
+        let rows = list(state, move |ix, _, cx| {
+            owner
+                .update(cx, |this, cx| {
+                    let ix = this.project_rail_list.panel_start + ix;
+                    this.project_rail_list_row(ix, false, cx)
+                })
+                .unwrap_or_else(|_| div().into_any())
+        })
+        .size_full();
+        div()
+            .id("panel-section")
+            .debug_selector(|| "panel-section".into())
+            .role(Role::Navigation)
+            .aria_label("Projects")
+            .size_full()
+            .pt_1()
+            .child(rows)
+            .into_any_element()
     }
     fn project_rail_list_row(
         &mut self,
@@ -1030,10 +1205,33 @@ impl Shell {
             .flex()
             .items_center()
             .gap_1()
-            .on_drag(
-                super::panel_places::DraggedLayoutItem::sidebar(),
-                |dragged, _, _, cx| cx.new(|_| dragged.clone()),
-            )
+            .map(|d| {
+                // A heading carries its own section; the room below the list
+                // and the sidebar's toggle carry the whole sidebar.
+                let Some(section) =
+                    RailSection::from_label(label).filter(|_| self.sections_movable(cx))
+                else {
+                    return d.on_drag(DraggedLayoutItem::sidebar(), |dragged, _, _, cx| {
+                        cx.new(|_| dragged.clone())
+                    });
+                };
+                d.on_drag(DraggedLayoutItem::section(section), |dragged, _, _, cx| {
+                    cx.new(|_| dragged.clone())
+                })
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        this.open_menu(
+                            MenuTarget::RailSection(section),
+                            Anchor::Point(event.position),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+            })
             .when(compact, |d| d.px(px(14.)))
             .when(!compact, |d| {
                 d.child(
@@ -1338,10 +1536,9 @@ impl Shell {
                     .hover(|s| s.bg(content(0.1)))
                     .child(picker_mark)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_drag(
-                        super::panel_places::DraggedLayoutItem::sidebar(),
-                        |dragged, _, _, cx| cx.new(|_| dragged.clone()),
-                    )
+                    .on_drag(DraggedLayoutItem::sidebar(), |dragged, _, _, cx| {
+                        cx.new(|_| dragged.clone())
+                    })
                     .on_click(cx.listener(|this, e: &gpui::ClickEvent, w, cx| {
                         if this.menu_open(&MenuTarget::CompactProjectPicker) {
                             this.close_menu(cx);
@@ -1379,10 +1576,8 @@ impl Shell {
                         .as_ref()
                         .is_some_and(|s| s.files > 0 || s.additions > 0 || s.deletions > 0);
                 let drag_item = match rail_panel_tab(tab) {
-                    Some(panel_tab) => {
-                        super::panel_places::DraggedLayoutItem::tool(panel_tab.key(), label, glyph)
-                    }
-                    None => super::panel_places::DraggedLayoutItem::sidebar(),
+                    Some(panel_tab) => DraggedLayoutItem::tool(panel_tab.key(), label, glyph),
+                    None => DraggedLayoutItem::sidebar(),
                 };
                 icon_button(
                     match tab {
@@ -1443,10 +1638,9 @@ impl Shell {
                     .size(px(32.))
                     .when(self.everywhere.is_some(), |d| d.bg(content(0.1)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_drag(
-                        super::panel_places::DraggedLayoutItem::sidebar(),
-                        |dragged, _, _, cx| cx.new(|_| dragged.clone()),
-                    )
+                    .on_drag(DraggedLayoutItem::sidebar(), |dragged, _, _, cx| {
+                        cx.new(|_| dragged.clone())
+                    })
                     .on_click(cx.listener(|this, _, w, cx| {
                         if this.everywhere.is_some() {
                             this.close_everywhere(w, cx)
@@ -1483,10 +1677,9 @@ impl Shell {
                         .size(px(32.))
                         .relative()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_drag(
-                            super::panel_places::DraggedLayoutItem::sidebar(),
-                            |dragged, _, _, cx| cx.new(|_| dragged.clone()),
-                        )
+                        .on_drag(DraggedLayoutItem::sidebar(), |dragged, _, _, cx| {
+                            cx.new(|_| dragged.clone())
+                        })
                         .when(selected, |d| d.bg(content(0.1)))
                         .when(view == workspace::AppView::Inbox && inbox_unread, |d| {
                             d.child(
@@ -2123,7 +2316,15 @@ impl Shell {
         if let Some(ix) = self.project_rail_list.rows.iter().position(
             |row| matches!(row,ProjectRailRow::Project {path,..} if path==&self.workspace.project),
         ) {
-            self.project_rail_list.state.scroll_to_reveal_item(ix);
+            let list = &self.project_rail_list;
+            match ix.checked_sub(list.panel_start) {
+                Some(ix) => {
+                    if let Some(state) = list.panel_state() {
+                        state.scroll_to_reveal_item(ix);
+                    }
+                }
+                None => list.state.scroll_to_reveal_item(ix),
+            }
         }
     }
     pub(super) fn toggle_project_rail_pin(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -2234,11 +2435,12 @@ impl Shell {
         }
         self.workspace.classic_layout
             && self.workspace.project_rail_open
-            && self
-                .project_rail_list
-                .shifts
-                .values()
-                .any(|shift| shift.from != shift.to && !shift.at(std::time::Instant::now()).1)
+            && self.project_rail_rows_moving()
+    }
+    /// Whether a reorder is still sliding rows, on either side.
+    pub(super) fn project_rail_rows_moving(&self) -> bool {
+        (self.project_rail_list.shifts.values())
+            .any(|shift| shift.from != shift.to && !shift.at(std::time::Instant::now()).1)
     }
     fn start_project_rail_drag(
         &mut self,
@@ -2448,21 +2650,23 @@ impl Shell {
         self.persist(cx);
         self.projects_frame.update(cx, |_, cx| cx.notify());
     }
-    /// The tree list's visible area, once it has been laid out.
-    pub(super) fn project_rail_viewport(&self) -> Option<Bounds<Pixels>> {
-        let bounds = self.project_rail_list.state.viewport_bounds();
-        (bounds.size.height > px(0.)).then_some(bounds)
+    #[cfg(test)]
+    pub(super) fn panel_scroll_top(&self) -> gpui::ListOffset {
+        (self.project_rail_list.panel_state().unwrap()).logical_scroll_top()
     }
-    /// Scrolls the tree; rows are measured again where they are drawn next.
-    pub(super) fn scroll_project_rail(&mut self, by: Pixels, cx: &mut Context<Self>) {
-        self.project_rail_list.state.scroll_by(by);
-        for bounds in (self.project_rail_list.bounds.values())
-            .chain(self.project_rail_list.group_bounds.values())
-            .chain(self.project_rail_list.child_bounds.values())
-            .chain(self.project_rail_list.row_bounds.values())
-        {
-            bounds.set(None);
-        }
+    /// The visible area of the tree list at `x`, once it has been laid out:
+    /// the sidebar's, or that of the section in the tool panel.
+    pub(super) fn project_rail_viewport(&self, x: Pixels) -> Option<Bounds<Pixels>> {
+        Some(self.project_rail_list.state_at(x)?.viewport_bounds())
+    }
+    /// Scrolls the tree list at `x`; rows are measured again where they are
+    /// drawn next.
+    pub(super) fn scroll_project_rail(&mut self, x: Pixels, by: Pixels, cx: &mut Context<Self>) {
+        let Some(state) = self.project_rail_list.state_at(x) else {
+            return;
+        };
+        state.scroll_by(by);
+        self.project_rail_list.forget_bounds();
         self.projects_frame.update(cx, |_, cx| cx.notify());
     }
     pub(super) fn cancel_project_rail_drag(&mut self, cx: &mut Context<Self>) -> bool {

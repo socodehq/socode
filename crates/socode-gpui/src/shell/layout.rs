@@ -1,7 +1,7 @@
 // Navigation and frame style are independent. The original layout adds a
 // project rail beside the sessions sidebar. The new layout keeps one sidebar
 // and offers either an inset rounded card or the existing full-height boxy frame.
-use super::panel_places::{ToolHost, tab_from_key};
+use super::panel_places::{RailSection, ToolHost, tab_from_key};
 use super::{Shell, titlebar_drag_area};
 use crate::{
     project_tabs::tab_button,
@@ -564,7 +564,7 @@ impl Shell {
             };
         }
         let buttons = self.right_chrome_width(cx);
-        if self.tool_bar_shown(cx) || !self.git.read(cx).available() {
+        if self.tool_bar_shown(cx) || !self.panel_has_tools(cx) {
             return buttons;
         }
         let tabs = if self.corner_tabs_shown() {
@@ -617,16 +617,15 @@ impl Shell {
             );
         }
         let extras = self.active_extra_keys(cx);
-        let hidden = self.hidden_tab_keys();
-        let visible_keys =
-            self.workspace
-                .panel_places
-                .visible_tabs(ToolHost::Panel, &extras, &hidden);
+        let visible_keys = self.panel_header_keys(cx);
         let extra_tabs = crate::code_shell::panel_tabs::tabs(cx);
         let tabs: Vec<(&'static str, &'static str, &'static str, RightTab)> = visible_keys
             .into_iter()
             .filter_map(|key| {
-                let tab = tab_from_key(key, &extras)?;
+                let tab = tab_from_key(&key, &extras)?;
+                if let Some(section) = RailSection::from_tab(tab) {
+                    return Some((section.tab_id(), section.label(), section.icon(), tab));
+                }
                 let (id, label, path) = match tab {
                     RightTab::Files => ("right-panel-explorer", "Explorer", "file-script"),
                     RightTab::Graph => ("right-panel-history", "History", "clock"),
@@ -694,10 +693,8 @@ impl Shell {
                                     _ => 0.,
                                 };
                                 let tab_key = tab.key().to_owned();
-                                let drag_item = super::panel_places::DraggedLayoutItem::tool(
-                                    tab_key.clone(),
-                                    label,
-                                    path,
+                                let drag_item = super::panel_places::DraggedLayoutItem::panel_item(
+                                    tab, label, path,
                                 );
                                 tab_button(
                                     id,

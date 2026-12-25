@@ -5,9 +5,15 @@
 //! placement, fallback, persistence and column geometry can be tested on their
 //! own. The shell asks them; nothing else decides where a tool or button lives.
 //!
-//! There are two hosts for tools (and, in phase B, sidebar sections):
+//! There are two hosts for tools and the sidebar's sections:
 //! `ToolHost::Sidebar` (inside the project rail on whichever side of the window
 //! the sidebar sits) and `ToolHost::Panel` (the single right-hand tool panel).
+//!
+//! A section (Chats, Pinned, Groups, Projects) is in the panel when its key is
+//! in `panel_order`, and otherwise in the sidebar's own list, where its place
+//! is fixed. Callers pass the sections that have rows with the registered
+//! feature tabs (`active_extras`), so one without rows has no tab but keeps
+//! its place.
 use crate::right_panel::{ExtraTab, RightTab, WIDTH_DEFAULT, WIDTH_MAX, WIDTH_MIN};
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +22,84 @@ pub(crate) const TOOL_GRAPH: &str = "graph";
 pub(crate) const TOOL_WORKTREES: &str = "worktrees";
 pub(crate) const TOOL_CHANGES: &str = "changes";
 const BUILTIN_TOOLS: [&str; 4] = [TOOL_FILES, TOOL_GRAPH, TOOL_WORKTREES, TOOL_CHANGES];
+
+/// One heading of the sidebar's list with its rows, which can move to the
+/// tool panel on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RailSection {
+    Chats,
+    Pinned,
+    Groups,
+    Projects,
+}
+
+impl RailSection {
+    /// In the order the sidebar lists them.
+    pub(crate) const ALL: [Self; 4] = [Self::Chats, Self::Pinned, Self::Groups, Self::Projects];
+
+    /// The saved key. The prefix keeps it apart from tools and feature tabs.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Chats => "section:chats",
+            Self::Pinned => "section:pinned",
+            Self::Groups => "section:groups",
+            Self::Projects => "section:projects",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|section| section.key() == key)
+    }
+
+    pub(crate) fn from_tab(tab: RightTab) -> Option<Self> {
+        Self::from_key(tab.key())
+    }
+
+    /// The section as a tab of the panel.
+    #[cfg(test)]
+    pub(crate) fn tab(self) -> RightTab {
+        RightTab::Extra(ExtraTab(self.key()))
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Chats => crate::chats::NAME,
+            Self::Pinned => "Pinned",
+            Self::Groups => "Groups",
+            Self::Projects => "Projects",
+        }
+    }
+
+    pub(crate) fn from_label(label: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|section| section.label() == label)
+    }
+
+    pub(crate) fn icon(self) -> &'static str {
+        match self {
+            Self::Chats => "chat",
+            Self::Pinned => "pin",
+            Self::Groups => "folder-tree",
+            Self::Projects => "folder",
+        }
+    }
+
+    /// The id of its tab in the panel's header.
+    pub(crate) fn tab_id(self) -> &'static str {
+        match self {
+            Self::Chats => "right-panel-section-chats",
+            Self::Pinned => "right-panel-section-pinned",
+            Self::Groups => "right-panel-section-groups",
+            Self::Projects => "right-panel-section-projects",
+        }
+    }
+}
+
+/// Whether `key` names a sidebar section, not a tool.
+pub(crate) fn is_section(key: &str) -> bool {
+    RailSection::from_key(key).is_some()
+}
 
 /// Which edge of the window holds the sidebar or a corner button cluster.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -35,7 +119,7 @@ impl PanelSide {
     }
 }
 
-/// Which of the two hosts currently holds a tool (or, later, a sidebar section).
+/// Which of the two hosts currently holds a tool or a sidebar section.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ToolHost {
@@ -245,6 +329,9 @@ impl PanelPlaces {
     pub(crate) fn normalize(&mut self) {
         self.panel_width = clamp_panel_width(self.panel_width);
 
+        // A section in the sidebar is in its list, never among its tool tabs.
+        self.sidebar_order.retain(|key| !is_section(key));
+
         // Deduplicate tools across both hosts; every item lives in one host.
         let mut seen_tools = Vec::new();
         self.sidebar_order.retain(|key| {
@@ -391,8 +478,16 @@ impl PanelPlaces {
         self.sidebar_tab.take().is_some()
     }
 
-    /// Which host currently holds tool `key`. Unknown keys default to Panel.
+    /// Which host currently holds `key`. A section is in the sidebar until it
+    /// is moved; unknown tools default to Panel.
     pub(crate) fn host_of(&self, key: &str) -> ToolHost {
+        if is_section(key) {
+            return if self.panel_order.iter().any(|k| k == key) {
+                ToolHost::Panel
+            } else {
+                ToolHost::Sidebar
+            };
+        }
         if self.sidebar_order.iter().any(|k| k == key) {
             ToolHost::Sidebar
         } else {
@@ -441,6 +536,49 @@ impl PanelPlaces {
                 let allowed_in_header = host == ToolHost::Sidebar || *key != TOOL_CHANGES;
                 allowed_in_header && is_visible_tool(key, active_extras, hidden)
             })
+            .collect()
+    }
+
+    /// The panel's items that show in the current project, in order. Where the
+    /// project has no tools (`tools_usable` is false: Chats, a folder without
+    /// Git) only the sections are left.
+    pub(crate) fn panel_items_here<'a>(
+        &'a self,
+        tools_usable: bool,
+        active_extras: &[&str],
+        hidden: &[&str],
+    ) -> Vec<&'a str> {
+        self.panel_order
+            .iter()
+            .map(String::as_str)
+            .filter(|key| is_visible_tool(key, active_extras, hidden))
+            .filter(|key| tools_usable || is_section(key))
+            .collect()
+    }
+
+    /// The item the panel shows in the current project: the selected one, or
+    /// the first section while the selected one cannot show here. The saved
+    /// selection stays, so the tool is back in a project that has tools.
+    pub(crate) fn panel_item_here(
+        &self,
+        tools_usable: bool,
+        active_extras: &[&str],
+        hidden: &[&str],
+    ) -> Option<&str> {
+        let items = self.panel_items_here(tools_usable, active_extras, hidden);
+        let selected = self.panel_tab.as_deref();
+        match items.iter().copied().find(|key| Some(*key) == selected) {
+            Some(key) => Some(key),
+            None => items.into_iter().find(|key| is_section(key)),
+        }
+    }
+
+    /// The panel's order without the sections, for the legacy strip field.
+    pub(crate) fn legacy_panel_strip(&self) -> Vec<String> {
+        self.panel_order
+            .iter()
+            .filter(|key| !is_section(key))
+            .cloned()
             .collect()
     }
 
@@ -509,7 +647,7 @@ impl PanelPlaces {
     ///   selected; if none is left, the panel closes and the sidebar returns
     ///   to its Projects list.
     pub(crate) fn sync_extras(&mut self, active_extras: &[&str], hidden: &[&str]) {
-        for &extra in active_extras {
+        for &extra in active_extras.iter().filter(|key| !is_section(key)) {
             let known = self.sidebar_order.iter().any(|k| k == extra)
                 || self.panel_order.iter().any(|k| k == extra);
             if !known {
@@ -656,13 +794,17 @@ impl PanelPlaces {
         self.sidebar_order.retain(|k| k != key);
         self.panel_order.retain(|k| k != key);
 
-        // Insert `key` into `to_host`.
+        // Insert `key` into `to_host`. A section has its own place in the
+        // sidebar's list, so there it needs no entry.
+        let to_list = to_host == ToolHost::Sidebar && is_section(key);
         let order = self.raw_order_mut(to_host);
         let insert_at = before_key
             .as_deref()
             .and_then(|anchor| order.iter().position(|k| k == anchor))
             .unwrap_or(order.len());
-        order.insert(insert_at, key.to_owned());
+        if !to_list {
+            order.insert(insert_at, key.to_owned());
+        }
 
         // Apply fallback / close on `from_host`.
         if from_host != to_host {
@@ -685,8 +827,9 @@ impl PanelPlaces {
             }
         }
 
-        // Select `key` in `to_host`.
-        self.set_selected_raw(to_host, Some(key.to_owned()));
+        // Select `key` in `to_host`; a section back in the sidebar is in its
+        // list, so the list comes to the front.
+        self.set_selected_raw(to_host, (!to_list).then(|| key.to_owned()));
     }
 
     /// Which end of the title bar currently holds `button`.
@@ -752,7 +895,7 @@ impl PanelPlaces {
         list.insert(insert_at, key.to_owned());
     }
 
-    /// Returns the sidebar, every tool and every corner button to their default
+    /// Returns the sidebar, its sections, every tool and every corner button to their default
     /// places and order, returning the sidebar to its Projects list. Widths are
     /// kept as the user set them.
     pub(crate) fn reset(&mut self, active_extras: &[&str], hidden: &[&str]) {
@@ -762,7 +905,10 @@ impl PanelPlaces {
 
         let mut unknown_tools = Vec::new();
         for key in self.sidebar_order.iter().chain(&self.panel_order) {
-            if !is_available_tool(key, active_extras) && !unknown_tools.contains(key) {
+            if !is_section(key)
+                && !is_available_tool(key, active_extras)
+                && !unknown_tools.contains(key)
+            {
                 unknown_tools.push(key.clone());
             }
         }
@@ -778,7 +924,7 @@ impl PanelPlaces {
             TOOL_GRAPH.to_owned(),
             TOOL_WORKTREES.to_owned(),
         ];
-        for &extra in active_extras {
+        for &extra in active_extras.iter().filter(|key| !is_section(key)) {
             if !panel_order.iter().any(|k| k == extra) {
                 panel_order.push(extra.to_owned());
             }
@@ -793,7 +939,7 @@ impl PanelPlaces {
         self.panel_open = panel_open;
         self.panel_width = panel_width;
         self.sidebar_tab = None;
-        if panel_tab.is_none() {
+        if panel_tab.as_deref().is_none_or(is_section) {
             panel_tab = Some(TOOL_FILES.to_owned());
         }
         self.panel_tab = panel_tab;
@@ -937,7 +1083,11 @@ pub(crate) const EDGE_STRIP_WIDTH: f32 = 120.;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DragKind {
     Sidebar,
-    Tool { key: String },
+    Tool {
+        key: String,
+    },
+    /// One section of the sidebar's list.
+    Section(RailSection),
     CornerButton(CornerButton),
 }
 
@@ -968,6 +1118,26 @@ impl DraggedLayoutItem {
             kind: DragKind::Tool { key: key.into() },
             label: label.into(),
             icon,
+        }
+    }
+
+    pub(crate) fn section(section: RailSection) -> Self {
+        Self {
+            kind: DragKind::Section(section),
+            label: section.label().into(),
+            icon: section.icon(),
+        }
+    }
+
+    /// The payload of a tab or icon in the panel: a tool or a section.
+    pub(crate) fn panel_item(
+        tab: RightTab,
+        label: impl Into<gpui::SharedString>,
+        icon: &'static str,
+    ) -> Self {
+        match RailSection::from_tab(tab) {
+            Some(section) => Self::section(section),
+            None => Self::tool(tab.key(), label, icon),
         }
     }
 
@@ -1098,11 +1268,18 @@ impl super::Shell {
         match kind {
             DragKind::Sidebar | DragKind::CornerButton(_) => !self.settings_in_front(),
             DragKind::Tool { .. } => {
-                !self.settings_in_front()
-                    && !self.mono_active(cx)
-                    && !self.workspace.in_chats()
-                    && self.git.read(cx).available()
+                !self.settings_in_front() && !self.mono_active(cx) && self.tools_usable(cx)
             }
+            DragKind::Section(_) => !self.settings_in_front() && self.sections_movable(cx),
+        }
+    }
+
+    /// The key a drag moves between the two hosts, for tools and sections.
+    fn dragged_key(kind: &DragKind) -> Option<&str> {
+        match kind {
+            DragKind::Tool { key } => Some(key),
+            DragKind::Section(section) => Some(section.key()),
+            DragKind::Sidebar | DragKind::CornerButton(_) => None,
         }
     }
 
@@ -1170,7 +1347,7 @@ impl super::Shell {
                     line_x,
                 })
             }
-            DragKind::Tool { .. } => {
+            DragKind::Tool { .. } | DragKind::Section(_) => {
                 // 1. The single icon bar.
                 if self.tool_bar_shown(cx) && cols.right_bar.contains(x) {
                     let (index, line_y) = self.icon_bar_insert_point(y, cx);
@@ -1188,6 +1365,12 @@ impl super::Shell {
                 //    tab row when drawn.
                 let sb_col = cols.sidebar(self.sidebar_side());
                 if sb_col.contains(x) {
+                    if let DragKind::Section(section) = kind {
+                        // Its place in the list is fixed, so one that is
+                        // already there has nowhere to go.
+                        return (self.section_host(*section) == ToolHost::Panel)
+                            .then_some(LayoutDropTarget::SidebarBody);
+                    }
                     if self.sidebar_tool_tabs_shown(cx)
                         && let Some(bar_bounds) = self.layout_drag.sidebar_tabs_bar.get()
                         && bar_bounds.contains(&pos)
@@ -1211,12 +1394,7 @@ impl super::Shell {
     }
 
     fn panel_tab_insert_point(&self, x: f32, cols: &WindowColumns, cx: &gpui::App) -> (usize, f32) {
-        let extras = self.active_extra_keys(cx);
-        let hidden = self.hidden_tab_keys();
-        let keys = self
-            .workspace
-            .panel_places
-            .visible_tabs(ToolHost::Panel, &extras, &hidden);
+        let keys = self.panel_header_keys(cx);
         let mut last_right = cols.right_panel.left + 6.;
         for (ix, key) in keys.iter().enumerate() {
             if let Some(bounds) = self
@@ -1328,44 +1506,44 @@ impl super::Shell {
             cx.notify();
             return;
         };
+        if let Some(key) = Self::dragged_key(&item.kind) {
+            let (host, index, visible) = match target {
+                LayoutDropTarget::SidebarTabs { index, .. } => {
+                    let extras = self.active_extra_keys(cx);
+                    let hidden = self.hidden_tab_keys();
+                    let visible = self
+                        .workspace
+                        .panel_places
+                        .visible_tabs(ToolHost::Sidebar, &extras, &hidden)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect();
+                    (ToolHost::Sidebar, Some(index), visible)
+                }
+                LayoutDropTarget::SidebarBody => (ToolHost::Sidebar, None, Vec::new()),
+                LayoutDropTarget::PanelHeader { index, .. } => {
+                    (ToolHost::Panel, Some(index), self.panel_header_keys(cx))
+                }
+                LayoutDropTarget::IconBar { index, .. } => {
+                    let visible = self.visible_bar_tool_keys(cx);
+                    let visible = visible.into_iter().map(str::to_owned).collect();
+                    (ToolHost::Panel, Some(index), visible)
+                }
+                LayoutDropTarget::PanelBody | LayoutDropTarget::PanelEdgeStrip => {
+                    (ToolHost::Panel, None, Vec::new())
+                }
+                LayoutDropTarget::Sidebar(_) | LayoutDropTarget::CornerEnd { .. } => {
+                    cx.notify();
+                    return;
+                }
+            };
+            let visible: Vec<&str> = visible.iter().map(String::as_str).collect();
+            self.move_tool_to_host(key, host, index, &visible, window, cx);
+            return;
+        }
         match (&item.kind, target) {
             (DragKind::Sidebar, LayoutDropTarget::Sidebar(side)) => {
                 self.set_sidebar_side(side, cx);
-            }
-            (DragKind::Tool { key }, LayoutDropTarget::SidebarTabs { index, .. }) => {
-                let extras = self.active_extra_keys(cx);
-                let hidden = self.hidden_tab_keys();
-                let visible: Vec<&str> =
-                    self.workspace
-                        .panel_places
-                        .visible_tabs(ToolHost::Sidebar, &extras, &hidden);
-                let owned: Vec<String> = visible.into_iter().map(str::to_owned).collect();
-                let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-                self.move_tool_to_host(key, ToolHost::Sidebar, Some(index), &refs, window, cx);
-            }
-            (DragKind::Tool { key }, LayoutDropTarget::SidebarBody) => {
-                self.move_tool_to_host(key, ToolHost::Sidebar, None, &[], window, cx);
-            }
-            (DragKind::Tool { key }, LayoutDropTarget::PanelHeader { index, .. }) => {
-                let extras = self.active_extra_keys(cx);
-                let hidden = self.hidden_tab_keys();
-                let visible: Vec<&str> =
-                    self.workspace
-                        .panel_places
-                        .visible_tabs(ToolHost::Panel, &extras, &hidden);
-                let owned: Vec<String> = visible.into_iter().map(str::to_owned).collect();
-                let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-                self.move_tool_to_host(key, ToolHost::Panel, Some(index), &refs, window, cx);
-            }
-            (DragKind::Tool { key }, LayoutDropTarget::IconBar { index, .. }) => {
-                let visible = self.visible_bar_tool_keys(cx);
-                self.move_tool_to_host(key, ToolHost::Panel, Some(index), &visible, window, cx);
-            }
-            (
-                DragKind::Tool { key },
-                LayoutDropTarget::PanelBody | LayoutDropTarget::PanelEdgeStrip,
-            ) => {
-                self.move_tool_to_host(key, ToolHost::Panel, None, &[], window, cx);
             }
             (DragKind::CornerButton(button), LayoutDropTarget::CornerEnd { side, index, .. }) => {
                 self.move_corner_button(*button, side, Some(index), cx);
@@ -1415,10 +1593,10 @@ impl super::Shell {
 
         let mut layers: Vec<gpui::AnyElement> = Vec::new();
 
-        // While dragging a tool, show the 120px edge strip on the panel's end
+        // While dragging a tool or section, show the 120px edge strip on the panel's end
         // of the workspace when the panel is closed. Nothing on the other side
         // takes a drop.
-        if matches!(kind, DragKind::Tool { .. }) && cols.right_panel.width <= 0. {
+        if Self::dragged_key(kind).is_some() && cols.right_panel.width <= 0. {
             let hot = matches!(target, Some(LayoutDropTarget::PanelEdgeStrip));
             layers.push(
                 div()
@@ -1658,7 +1836,7 @@ impl super::Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::shell::{
         Anchor, AnchorSlot, MenuTarget, SearchFiles, SessionPreview, Shell, ToggleRightPanel,
@@ -1776,6 +1954,67 @@ mod tests {
         }
         assert_eq!(p.selected(ToolHost::Sidebar), None);
         assert!(!p.has_visible_tools(ToolHost::Sidebar, &[], &[]));
+    }
+
+    #[test]
+    fn a_section_moves_between_the_list_and_the_panel_and_falls_back() {
+        let chats = RailSection::Chats.key();
+        let projects = RailSection::Projects.key();
+        let shown = [chats, projects];
+        let mut p = PanelPlaces::default();
+        // Without saved keys, or with one among the sidebar's tools, every
+        // section is in the sidebar's list.
+        for section in RailSection::ALL {
+            assert_eq!(p.host_of(section.key()), ToolHost::Sidebar);
+        }
+        p.sync_extras(&shown, &[]);
+        assert_eq!(p, PanelPlaces::default());
+        p.sidebar_order.push(chats.into());
+        p.normalize();
+        assert_eq!(p, PanelPlaces::default());
+
+        p.move_tool(chats, ToolHost::Panel, Some(0), &[TOOL_FILES], &shown, &[]);
+        assert_eq!(p.host_of(chats), ToolHost::Panel);
+        assert_eq!(p.host_of(projects), ToolHost::Sidebar);
+        assert_eq!(p.selected(ToolHost::Panel), Some(chats));
+        assert_eq!(
+            p.visible_tabs(ToolHost::Panel, &shown, &[]),
+            [chats, "files", "graph", "worktrees"]
+        );
+        // It is no tool of the sidebar's, and no part of the legacy strip.
+        assert!(!p.has_visible_tools(ToolHost::Sidebar, &shown, &[]));
+        assert!(!p.legacy_panel_strip().iter().any(|key| is_section(key)));
+        let saved = serde_json::to_string(&p).unwrap();
+        let mut loaded: PanelPlaces = serde_json::from_str(&saved).unwrap();
+        loaded.normalize();
+        assert_eq!(loaded, p);
+
+        // Where there are no tools only the sections show, and the selected
+        // tool is kept for where it shows again.
+        p.select(ToolHost::Panel, TOOL_GRAPH, &shown);
+        assert_eq!(p.panel_items_here(false, &shown, &[]), [chats]);
+        assert_eq!(p.panel_item_here(false, &shown, &[]), Some(chats));
+        assert_eq!(p.panel_item_here(true, &shown, &[]), Some(TOOL_GRAPH));
+        assert_eq!(p.selected(ToolHost::Panel), Some(TOOL_GRAPH));
+
+        // Without rows it has no tab, but keeps its place.
+        p.select(ToolHost::Panel, chats, &shown);
+        p.reconcile_selections(&[projects], &[]);
+        assert_eq!(p.selected(ToolHost::Panel), Some(TOOL_FILES));
+        assert_eq!(p.host_of(chats), ToolHost::Panel);
+        assert_eq!(p.panel_items_here(false, &[projects], &[]), [""; 0]);
+
+        // Back in the sidebar it leaves no tab there.
+        p.select(ToolHost::Panel, chats, &shown);
+        p.move_tool(chats, ToolHost::Sidebar, None, &[], &shown, &[]);
+        assert_eq!(p.host_of(chats), ToolHost::Sidebar);
+        assert_eq!(p.selected(ToolHost::Sidebar), None);
+        assert_eq!(p.selected(ToolHost::Panel), Some(TOOL_FILES));
+        assert_eq!(p, PanelPlaces::default());
+
+        p.move_tool(projects, ToolHost::Panel, None, &[], &shown, &[]);
+        p.reset(&shown, &[]);
+        assert_eq!(p, PanelPlaces::default());
     }
 
     #[test]
@@ -1947,7 +2186,9 @@ mod tests {
 
     // ---- GPUI visual integration tests ----
 
-    fn setup_window(cx: &mut TestAppContext) -> (WindowHandle<Shell>, VisualTestContext, i64) {
+    pub(in crate::shell) fn setup_window(
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<Shell>, VisualTestContext, i64) {
         cx.update(|cx| {
             cx.set_reduce_motion(true);
             crate::popover::bind(cx);
@@ -1964,7 +2205,11 @@ mod tests {
         (win, visual, a)
     }
 
-    fn drag_hold(visual: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+    pub(in crate::shell) fn drag_hold(
+        visual: &mut VisualTestContext,
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+    ) {
         visual.simulate_mouse_down(from, MouseButton::Left, Default::default());
         visual.simulate_mouse_move(
             from + point(px(10.), px(0.)),
@@ -1977,7 +2222,7 @@ mod tests {
         visual.refresh().unwrap();
     }
 
-    fn drag_release(visual: &mut VisualTestContext, at: Point<Pixels>) {
+    pub(in crate::shell) fn drag_release(visual: &mut VisualTestContext, at: Point<Pixels>) {
         visual.simulate_mouse_up(at, MouseButton::Left, Default::default());
         visual.run_until_parked();
         visual.refresh().unwrap();
@@ -2169,7 +2414,7 @@ mod tests {
 
         let scroll_before = win
             .update(&mut visual, |shell, _, cx| {
-                shell.scroll_project_rail(px(24.), cx);
+                shell.scroll_project_rail(px(100.), px(24.), cx);
                 shell.project_rail_list.state.logical_scroll_top()
             })
             .unwrap();
@@ -2303,7 +2548,7 @@ mod tests {
             shell.set_right_panel_open(true, w, cx);
             shell.move_tool_to_host(TOOL_FILES, ToolHost::Sidebar, None, &[], w, cx);
             // Return sidebar to Projects (`None`) while Panel selects `bugb-extra`.
-            shell.select_sidebar_list(cx);
+            shell.select_sidebar_list(w, cx);
             shell.open_tool(RightTab::Extra(ExtraTab("bugb-extra")), false, w, cx);
         })
         .unwrap();
@@ -2541,7 +2786,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn dragging_sidebar_by_heading_open_and_closed_and_row_drag_keeps_reordering(
+    fn dragging_sidebar_by_toggle_and_closed_room_and_row_drag_keeps_reordering(
         cx: &mut TestAppContext,
     ) {
         let (win, mut visual, _) = setup_window(cx);
@@ -2566,7 +2811,7 @@ mod tests {
 
         let scroll_before = win
             .update(&mut visual, |shell, _, cx| {
-                shell.scroll_project_rail(px(16.), cx);
+                shell.scroll_project_rail(px(100.), px(16.), cx);
                 shell.project_rail_list.state.logical_scroll_top()
             })
             .unwrap();
@@ -2574,13 +2819,10 @@ mod tests {
         visual.run_until_parked();
         visual.refresh().unwrap();
 
-        // Drag open sidebar by "Projects" heading to the right edge.
-        let heading = visual
-            .debug_bounds("rail-heading-projects")
-            .unwrap()
-            .center();
+        // Drag the open sidebar by its toggle to the right edge.
+        let toggle = visual.debug_bounds("toggle-sidebar").unwrap().center();
         let right_edge = point(px(1360.), px(200.));
-        drag_hold(&mut visual, heading, right_edge);
+        drag_hold(&mut visual, toggle, right_edge);
         let highlight = visual.debug_bounds("layout-drop-highlight").unwrap();
         assert!((highlight.right() - px(1400.)).abs() <= px(1.));
         assert!((highlight.size.width - px(276.)).abs() <= px(1.));
@@ -3015,10 +3257,10 @@ mod tests {
             .expect("rail sessions menu rendered");
         assert!(menu.left() >= px(0.) && menu.right() <= px(1400.));
 
-        win.update(&mut visual, |shell, _, cx| {
+        win.update(&mut visual, |shell, w, cx| {
             shell.close_menu(cx);
             shell.workspace.project_rail_open = true;
-            shell.select_sidebar_list(cx);
+            shell.select_sidebar_list(w, cx);
             shell.invalidate_chrome(cx);
             cx.notify();
         })
@@ -3079,7 +3321,7 @@ mod tests {
             shell.move_tool_to_host(TOOL_FILES, ToolHost::Sidebar, None, &[], w, cx);
             shell.move_tool_to_host(TOOL_CHANGES, ToolHost::Sidebar, None, &[], w, cx);
             shell.move_tool_to_host("test-extra", ToolHost::Sidebar, None, &[], w, cx);
-            shell.select_sidebar_list(cx);
+            shell.select_sidebar_list(w, cx);
             shell.set_right_panel_open(false, w, cx);
             shell.workspace.project_rail_open = false;
             shell.focus_workspace(w, cx);
@@ -3098,7 +3340,7 @@ mod tests {
             assert!(!shell.workspace.right_panel_open);
             assert_eq!(shell.sidebar_active_tool(cx), Some(RightTab::Files));
             shell.workspace.project_rail_open = false;
-            shell.select_sidebar_list(cx);
+            shell.select_sidebar_list(w, cx);
             shell.invalidate_chrome(cx);
             cx.notify();
             shell.focus_workspace(w, cx);
@@ -3140,7 +3382,7 @@ mod tests {
                 Some(RightTab::Extra(ExtraTab("test-extra")))
             );
             shell.workspace.project_rail_open = false;
-            shell.select_sidebar_list(cx);
+            shell.select_sidebar_list(w, cx);
             shell.invalidate_chrome(cx);
             cx.notify();
         })

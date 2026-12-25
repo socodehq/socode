@@ -1326,12 +1326,11 @@ impl Workspace {
     /// Mirrors the right panel's state from `panel_places` into the legacy
     /// `right_panel_*` fields so older builds and existing callers stay in sync.
     pub(crate) fn sync_right_panel_from_places(&mut self) {
-        use crate::shell::panel_places::ToolHost;
         self.right_panel_open = self.panel_places.is_panel_open();
         self.right_panel_width = self.panel_places.panel_width();
         self.right_panel_tab = self.panel_places.legacy_panel_tab();
         self.right_panel_tabs = self.panel_places.legacy_panel_tabs();
-        self.right_panel_strip = self.panel_places.raw_order(ToolHost::Panel).to_vec();
+        self.right_panel_strip = self.panel_places.legacy_panel_strip();
     }
 
     /// The JSON to save. Project app tabs are moved into `project_apps` for

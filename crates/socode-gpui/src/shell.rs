@@ -50,6 +50,8 @@ pub(crate) use detached_window::DetachedRoot;
 #[cfg(test)]
 mod detached_window_tests;
 mod empty_workspace;
+#[cfg(test)]
+mod rail_section_tests;
 // The mobile emulator's hub and tool jobs (P2), and its panes (P5).
 pub(crate) mod emulator_agent;
 mod emulator_panes;
@@ -273,6 +275,8 @@ actions!(
 enum ChromeKind {
     Sidebar,
     Projects,
+    /// The sidebar section in front in the tool panel.
+    Section,
 }
 struct Chrome {
     owner: gpui::WeakEntity<Shell>,
@@ -298,6 +302,13 @@ impl Render for Chrome {
                         window.request_animation_frame();
                     }
                     rail
+                }
+                ChromeKind::Section => {
+                    let section = shell.panel_section(cx);
+                    if shell.project_rail_rows_moving() {
+                        window.request_animation_frame();
+                    }
+                    section
                 }
             })
             .unwrap_or_else(|_| div().into_any())
@@ -561,6 +572,8 @@ pub(crate) enum MenuTarget {
     CornerButton(panel_places::CornerButton),
     /// Right click on the sidebar toggle or closed sidebar's empty room.
     SidebarPosition,
+    /// Right click on a section's heading in the sidebar's list or the panel.
+    RailSection(panel_places::RailSection),
     /// Connections found elsewhere, offered for import.
     DatabaseImport,
     /// A tab in a group's strip.
@@ -802,6 +815,9 @@ pub(crate) struct Shell {
     memory: Entity<MemoryPanel>,
     sidebar_frame: Entity<Chrome>,
     projects_frame: Entity<Chrome>,
+    section_frame: Entity<Chrome>,
+    /// The sidebar sections that had rows when last looked at.
+    rail_sections: Option<Vec<panel_places::RailSection>>,
     project_rail_list: project_rail::ProjectRailList,
     project_rail_drag: Option<project_rail::ProjectRailDrag>,
     /// A session or folder dragged in the project tree.
@@ -1196,10 +1212,22 @@ impl Shell {
             renders: 0,
         });
         let projects_frame = cx.new(|_| Chrome {
-            owner,
+            owner: owner.clone(),
             kind: ChromeKind::Projects,
             renders: 0,
         });
+        // The same rows on the other side: what redraws the sidebar's list
+        // redraws them too.
+        let section_frame = cx.new(|cx| {
+            cx.observe(&projects_frame, |_, _, cx| cx.notify()).detach();
+            Chrome {
+                owner,
+                kind: ChromeKind::Section,
+                renders: 0,
+            }
+        });
+        let sections_observation =
+            cx.observe(&projects_frame, |this, _, cx| this.sync_rail_sections(cx));
         let active_kind = summaries
             .iter()
             .find(|s| Some(s.id) == workspace.active)
@@ -1308,6 +1336,8 @@ impl Shell {
             memory,
             sidebar_frame,
             projects_frame,
+            section_frame,
+            rail_sections: None,
             project_rail_list: project_rail::ProjectRailList::new(cx),
             project_rail_drag: None,
             tree_drag: None,
@@ -1533,7 +1563,12 @@ impl Shell {
             viewport_height: 800.,
             exited_terminals: Vec::new(),
             code: Default::default(),
-            observations: vec![git_observation, git_changes, classic_search_subscription],
+            observations: vec![
+                git_observation,
+                git_changes,
+                classic_search_subscription,
+                sections_observation,
+            ],
             generation: Arc::new(AtomicU64::new(0)),
             latest_state,
             render_passes: 0,
@@ -2110,15 +2145,42 @@ impl Shell {
             .has_visible_tools(host, &extras, &hidden)
     }
 
+    /// Whether the project in front has tools. Chats has no code to show, and
+    /// the tools need Git.
+    pub(super) fn tools_usable(&self, cx: &App) -> bool {
+        self.git.read(cx).available() && !self.workspace.in_chats()
+    }
+
+    /// Keys of the items the panel shows for the project in front, in order:
+    /// its tools and sidebar sections, or only the sections without tools.
+    pub(super) fn panel_items_here(&self, cx: &App) -> Vec<String> {
+        let extras = self.active_extra_keys(cx);
+        let hidden = self.hidden_tab_keys();
+        self.workspace
+            .panel_places
+            .panel_items_here(self.tools_usable(cx), &extras, &hidden)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The same, for the panel's header: Changes has no tab there, the diff
+    /// stat opens it.
+    pub(super) fn panel_header_keys(&self, cx: &App) -> Vec<String> {
+        let mut keys = self.panel_items_here(cx);
+        keys.retain(|key| key != panel_places::TOOL_CHANGES);
+        keys
+    }
+
+    /// Whether the panel has anything to show here, so it can be open.
     pub(super) fn panel_has_tools(&self, cx: &App) -> bool {
-        self.mono_active(cx) || self.host_has_visible_tools(panel_places::ToolHost::Panel, cx)
+        self.mono_active(cx) || !self.panel_items_here(cx).is_empty()
     }
 
     pub(super) fn sidebar_tools_available(&self, cx: &App) -> bool {
         !self.settings_fill_window()
             && !self.mono_active(cx)
-            && !self.workspace.in_chats()
-            && self.git.read(cx).available()
+            && self.tools_usable(cx)
             && self.workspace.mode == crate::modes::AppMode::Dev
     }
 
@@ -2151,13 +2213,10 @@ impl Shell {
     pub(super) fn panel_selected_tab(&self, cx: &App) -> Option<crate::right_panel::RightTab> {
         let extras = self.active_extra_keys(cx);
         let hidden = self.hidden_tab_keys();
-        let key = self
-            .workspace
-            .panel_places
-            .selected(panel_places::ToolHost::Panel)?;
-        if !panel_places::is_visible_tool(key, &extras, &hidden) {
-            return None;
-        }
+        let key =
+            self.workspace
+                .panel_places
+                .panel_item_here(self.tools_usable(cx), &extras, &hidden)?;
         panel_places::tab_from_key(key, &extras)
     }
 
@@ -2169,10 +2228,7 @@ impl Shell {
                 || self.project_rail_tree_on()
                 || self.mono_active(cx))
             && !self.settings_fill_window()
-            && (self.mono_active(cx)
-                || (self.git.read(cx).available()
-                    && !self.workspace.in_chats()
-                    && self.host_has_visible_tools(panel_places::ToolHost::Panel, cx)))
+            && self.panel_has_tools(cx)
     }
 
     pub(super) fn tool_host(&self, tab: crate::right_panel::RightTab) -> panel_places::ToolHost {
@@ -2182,8 +2238,7 @@ impl Shell {
     pub(super) fn tool_is_open(&self, tab: crate::right_panel::RightTab, cx: &App) -> bool {
         if self.settings_fill_window()
             || self.mono_active(cx)
-            || self.workspace.in_chats()
-            || !self.git.read(cx).available()
+            || (!self.tools_usable(cx) && !panel_places::is_section(tab.key()))
         {
             return false;
         }
@@ -2197,7 +2252,8 @@ impl Shell {
 
     /// Returns the sidebar from a tool view back to its own Projects list,
     /// without closing the sidebar.
-    pub(super) fn select_sidebar_list(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn select_sidebar_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_sidebar_tool_focus(window, cx);
         if !self.workspace.panel_places.select_sidebar_list() {
             return;
         }
@@ -2207,6 +2263,24 @@ impl Shell {
         self.invalidate_chrome(cx);
         self.persist(cx);
         cx.notify();
+    }
+
+    /// Hands the keyboard to the active chat when the tool in the sidebar has
+    /// it, before that tool is put away.
+    pub(super) fn release_sidebar_tool_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = self
+            .sidebar_active_tool(cx)
+            .zip(self.right_panel.as_ref())
+            .is_some_and(|(tab, panel)| {
+                (panel.read(cx).tool_focus(tab, cx)).contains_focused(window, cx)
+            });
+        if focused {
+            self.focus_active(window, cx);
+        }
     }
 
     fn unhide_tool_if_needed(&mut self, tab: crate::right_panel::RightTab, cx: &mut Context<Self>) {
@@ -2225,7 +2299,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.git.read(cx).available() || self.workspace.in_chats() {
+        if !self.tools_usable(cx) && !panel_places::is_section(tab.key()) {
             return;
         }
         self.ensure_right_panel(window, cx);
@@ -2306,7 +2380,7 @@ impl Shell {
     ) {
         if self.tool_is_open(tab, cx) {
             match self.tool_host(tab) {
-                panel_places::ToolHost::Sidebar => self.select_sidebar_list(cx),
+                panel_places::ToolHost::Sidebar => self.select_sidebar_list(window, cx),
                 panel_places::ToolHost::Panel => {
                     self.set_right_panel_open(false, window, cx);
                 }
@@ -2316,6 +2390,8 @@ impl Shell {
         }
     }
 
+    /// Moves a tool or a sidebar section, by its key, to the panel or the
+    /// sidebar and shows it there.
     pub(super) fn move_tool_to_host(
         &mut self,
         key: &str,
@@ -2361,10 +2437,17 @@ impl Shell {
             }
         }
         self.sync_right_panel(cx);
-        if let Some(tab) = panel_places::tab_from_key(key, &extras)
-            && let Some(panel) = self.right_panel.clone()
-        {
-            panel.update(cx, |p, cx| p.focus_tool(tab, window, cx));
+        if let Some(panel) = self.right_panel.clone() {
+            if panel_places::is_section(key) {
+                // The panel may have closed behind the section.
+                if !self.workspace.right_panel_open
+                    && panel.focus_handle(cx).contains_focused(window, cx)
+                {
+                    self.focus_active(window, cx);
+                }
+            } else if let Some(tab) = panel_places::tab_from_key(key, &extras) {
+                panel.update(cx, |p, cx| p.focus_tool(tab, window, cx));
+            }
         }
         self.fit_sidebar(cx);
         self.projects_frame.update(cx, |_, cx| cx.notify());
@@ -2394,8 +2477,7 @@ impl Shell {
         let can_show = !self.mono_active(cx)
             && (!self.workspace.classic_layout || self.project_rail_tree_on())
             && !self.settings_fill_window()
-            && !self.workspace.in_chats()
-            && self.git.read(cx).available();
+            && self.tools_usable(cx);
         let right_opening = self.right_slide.as_ref().is_some_and(PaneSlide::opening);
         let sidebar_active = self.sidebar_active_tool(cx);
         let panel_tab = self.panel_selected_tab(cx);
@@ -2472,10 +2554,7 @@ impl Shell {
     fn set_right_panel_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_legacy_right_from_workspace(cx);
         let mono = self.mono_active(cx);
-        if !mono && (!self.git.read(cx).available() || self.workspace.in_chats()) {
-            return;
-        }
-        if open && !mono && !self.host_has_visible_tools(panel_places::ToolHost::Panel, cx) {
+        if (open || !self.tools_usable(cx)) && !self.panel_has_tools(cx) {
             return;
         }
         if self.workspace.right_panel_open == open {
@@ -5947,8 +6026,22 @@ impl Shell {
     pub(super) fn sidebar_on_right(&self) -> bool {
         self.sidebar_side() == panel_places::PanelSide::Right
     }
-    /// The side a popover anchored to the sidebar should open on so it opens
-    /// toward the workspace and stays inside the window.
+    /// The side a popover should open on so it opens toward the workspace and
+    /// stays inside the window, from the sidebar or a section in the panel.
+    fn inward_side_from(&self, anchor: &Anchor, cx: &App) -> Side {
+        let x = match anchor {
+            Anchor::Slot(slot) => slot.get().map(|bounds| bounds.center().x),
+            Anchor::Point(point) => Some(point.x),
+            _ => None,
+        };
+        let panel = self.window_columns(cx).right_panel;
+        if x.is_some_and(|x| panel.contains(x.as_f32())) {
+            Side::Left
+        } else {
+            self.sidebar_inward_side()
+        }
+    }
+    /// The same for what is always in the sidebar.
     pub(super) fn sidebar_inward_side(&self) -> Side {
         if self.sidebar_on_right() {
             Side::Left
@@ -5974,6 +6067,9 @@ impl Shell {
         let extras = self.active_extra_keys(cx);
         let hidden = self.hidden_tab_keys();
         self.workspace.panel_places.reset(&extras, &hidden);
+        if !self.workspace.panel_places.is_panel_open() {
+            self.right_slide = None;
+        }
         self.workspace.sync_right_panel_from_places();
         self.sidebar_tab_reveal = None;
         self.project_resize = None;
@@ -5984,11 +6080,18 @@ impl Shell {
         self.persist(cx);
         cx.notify();
     }
+    /// What can be placed beside the built-in tools: the feature tabs showing
+    /// now and the sidebar sections that have rows.
     pub(super) fn active_extra_keys(&self, cx: &App) -> Vec<&'static str> {
-        crate::code_shell::panel_tabs::tabs(cx)
+        let mut keys: Vec<&'static str> = crate::code_shell::panel_tabs::tabs(cx)
             .into_iter()
             .map(|tab| tab.id)
-            .collect()
+            .collect();
+        // The project rail's sections, those that have rows.
+        if self.workspace.classic_layout {
+            keys.extend(self.sections_with_rows().into_iter().map(|s| s.key()));
+        }
+        keys
     }
     pub(super) fn hidden_tab_keys(&self) -> Vec<&'static str> {
         self.workspace
@@ -6037,23 +6140,22 @@ impl Shell {
             return Vec::new();
         }
         let mono = self.mono_active(cx);
-        if !mono
-            && (self.workspace.in_chats()
-                || (self.workspace.classic_layout && !self.project_rail_tree_on()))
-        {
+        if !mono && self.workspace.classic_layout && !self.project_rail_tree_on() {
             return Vec::new();
         }
         let tool_bar = self.tool_bar_shown(cx);
-        let git_ok = self.git.read(cx).available();
+        let tools = self.tools_usable(cx);
+        let chats = !mono && self.workspace.in_chats();
         let panel_has_tools = self.panel_has_tools(cx);
         self.workspace
             .panel_places
             .buttons_on(side)
             .into_iter()
             .filter(|button| match button {
-                CornerButton::DiffStat => !mono && !tool_bar && git_ok,
-                CornerButton::Search => true,
-                CornerButton::PanelToggle => !tool_bar && (mono || (git_ok && panel_has_tools)),
+                CornerButton::DiffStat => !mono && !tool_bar && tools,
+                CornerButton::Search => !chats,
+                // In Chats only while a sidebar section is in the panel.
+                CornerButton::PanelToggle => !tool_bar && panel_has_tools,
             })
             .collect()
     }
@@ -6448,6 +6550,7 @@ impl Shell {
         } else {
             0.
         };
+        let section = self.drawn_panel_section(cx).is_some();
         let content =
             if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).active.is_some()) {
                 let manager = monos.read(cx);
@@ -6462,6 +6565,31 @@ impl Shell {
                         .cached(StyleRefinement::default().size_full())
                         .into_any_element()
                 }
+            } else if section {
+                div()
+                    .id("right-panel")
+                    .debug_selector(|| "right-panel".into())
+                    .track_focus(&panel.focus_handle(cx))
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .when(top_inset > 0., |d| {
+                        d.child(
+                            div()
+                                .h(px(top_inset))
+                                .flex_shrink_0()
+                                .border_b_1()
+                                .border_color(crate::right_panel::stroke()),
+                        )
+                    })
+                    .child(
+                        div().flex_1().min_h_0().w_full().child(
+                            self.section_frame
+                                .clone()
+                                .cached(StyleRefinement::default().size_full()),
+                        ),
+                    )
+                    .into_any_element()
             } else if self.workspace.boxy_layout() {
                 let tab = self
                     .panel_selected_tab(cx)
@@ -6717,7 +6845,7 @@ impl Shell {
     fn panel_toggle(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mono = self.mono_active(cx);
         if !mono
-            && (self.workspace.in_chats()
+            && ((self.workspace.in_chats() && !self.panel_has_tools(cx))
                 || (self.workspace.classic_layout && !self.project_rail_tree_on()))
         {
             return div().into_any_element();
@@ -7046,12 +7174,7 @@ impl Shell {
         )
     }
     pub(super) fn panel_tab_count(&self, cx: &App) -> usize {
-        let extras = self.active_extra_keys(cx);
-        let hidden = self.hidden_tab_keys();
-        self.workspace
-            .panel_places
-            .visible_tabs(panel_places::ToolHost::Panel, &extras, &hidden)
-            .len()
+        self.panel_header_keys(cx).len()
     }
     #[cfg(test)]
     pub(super) fn right_tab_count(&self, cx: &App) -> usize {
@@ -7143,7 +7266,7 @@ impl Shell {
             .map(|open| {
                 let point = matches!(open.anchor, Anchor::Point(_));
                 let beside = matches!(open.target, MenuTarget::Project { .. });
-                let inward = self.sidebar_inward_side();
+                let inward = self.inward_side_from(&open.anchor, cx);
                 // Context menus open at the pointer, as ExplorerMenu
                 // does; TabGroupMenu hangs its top-left corner there.
                 menu_popover(&open.menu, open.anchor.clone(), cx)
@@ -7157,7 +7280,7 @@ impl Shell {
                         p.side(inward).align(Align::Start).max_height(520.)
                     })
                     .when(open.target == MenuTarget::SidebarOptions, |p| {
-                        p.align(if self.sidebar_on_right() {
+                        p.align(if inward == Side::Left {
                             Align::End
                         } else {
                             Align::Start
@@ -7356,7 +7479,7 @@ impl Shell {
                 use crate::right_panel::RightTab;
                 use panel_places::ToolHost;
                 let mut items = Vec::new();
-                if *host == ToolHost::Panel {
+                if *host == ToolHost::Panel && self.tools_usable(cx) {
                     let scratches = crate::scratches::tab_shown(cx);
                     items.push(MenuItem::Header("Panel tabs".into()));
                     items.push(
@@ -7435,6 +7558,26 @@ impl Shell {
                         .into(),
                 );
                 (button.label().into(), items, 220., MenuStyle::Explorer)
+            }
+            MenuTarget::RailSection(section) => {
+                let (move_label, move_icon) = match self.section_host(*section).other() {
+                    panel_places::ToolHost::Sidebar => ("Move to Sidebar", "sidebar"),
+                    panel_places::ToolHost::Panel => ("Move to Panel", "panel-right"),
+                };
+                (
+                    section.label().into(),
+                    vec![
+                        MenuAction::new("move-section", move_label)
+                            .icon(move_icon)
+                            .into(),
+                        MenuItem::Separator,
+                        MenuAction::new("reset-panel-layout", "Reset Panel Layout")
+                            .icon("undo")
+                            .into(),
+                    ],
+                    220.,
+                    MenuStyle::Explorer,
+                )
             }
             MenuTarget::SidebarPosition => {
                 let (move_label, move_icon) = if self.sidebar_on_right() {
@@ -7965,6 +8108,14 @@ impl Shell {
                 "move-button" => {
                     let to = self.workspace.panel_places.button_side(button).other();
                     self.move_corner_button(button, to, None, cx);
+                }
+                "reset-panel-layout" => self.reset_panel_layout(window, cx),
+                _ => {}
+            },
+            MenuTarget::RailSection(section) => match action {
+                "move-section" => {
+                    let to = self.section_host(section).other();
+                    self.move_tool_to_host(section.key(), to, None, &[], window, cx);
                 }
                 "reset-panel-layout" => self.reset_panel_layout(window, cx),
                 _ => {}
@@ -9144,7 +9295,7 @@ impl Shell {
         let id = preview.id;
         Some(
             popover("session-preview", Anchor::Slot(preview.anchor.clone()))
-                .side(self.sidebar_inward_side())
+                .side(self.inward_side_from(&Anchor::Slot(preview.anchor.clone()), cx))
                 .gap(8.)
                 .width(260.)
                 .max_height(440.)
@@ -9928,6 +10079,12 @@ impl Render for Shell {
             }
             None => full,
         };
+        // A Mono taking or leaving the panel moves the sections between the two
+        // lists without touching the project rail.
+        if self.settle_sections(cx) {
+            self.projects_frame.update(cx, |_, cx| cx.notify());
+            self.section_frame.update(cx, |_, cx| cx.notify());
+        }
         let right_shown = self.right_panel_shown(cx);
         self.right_drawn = if right_shown { right_width } else { 0. };
         let poll_git = self.window_active && !self.mono_active(cx);

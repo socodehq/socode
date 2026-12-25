@@ -1,7 +1,7 @@
 // Settings → Appearance → Tool window bar: a single 36px icon bar at the
 // panel's outer edge (inside the sidebar when the sidebar sits on the right)
 // showing the tools currently in the panel and the terminal icon at its foot.
-use super::panel_places::{ToolHost, tab_from_key};
+use super::panel_places::{RailSection, ToolHost, tab_from_key};
 use super::{MenuTarget, Shell};
 use crate::{
     popover::{Anchor, MenuAction, MenuItem},
@@ -66,9 +66,8 @@ impl Shell {
     pub(super) fn tool_bar_shown(&self, cx: &App) -> bool {
         self.workspace.preferences.tool_window_bar
             && !self.settings_fill_window()
-            && !self.workspace.in_chats()
             && !self.mono_active(cx)
-            && self.git.read(cx).available()
+            && (self.tools_usable(cx) || self.panel_has_tools(cx))
             && (!self.workspace.classic_layout || self.project_rail_tree_on())
     }
 
@@ -82,21 +81,29 @@ impl Shell {
         self.toggle_tool_panel(tab, true, window, cx);
     }
 
-    /// Every tool placed in the panel, in order, with its key, label, icon and
-    /// `RightTab`. Tools moved to the sidebar have their tab there and no icon
-    /// in the bar.
+    /// Every tool and sidebar section placed in the panel, in order, with its
+    /// key, label, icon and `RightTab`. Tools moved to the sidebar have their
+    /// tab there and no icon in the bar. Without tools (Chats, a folder without
+    /// Git) only the sections are left.
     pub(super) fn tools_in_panel(
         &self,
         cx: &App,
     ) -> Vec<(&'static str, &'static str, &'static str, RightTab)> {
         let extras = self.active_extra_keys(cx);
         let extra_tabs = crate::code_shell::panel_tabs::tabs(cx);
+        let tools_usable = self.tools_usable(cx);
         self.workspace
             .panel_places
             .tools_in(ToolHost::Panel, &extras)
             .into_iter()
             .filter_map(|key| {
                 let tab = tab_from_key(key, &extras)?;
+                if let Some(section) = RailSection::from_tab(tab) {
+                    return Some((section.key(), section.label(), section.icon(), tab));
+                }
+                if !tools_usable {
+                    return None;
+                }
                 let (k, label, path) = match tab {
                     RightTab::Files => ("files", "Explorer", "file-script"),
                     RightTab::Graph => ("graph", "History", "clock"),
@@ -132,7 +139,9 @@ impl Shell {
             .into_iter()
             .map(|(k, label, path, tab)| (k, label, path, Some(tab)))
             .collect();
-        tools.push(("terminal", "Terminal", "terminal", None));
+        if self.tools_usable(cx) {
+            tools.push(("terminal", "Terminal", "terminal", None));
+        }
         tools
     }
 
@@ -215,7 +224,7 @@ impl Shell {
             let id = SharedString::from(format!("tool-bar-{key}"));
             let active = self.tool_is_open(tab, cx);
             let key_owned = key.to_owned();
-            let drag_item = super::panel_places::DraggedLayoutItem::tool(key, label, path);
+            let drag_item = super::panel_places::DraggedLayoutItem::panel_item(tab, label, path);
             tools.push(
                 button(id, label, path, active, tab == RightTab::Changes && changes)
                     .relative()
@@ -240,16 +249,17 @@ impl Shell {
                     ),
             );
         }
-        let terminal = (!hidden.iter().any(|h| h == "terminal")).then(|| {
-            button(
-                SharedString::from("tool-bar-terminal"),
-                "Terminal",
-                "terminal",
-                self.dock_open(),
-                false,
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))
-        });
+        let terminal =
+            (self.tools_usable(cx) && !hidden.iter().any(|h| h == "terminal")).then(|| {
+                button(
+                    SharedString::from("tool-bar-terminal"),
+                    "Terminal",
+                    "terminal",
+                    self.dock_open(),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))
+            });
         let boxy = self.workspace.boxy_layout();
         Some(
             div()

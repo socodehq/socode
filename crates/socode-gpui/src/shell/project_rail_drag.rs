@@ -288,7 +288,7 @@ impl Shell {
     /// Where the drag would land now, if anywhere.
     fn tree_target(&self, drag: &TreeDrag, cx: &App) -> Option<TreeTarget> {
         let at = drag.position;
-        let viewport = self.project_rail_viewport()?;
+        let viewport = self.project_rail_viewport(at.x)?;
         if !viewport.contains(&at) {
             return None;
         }
@@ -568,11 +568,8 @@ impl Shell {
     /// the pointer is not near an edge.
     fn tree_scroll_speed(&self) -> Option<f32> {
         let drag = self.tree_drag.as_ref().filter(|d| d.active)?;
-        let viewport = self.project_rail_viewport()?;
         let (x, y) = (drag.position.x, drag.position.y);
-        if x < viewport.left() || x > viewport.right() {
-            return None;
-        }
+        let viewport = self.project_rail_viewport(x)?;
         let top = (y - viewport.top()).as_f32();
         let bottom = (viewport.bottom() - y).as_f32();
         let pull = |distance: f32| ((SCROLL_ZONE - distance.max(0.)) / SCROLL_ZONE).min(1.);
@@ -603,7 +600,9 @@ impl Shell {
                             return false;
                         };
                         this.retarget_tree_drag(cx);
-                        this.scroll_project_rail(px(speed), cx);
+                        if let Some(x) = this.tree_drag.as_ref().map(|drag| drag.position.x) {
+                            this.scroll_project_rail(x, px(speed), cx);
+                        }
                         true
                     })
                     .unwrap_or(false);

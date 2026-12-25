@@ -617,8 +617,9 @@ impl RightPanel {
             w.set_enabled(is_active(RightTab::Worktrees), cx)
         });
     }
-    pub(crate) fn focus_tool(&self, tab: RightTab, window: &mut Window, cx: &mut App) {
-        let focus = match tab {
+    /// What takes the keyboard in a tool.
+    pub(crate) fn tool_focus(&self, tab: RightTab, cx: &App) -> FocusHandle {
+        match tab {
             RightTab::Files => self.explorer.focus_handle(cx),
             RightTab::Graph => self.history.focus_handle(cx),
             RightTab::Worktrees => self.worktrees.focus_handle(cx),
@@ -626,7 +627,14 @@ impl RightPanel {
                 .and_then(|extra| extra.focus.clone())
                 .unwrap_or_else(|| self.focus.clone()),
             RightTab::Changes => self.focus.clone(),
-        };
+        }
+    }
+    pub(crate) fn focus_tool(&self, tab: RightTab, window: &mut Window, cx: &mut App) {
+        // A sidebar section's rows take no keyboard; the chat keeps it.
+        if crate::shell::panel_places::is_section(tab.key()) {
+            return;
+        }
+        let focus = self.tool_focus(tab, cx);
         window.focus(&focus, cx);
     }
     pub(crate) fn focus_pane(&self, window: &mut Window, cx: &mut App) {
