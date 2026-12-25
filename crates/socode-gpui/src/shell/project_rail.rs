@@ -406,6 +406,7 @@ impl Shell {
             self.workspace.project_rail_open = !self.workspace.project_rail_open;
             self.project_resize = None;
             self.fit_sidebar(cx);
+            self.sync_right_panel(cx);
             self.persist(cx);
             self.invalidate_chrome(cx);
             cx.notify();
@@ -512,7 +513,11 @@ impl Shell {
             frame
         }
     }
-    pub(super) fn project_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn project_rail(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let compact = !self.workspace.project_rail_open && !self.settings_fill_window();
         let header = titlebar_drag_area().h(px(TITLE_BAR_HEIGHT)).flex_shrink_0();
         if self.settings_fill_window() {
@@ -530,8 +535,11 @@ impl Shell {
         let width = self.project_rail_drawn_width() - 1.;
         let body = self.mode_slider(
             width,
-            |this, stop, cx| match stop.mode {
-                crate::modes::AppMode::Dev => this.project_rail_dev_body(compact, cx),
+            window,
+            |this, stop, window, cx| match stop.mode {
+                crate::modes::AppMode::Dev => {
+                    this.project_rail_dev_body(compact, width, window, cx)
+                }
                 crate::modes::AppMode::Browser => this.browse_sidebar(compact, cx),
                 crate::modes::AppMode::Sprint => this.sprint_rail_body(compact, cx),
                 crate::modes::AppMode::Plugin(id) => {
@@ -587,10 +595,160 @@ impl Shell {
             .child(self.mode_swipe_catcher(cx))
             .into_any_element()
     }
-    /// Dev mode's part of the rail: the navigation and the projects, or the
-    /// compact rail's shortcuts.
-    fn project_rail_dev_body(&mut self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// Tab row drawn under the sidebar's header when the sidebar holds at least
+    /// one visible tool: first the non-draggable "Projects" tab for the
+    /// sidebar's own list, then the tools placed in the sidebar in order.
+    fn sidebar_tool_tabs(
+        &self,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use super::panel_places::{DraggedLayoutItem, ToolHost, tab_from_key};
+        use crate::right_panel::RightTab;
+        if !self.sidebar_tool_tabs_shown(cx) {
+            self.layout_drag.sidebar_tabs_bar.set(None);
+            return None;
+        }
+        let extras = self.active_extra_keys(cx);
+        let hidden = self.hidden_tab_keys();
+        let visible_keys =
+            self.workspace
+                .panel_places
+                .visible_tabs(ToolHost::Sidebar, &extras, &hidden);
+        if visible_keys.is_empty() {
+            self.layout_drag.sidebar_tabs_bar.set(None);
+            return None;
+        }
+        let extra_tabs = crate::code_shell::panel_tabs::tabs(cx);
+        let tabs: Vec<(&'static str, &'static str, &'static str, RightTab)> = visible_keys
+            .into_iter()
+            .filter_map(|key| {
+                let tab = tab_from_key(key, &extras)?;
+                let (id, label, path) = match tab {
+                    RightTab::Files => ("sidebar-tab-explorer", "Explorer", "file-script"),
+                    RightTab::Graph => ("sidebar-tab-history", "History", "clock"),
+                    RightTab::Worktrees => ("sidebar-tab-worktrees", "Worktrees", "layers-01"),
+                    RightTab::Changes => ("sidebar-tab-changes", "Changes", "git-branch"),
+                    RightTab::Extra(extra) => {
+                        let info = extra_tabs.iter().find(|e| e.id == extra.0)?;
+                        (info.id, info.title, info.icon)
+                    }
+                };
+                Some((id, label, path, tab))
+            })
+            .collect();
+        let total = 1 + tabs.len();
+        let available = (width - 12.).max(crate::right_panel::tab_icons_width(total));
+        let label_max = crate::right_panel::tab_label_width(available, total);
+        let current = self.sidebar_active_tool(cx);
+        let projects_selected = current.is_none();
+        let changes_dot = self.git.read(cx).has_changes();
+        let progress = current.and_then(|cur| {
+            self.sidebar_tab_reveal
+                .as_ref()
+                .and_then(|r| r.progress(cur, window, cx))
+        });
+
+        let projects_tab = crate::project_tabs::tab_button(
+            "sidebar-tab-projects",
+            crate::project_tabs::TabLabel::from("Projects").max_width(label_max),
+            "folder",
+            projects_selected,
+            false,
+            if projects_selected { 1. } else { 0. },
+            window,
+        )
+        .tooltip(tip("Projects"))
+        .on_click(cx.listener(|this, _, _, cx| this.select_sidebar_list(cx)));
+
+        let tool_tabs = tabs.into_iter().map(|(id, label, path, tab)| {
+            let selected = current == Some(tab);
+            let unfolded = match progress {
+                Some((_, p)) if selected => p,
+                Some((closing, p)) if tab == closing => 1. - p,
+                _ if selected => 1.,
+                _ => 0.,
+            };
+            let tab_key = tab.key().to_owned();
+            let drag_item = DraggedLayoutItem::tool(tab_key.clone(), label, path);
+            crate::project_tabs::tab_button(
+                id,
+                crate::project_tabs::TabLabel::from(label).max_width(label_max),
+                path,
+                selected,
+                tab == RightTab::Changes && changes_dot,
+                unfolded,
+                window,
+            )
+            .tooltip(tip(label))
+            .relative()
+            .child(
+                self.layout_drag
+                    .tab_slot(ToolHost::Sidebar, tab.key())
+                    .probe(),
+            )
+            .on_drag(drag_item, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(panel) = this.right_panel.clone() {
+                        panel.update(cx, |p, cx| p.close_extra(tab, cx));
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event, window, cx| {
+                    this.open_panel_tab_menu(
+                        ToolHost::Sidebar,
+                        Some(tab_key.clone()),
+                        event,
+                        window,
+                        cx,
+                    )
+                }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_tool(tab, true, window, cx);
+            }))
+        });
+
+        Some(
+            div()
+                .id("sidebar-tool-tabs")
+                .debug_selector(|| "sidebar-tool-tabs".into())
+                .role(Role::TabList)
+                .aria_label("Sidebar tools")
+                .relative()
+                .w_full()
+                .h(px(32.))
+                .px(px(6.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .overflow_hidden()
+                .border_b_1()
+                .border_color(crate::right_panel::stroke())
+                .child(self.layout_drag.sidebar_tabs_bar.probe())
+                .child(projects_tab)
+                .children(tool_tabs)
+                .into_any_element(),
+        )
+    }
+
+    /// Dev mode's part of the rail: the navigation and the projects, or a tool
+    /// hosted inside the sidebar, or the compact rail's shortcuts.
+    fn project_rail_dev_body(
+        &mut self,
+        compact: bool,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if compact {
+            self.layout_drag.sidebar_tabs_bar.set(None);
             return div()
                 .size_full()
                 .flex()
@@ -624,6 +782,30 @@ impl Shell {
                 )
                 .into_any_element();
         }
+        let tabs_row = self.sidebar_tool_tabs(width, window, cx);
+        if let Some(tool) = self.sidebar_active_tool(cx)
+            && let Some(panel) = self.right_panel.clone()
+        {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .children(tabs_row)
+                .child(
+                    div()
+                        .id("sidebar-tool-body")
+                        .debug_selector(|| "sidebar-tool-body".into())
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(
+                            panel
+                                .read(cx)
+                                .render_pane("sidebar-tool-pane", tool, 0., cx),
+                        ),
+                )
+                .into_any_element();
+        }
         self.prepare_project_rail(compact, cx);
         let owner = cx.weak_entity();
         let rows = list(self.project_rail_list.state.clone(), move |ix, _, cx| {
@@ -636,6 +818,7 @@ impl Shell {
             .size_full()
             .flex()
             .flex_col()
+            .children(tabs_row)
             .child(self.original_rail_navigation(cx))
             .child(
                 div()

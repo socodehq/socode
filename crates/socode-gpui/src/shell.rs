@@ -222,7 +222,6 @@ actions!(
         SleepOtherProjects,
         SwitchModel,
         ToggleRightPanel,
-        ToggleLeftPanel,
         SplitRight,
         SplitDown,
         FocusPaneLeft,
@@ -294,7 +293,7 @@ impl Render for Chrome {
                     sidebar
                 }
                 ChromeKind::Projects => {
-                    let rail = shell.project_rail(cx);
+                    let rail = shell.project_rail(window, cx);
                     if shell.project_rail_animating() {
                         window.request_animation_frame();
                     }
@@ -550,13 +549,12 @@ pub(crate) enum MenuTarget {
     PluginsButton,
     /// The tool window bar's icons, to add and take off.
     ToolBar,
-    /// Right click on a tool icon in an icon bar.
+    /// Right click on a tool icon in the icon bar.
     ToolBarItem(String),
-    /// Right click on the terminal icon in an icon bar.
-    ToolBarTerminal,
-    /// Right click on a panel header tab (or the empty bar beside it).
+    /// Right click on a tool tab in the panel header or sidebar tab row
+    /// (or on the empty panel header bar beside the tabs).
     PanelTab {
-        side: panel_places::PanelSide,
+        host: panel_places::ToolHost,
         key: Option<String>,
     },
     /// Right click on a corner button (diff stat, search, or panel toggle).
@@ -682,7 +680,6 @@ struct SashDrag {
 enum ResizeTarget {
     Sidebar,
     Projects,
-    LeftPanel,
     RightPanel,
     ActionsMenuWidth,
     ActionsMenuHeight,
@@ -838,9 +835,6 @@ pub(crate) struct Shell {
     /// The narrowest right panel whose header holds the corner's tools
     /// beside client-drawn window controls.
     right_panel_min: f32,
-    /// The narrowest left panel whose header stays clear of overhanging
-    /// navigation and left-end controls.
-    left_panel_min: f32,
     #[cfg(target_os = "linux")]
     client_decorations: bool,
     store: Database,
@@ -1037,9 +1031,6 @@ pub(crate) struct Shell {
     resize: Option<(Pixels, f32)>,
     pub(crate) git: Entity<crate::git_status::ProjectGit>,
     pub(crate) right_panel: Option<Entity<RightPanel>>,
-    left_resize: Option<(Pixels, f32)>,
-    left_resize_hovered: bool,
-    left_slide: Option<PaneSlide>,
     right_resize: Option<(Pixels, f32)>,
     /// Either right-panel handle is hovered; both of its hairlines light up.
     right_resize_hovered: bool,
@@ -1110,12 +1101,12 @@ pub(crate) struct Shell {
     /// Tab animations for the dock's terminals, with each tab's last title.
     dock_tab_motion: crate::tab_motion::TabMotion<gpui::EntityId, SharedString>,
     dock_drag: Option<terminal_dock::DockTabDrag>,
-    /// Each tool panel's drawn width this frame, 0 while it is hidden.
-    left_drawn: f32,
+    /// The tool panel's drawn width this frame, 0 while it is hidden.
     right_drawn: f32,
-    /// Classic: the corner tab opening out and the one folding away, per side.
-    left_corner_reveal: Option<crate::project_tabs::TabReveal>,
+    /// Classic: the corner tab opening out and the one folding away.
     corner_reveal: Option<crate::project_tabs::TabReveal>,
+    /// The sidebar tool tab row's label transition, matching the panel's.
+    sidebar_tab_reveal: Option<crate::project_tabs::TabReveal>,
     layout_drag: panel_places::LayoutDragState,
     dock_shifts: HashMap<gpui::EntityId, TabShift>,
     dock_skip_click: bool,
@@ -1339,7 +1330,6 @@ impl Shell {
             fullscreen: false,
             window_controls: 0.,
             right_panel_min: crate::right_panel::WIDTH_MIN,
-            left_panel_min: crate::right_panel::WIDTH_MIN,
             #[cfg(target_os = "linux")]
             client_decorations: false,
             store,
@@ -1485,9 +1475,6 @@ impl Shell {
             resize: None,
             git,
             right_panel: None,
-            left_resize: None,
-            left_resize_hovered: false,
-            left_slide: None,
             right_resize: None,
             right_resize_hovered: false,
             actions_menu_resize: None,
@@ -1530,10 +1517,9 @@ impl Shell {
             dock_hover: None,
             dock_tab_motion: Default::default(),
             dock_drag: None,
-            left_drawn: 0.,
             right_drawn: 0.,
-            left_corner_reveal: None,
             corner_reveal: None,
+            sidebar_tab_reveal: None,
             layout_drag: Default::default(),
             dock_shifts: HashMap::new(),
             dock_skip_click: false,
@@ -2092,41 +2078,23 @@ impl Shell {
         }
         self.sync_right_panel(cx);
     }
-    /// Synchronizes any direct test or legacy mutation of `right_panel_open`,
-    /// `right_panel_width`, or `RightPanel::select` into `panel_places`.
+    /// Synchronizes any direct test or legacy mutation of `right_panel_open`
+    /// or `right_panel_width` into `panel_places`. `PanelPlaces` remains the
+    /// sole source of truth for tool selection and fallback.
     fn sync_legacy_right_from_workspace(&mut self, cx: &mut Context<Self>) {
-        use panel_places::PanelSide;
         let mut changed = false;
-        if self.workspace.right_panel_open != self.workspace.panel_places.is_open(PanelSide::Right)
-        {
+        if self.workspace.right_panel_open != self.workspace.panel_places.is_panel_open() {
             self.workspace
                 .panel_places
-                .set_open_raw(PanelSide::Right, self.workspace.right_panel_open);
+                .set_panel_open_raw(self.workspace.right_panel_open);
             changed = true;
         }
-        if (self.workspace.right_panel_width - self.workspace.panel_places.width(PanelSide::Right))
-            .abs()
+        if (self.workspace.right_panel_width - self.workspace.panel_places.panel_width()).abs()
             > 0.01
         {
             self.workspace
                 .panel_places
-                .set_width(PanelSide::Right, self.workspace.right_panel_width);
-        }
-        if let Some(panel) = &self.right_panel {
-            let panel_tab = panel.read(cx).tab();
-            if panel_tab != self.workspace.right_panel_tab
-                && self.workspace.panel_places.side_of(panel_tab.key()) == PanelSide::Right
-            {
-                let extras = self.active_extra_keys(cx);
-                if self
-                    .workspace
-                    .panel_places
-                    .select(PanelSide::Right, panel_tab.key(), &extras)
-                {
-                    self.workspace.sync_right_panel_from_places();
-                    changed = true;
-                }
-            }
+                .set_panel_width(self.workspace.right_panel_width);
         }
         if changed {
             self.sync_right_panel(cx);
@@ -2134,63 +2102,63 @@ impl Shell {
         }
     }
 
-    pub(super) fn panel_has_tools(&self, side: panel_places::PanelSide, cx: &App) -> bool {
-        if side == panel_places::PanelSide::Right && self.mono_active(cx) {
-            return true;
-        }
+    pub(super) fn host_has_visible_tools(&self, host: panel_places::ToolHost, cx: &App) -> bool {
         let extras = self.active_extra_keys(cx);
-        self.workspace.panel_places.has_tools(side, &extras)
-    }
-
-    pub(super) fn panel_is_open(&self, side: panel_places::PanelSide) -> bool {
-        match side {
-            panel_places::PanelSide::Left => self.workspace.panel_places.is_open(side),
-            panel_places::PanelSide::Right => self.workspace.right_panel_open,
-        }
-    }
-
-    pub(super) fn panel_min(&self, side: panel_places::PanelSide) -> f32 {
-        match side {
-            panel_places::PanelSide::Left => self.left_panel_min,
-            panel_places::PanelSide::Right => self.right_panel_min,
-        }
-    }
-
-    pub(super) fn panel_width(&self, side: panel_places::PanelSide) -> f32 {
-        let stored = match side {
-            panel_places::PanelSide::Left => self.workspace.panel_places.width(side),
-            panel_places::PanelSide::Right => self.workspace.right_panel_width,
-        };
-        stored.max(self.panel_min(side))
-    }
-
-    pub(super) fn panel_selected_tab(
-        &self,
-        side: panel_places::PanelSide,
-        cx: &App,
-    ) -> Option<crate::right_panel::RightTab> {
-        let extras = self.active_extra_keys(cx);
+        let hidden = self.hidden_tab_keys();
         self.workspace
             .panel_places
-            .selected(side)
-            .and_then(|key| panel_places::tab_from_key(key, &extras))
+            .has_visible_tools(host, &extras, &hidden)
     }
 
-    pub(super) fn panel_shown(&self, side: panel_places::PanelSide, cx: &App) -> bool {
-        if self.settings_fill_window() {
-            return false;
+    pub(super) fn panel_has_tools(&self, cx: &App) -> bool {
+        self.mono_active(cx) || self.host_has_visible_tools(panel_places::ToolHost::Panel, cx)
+    }
+
+    pub(super) fn sidebar_tools_available(&self, cx: &App) -> bool {
+        !self.settings_fill_window()
+            && !self.mono_active(cx)
+            && !self.workspace.in_chats()
+            && self.git.read(cx).available()
+            && self.workspace.mode == crate::modes::AppMode::Dev
+    }
+
+    /// Whether the sidebar draws its tool tab row above Dev mode's body.
+    pub(super) fn sidebar_tool_tabs_shown(&self, cx: &App) -> bool {
+        self.workspace.classic_layout
+            && self.workspace.project_rail_open
+            && self.sidebar_tools_available(cx)
+            && self.host_has_visible_tools(panel_places::ToolHost::Sidebar, cx)
+    }
+
+    /// The tool currently drawn inside the sidebar, or `None` when the
+    /// sidebar's own Projects list is showing (or when tools are unavailable).
+    pub(super) fn sidebar_active_tool(&self, cx: &App) -> Option<crate::right_panel::RightTab> {
+        if !self.sidebar_tool_tabs_shown(cx) {
+            return None;
         }
-        match side {
-            panel_places::PanelSide::Left => {
-                (self.panel_is_open(side) || self.left_slide.is_some())
-                    && !self.mono_active(cx)
-                    && (!self.workspace.classic_layout || self.project_rail_tree_on())
-                    && self.git.read(cx).available()
-                    && !self.workspace.in_chats()
-                    && self.panel_has_tools(side, cx)
-            }
-            panel_places::PanelSide::Right => self.right_panel_shown(cx),
+        let extras = self.active_extra_keys(cx);
+        let hidden = self.hidden_tab_keys();
+        let key = self
+            .workspace
+            .panel_places
+            .selected(panel_places::ToolHost::Sidebar)?;
+        if !panel_places::is_visible_tool(key, &extras, &hidden) {
+            return None;
         }
+        panel_places::tab_from_key(key, &extras)
+    }
+
+    pub(super) fn panel_selected_tab(&self, cx: &App) -> Option<crate::right_panel::RightTab> {
+        let extras = self.active_extra_keys(cx);
+        let hidden = self.hidden_tab_keys();
+        let key = self
+            .workspace
+            .panel_places
+            .selected(panel_places::ToolHost::Panel)?;
+        if !panel_places::is_visible_tool(key, &extras, &hidden) {
+            return None;
+        }
+        panel_places::tab_from_key(key, &extras)
     }
 
     /// App.tsx's `insetRightPanelShown`: open (or sliding shut), over a
@@ -2204,19 +2172,50 @@ impl Shell {
             && (self.mono_active(cx)
                 || (self.git.read(cx).available()
                     && !self.workspace.in_chats()
-                    && self.panel_has_tools(panel_places::PanelSide::Right, cx)))
+                    && self.host_has_visible_tools(panel_places::ToolHost::Panel, cx)))
     }
 
-    pub(super) fn tool_side(&self, tab: crate::right_panel::RightTab) -> panel_places::PanelSide {
-        self.workspace.panel_places.side_of(tab.key())
+    pub(super) fn tool_host(&self, tab: crate::right_panel::RightTab) -> panel_places::ToolHost {
+        self.workspace.panel_places.host_of(tab.key())
     }
 
     pub(super) fn tool_is_open(&self, tab: crate::right_panel::RightTab, cx: &App) -> bool {
-        if self.settings_fill_window() || self.mono_active(cx) || self.workspace.in_chats() {
+        if self.settings_fill_window()
+            || self.mono_active(cx)
+            || self.workspace.in_chats()
+            || !self.git.read(cx).available()
+        {
             return false;
         }
-        let side = self.tool_side(tab);
-        self.panel_is_open(side) && self.panel_selected_tab(side, cx) == Some(tab)
+        match self.tool_host(tab) {
+            panel_places::ToolHost::Sidebar => self.sidebar_active_tool(cx) == Some(tab),
+            panel_places::ToolHost::Panel => {
+                self.workspace.right_panel_open && self.panel_selected_tab(cx) == Some(tab)
+            }
+        }
+    }
+
+    /// Returns the sidebar from a tool view back to its own Projects list,
+    /// without closing the sidebar.
+    pub(super) fn select_sidebar_list(&mut self, cx: &mut Context<Self>) {
+        if !self.workspace.panel_places.select_sidebar_list() {
+            return;
+        }
+        self.sidebar_tab_reveal = None;
+        self.sync_right_panel(cx);
+        self.projects_frame.update(cx, |_, cx| cx.notify());
+        self.invalidate_chrome(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+
+    fn unhide_tool_if_needed(&mut self, tab: crate::right_panel::RightTab, cx: &mut Context<Self>) {
+        if self.workspace.right_panel_hidden.contains(&tab) {
+            self.workspace.right_panel_hidden.retain(|t| *t != tab);
+            if let Some(panel) = self.right_panel.clone() {
+                panel.update(cx, |p, cx| p.set_tab_hidden(tab, false, cx));
+            }
+        }
     }
 
     pub(super) fn open_tool(
@@ -2230,42 +2229,72 @@ impl Shell {
             return;
         }
         self.ensure_right_panel(window, cx);
+        self.unhide_tool_if_needed(tab, cx);
         let extras = self.active_extra_keys(cx);
         let hidden = self.hidden_tab_keys();
         self.workspace.panel_places.sync_extras(&extras, &hidden);
-        // Unhide if it was hidden from the strip menu.
-        if let Some(panel) = self.right_panel.clone()
-            && !panel.read(cx).shows(tab)
-        {
-            panel.update(cx, |p, cx| p.set_tab_hidden(tab, false, cx));
-        }
-        let side = self.tool_side(tab);
-        let previous = self.panel_selected_tab(side, cx);
-        if !self.workspace.panel_places.select(side, tab.key(), &extras) {
-            return;
-        }
-        if let Some(prev) = previous
-            && prev != tab
-        {
-            let reveal = Some(crate::project_tabs::TabReveal::new(tab, prev));
-            match side {
-                panel_places::PanelSide::Left => self.left_corner_reveal = reveal,
-                panel_places::PanelSide::Right => self.corner_reveal = reveal,
+        let host = self.tool_host(tab);
+        match host {
+            panel_places::ToolHost::Sidebar => {
+                let previous = self.sidebar_active_tool(cx);
+                if !self.workspace.panel_places.select(
+                    panel_places::ToolHost::Sidebar,
+                    tab.key(),
+                    &extras,
+                ) {
+                    return;
+                }
+                if let Some(prev) = previous
+                    && prev != tab
+                {
+                    self.sidebar_tab_reveal = Some(crate::project_tabs::TabReveal::new(tab, prev));
+                }
+                if self.workspace.mode != crate::modes::AppMode::Dev {
+                    self.set_mode(crate::modes::AppMode::Dev, window, cx);
+                }
+                if !self.workspace.project_rail_open {
+                    self.workspace.project_rail_open = true;
+                    self.project_resize = None;
+                    self.fit_sidebar(cx);
+                }
+                self.workspace.sync_right_panel_from_places();
+                self.sync_right_panel(cx);
+                if focus && let Some(panel) = self.right_panel.clone() {
+                    panel.update(cx, |p, cx| p.focus_tool(tab, window, cx));
+                }
+                self.projects_frame.update(cx, |_, cx| cx.notify());
+                self.invalidate_chrome(cx);
+                self.persist(cx);
+                cx.notify();
+            }
+            panel_places::ToolHost::Panel => {
+                let previous = self.panel_selected_tab(cx);
+                if !self.workspace.panel_places.select(
+                    panel_places::ToolHost::Panel,
+                    tab.key(),
+                    &extras,
+                ) {
+                    return;
+                }
+                if let Some(prev) = previous
+                    && prev != tab
+                {
+                    self.corner_reveal = Some(crate::project_tabs::TabReveal::new(tab, prev));
+                }
+                self.workspace.sync_right_panel_from_places();
+                if !self.workspace.right_panel_open {
+                    self.set_right_panel_open(true, window, cx);
+                } else {
+                    self.sync_right_panel(cx);
+                    self.persist(cx);
+                }
+                if focus && let Some(panel) = self.right_panel.clone() {
+                    panel.update(cx, |p, cx| p.focus_tool(tab, window, cx));
+                }
+                self.invalidate_chrome(cx);
+                cx.notify();
             }
         }
-        if side == panel_places::PanelSide::Right
-            && let Some(panel) = self.right_panel.clone()
-            && panel.read(cx).tab() != tab
-        {
-            panel.update(cx, |p, cx| p.select(tab, cx));
-        }
-        self.workspace.sync_right_panel_from_places();
-        self.set_panel_open(side, true, window, cx);
-        if focus && let Some(panel) = self.right_panel.clone() {
-            panel.update(cx, |p, cx| p.focus_tool(tab, window, cx));
-        }
-        self.invalidate_chrome(cx);
-        cx.notify();
     }
 
     pub(super) fn toggle_tool_panel(
@@ -2276,77 +2305,71 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if self.tool_is_open(tab, cx) {
-            let side = self.tool_side(tab);
-            self.set_panel_open(side, false, window, cx);
-            self.invalidate_chrome(cx);
-            cx.notify();
+            match self.tool_host(tab) {
+                panel_places::ToolHost::Sidebar => self.select_sidebar_list(cx),
+                panel_places::ToolHost::Panel => {
+                    self.set_right_panel_open(false, window, cx);
+                }
+            }
         } else {
             self.open_tool(tab, focus, window, cx);
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn move_tool_to_side(
+    pub(super) fn move_tool_to_host(
         &mut self,
         key: &str,
-        to_side: panel_places::PanelSide,
+        to_host: panel_places::ToolHost,
         visible_index: Option<usize>,
-        header_only: bool,
-        open_target: bool,
+        target_visible: &[&str],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.ensure_right_panel(window, cx);
         let extras = self.active_extra_keys(cx);
+        if let Some(tab) = panel_places::tab_from_key(key, &extras) {
+            self.unhide_tool_if_needed(tab, cx);
+        }
         let hidden = self.hidden_tab_keys();
-        let was_left_open = self.panel_is_open(panel_places::PanelSide::Left);
-        let was_right_open = self.panel_is_open(panel_places::PanelSide::Right);
+        let was_panel_open = self.workspace.right_panel_open;
         self.workspace.panel_places.move_tool(
             key,
-            to_side,
+            to_host,
             visible_index,
-            header_only,
+            target_visible,
             &extras,
             &hidden,
         );
         self.workspace.sync_right_panel_from_places();
-        // Keep `RightPanel`'s selected tab in sync for legacy readers/inset.
-        if let Some(tab) = self.panel_selected_tab(panel_places::PanelSide::Right, cx)
-            && let Some(panel) = self.right_panel.clone()
-            && panel.read(cx).tab() != tab
-        {
-            panel.update(cx, |p, cx| p.select(tab, cx));
-        }
-        if was_left_open
-            && !self
-                .workspace
-                .panel_places
-                .is_open(panel_places::PanelSide::Left)
-        {
-            self.left_slide = None;
-        }
-        if was_right_open
-            && !self
-                .workspace
-                .panel_places
-                .is_open(panel_places::PanelSide::Right)
-        {
+        if was_panel_open && !self.workspace.panel_places.is_panel_open() {
             self.right_slide = None;
         }
-        if open_target {
-            self.set_panel_open(to_side, true, window, cx);
-            if let Some(tab) = panel_places::tab_from_key(key, &extras)
-                && let Some(panel) = self.right_panel.clone()
-            {
-                panel.update(cx, |p, cx| p.focus_tool(tab, window, cx));
+        match to_host {
+            panel_places::ToolHost::Sidebar => {
+                if self.workspace.mode != crate::modes::AppMode::Dev {
+                    self.set_mode(crate::modes::AppMode::Dev, window, cx);
+                }
+                if !self.workspace.project_rail_open {
+                    self.workspace.project_rail_open = true;
+                    self.project_resize = None;
+                }
             }
-        } else {
-            self.sync_right_panel(cx);
-            self.fit_sidebar(cx);
-            self.persist(cx);
+            panel_places::ToolHost::Panel => {
+                if !self.workspace.right_panel_open {
+                    self.set_right_panel_open(true, window, cx);
+                }
+            }
         }
+        self.sync_right_panel(cx);
+        if let Some(tab) = panel_places::tab_from_key(key, &extras)
+            && let Some(panel) = self.right_panel.clone()
+        {
+            panel.update(cx, |p, cx| p.focus_tool(tab, window, cx));
+        }
+        self.fit_sidebar(cx);
         self.projects_frame.update(cx, |_, cx| cx.notify());
         self.invalidate_chrome(cx);
+        self.persist(cx);
         cx.notify();
     }
 
@@ -2366,32 +2389,32 @@ impl Shell {
         cx.notify();
     }
 
-    fn sync_right_panel(&mut self, cx: &mut Context<Self>) {
-        use panel_places::PanelSide;
+    pub(super) fn sync_right_panel(&mut self, cx: &mut Context<Self>) {
         crate::open_projects::publish(&self.workspace.projects, cx);
         let can_show = !self.mono_active(cx)
             && (!self.workspace.classic_layout || self.project_rail_tree_on())
             && !self.settings_fill_window()
             && !self.workspace.in_chats()
             && self.git.read(cx).available();
-        let left_opening = self.left_slide.as_ref().is_some_and(PaneSlide::opening);
         let right_opening = self.right_slide.as_ref().is_some_and(PaneSlide::opening);
-        let left_active = (can_show && self.panel_is_open(PanelSide::Left) && !left_opening)
-            .then(|| self.panel_selected_tab(PanelSide::Left, cx))
-            .flatten();
-        let right_active = (can_show && self.panel_is_open(PanelSide::Right) && !right_opening)
-            .then(|| self.panel_selected_tab(PanelSide::Right, cx))
+        let sidebar_active = self.sidebar_active_tool(cx);
+        let panel_tab = self.panel_selected_tab(cx);
+        let panel_active = (can_show && self.workspace.right_panel_open && !right_opening)
+            .then_some(panel_tab)
             .flatten();
         if let Some(panel) = &self.right_panel {
-            let sidebar_tab = (self.workspace.classic_layout
+            let classic_sidebar_tab = (self.workspace.classic_layout
                 && self.session_sidebar_available(cx)
                 && self.workspace.sidebar_visible
                 && !self.settings_fill_window())
             .then(|| self.classic_sidebar_tab.tool_tab())
             .flatten();
             panel.update(cx, |p, cx| {
-                p.set_active_tabs(left_active, right_active, cx);
-                p.set_sidebar_tab(sidebar_tab, cx);
+                if let Some(tab) = panel_tab {
+                    p.set_tab_from_shell(tab, cx);
+                }
+                p.set_active_tabs(sidebar_active, panel_active, cx);
+                p.set_sidebar_tab(classic_sidebar_tab, cx);
             });
         }
     }
@@ -2438,59 +2461,27 @@ impl Shell {
             classic_sidebar::ClassicSidebarTab::Sessions => div().into_any_element(),
         }
     }
-    fn toggle_panel(
-        &mut self,
-        side: panel_places::PanelSide,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.sync_legacy_right_from_workspace(cx);
-        let open = !self.panel_is_open(side);
-        self.set_panel_open(side, open, window, cx);
-    }
     fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use panel_places::PanelSide;
-        if self.mono_active(cx) || self.panel_has_tools(PanelSide::Right, cx) {
-            self.toggle_panel(PanelSide::Right, window, cx);
-        } else if self.panel_has_tools(PanelSide::Left, cx) {
-            self.toggle_panel(PanelSide::Left, window, cx);
+        self.sync_legacy_right_from_workspace(cx);
+        if !self.panel_has_tools(cx) {
+            return;
         }
+        let open = !self.workspace.right_panel_open;
+        self.set_right_panel_open(open, window, cx);
     }
     fn set_right_panel_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_panel_open(panel_places::PanelSide::Right, open, window, cx);
-    }
-    fn set_panel_open(
-        &mut self,
-        side: panel_places::PanelSide,
-        open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use panel_places::PanelSide;
         self.sync_legacy_right_from_workspace(cx);
-        let mono_right = side == PanelSide::Right && self.mono_active(cx);
-        if side == PanelSide::Left && self.mono_active(cx) {
+        let mono = self.mono_active(cx);
+        if !mono && (!self.git.read(cx).available() || self.workspace.in_chats()) {
             return;
         }
-        if !mono_right && (!self.git.read(cx).available() || self.workspace.in_chats()) {
+        if open && !mono && !self.host_has_visible_tools(panel_places::ToolHost::Panel, cx) {
             return;
         }
-        if open && !mono_right && !self.panel_has_tools(side, cx) {
+        if self.workspace.right_panel_open == open {
             return;
         }
-        if self.panel_is_open(side) == open {
-            return;
-        }
-        // In a narrow window, opening the second panel closes the first when
-        // both together would squeeze the narrowest chat below MIN_CHAT_WIDTH.
-        if open
-            && !self.mono_active(cx)
-            && self.panel_is_open(side.other())
-            && self.narrowest_chat_with_panels(true, true, cx) < MIN_CHAT_WIDTH
-        {
-            self.set_panel_open(side.other(), false, window, cx);
-        }
-        let details_focus = if mono_right
+        let details_focus = if mono
             && let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).active.is_some())
         {
             Some(monos.read(cx).details.focus_handle(cx))
@@ -2506,29 +2497,25 @@ impl Shell {
         }
         let extras = self.active_extra_keys(cx);
         let hidden = self.hidden_tab_keys();
-        if mono_right {
-            self.workspace.panel_places.set_open_raw(side, open);
+        if mono {
+            self.workspace.panel_places.set_panel_open_raw(open);
         } else {
             self.workspace
                 .panel_places
-                .set_open(side, open, &extras, &hidden);
+                .set_panel_open(open, &extras, &hidden);
         }
         self.workspace.sync_right_panel_from_places();
-        let full = self.panel_width(side);
+        let full = self.right_panel_width();
         let to = if open { full } else { 0. };
-        let slide_slot = match side {
-            PanelSide::Left => &mut self.left_slide,
-            PanelSide::Right => &mut self.right_slide,
-        };
-        let previous = slide_slot.take();
-        *slide_slot = (!cx.reduce_motion()).then(|| match previous {
+        let previous = self.right_slide.take();
+        self.right_slide = (!cx.reduce_motion()).then(|| match previous {
             Some(slide) => slide.retarget(to, std::time::Instant::now()),
             None => PaneSlide::new(if open { 0. } else { full }, to, full),
         });
         self.sync_right_panel(cx);
         if open
-            && !self.mono_active(cx)
-            && let Some(tab) = self.panel_selected_tab(side, cx)
+            && !mono
+            && let Some(tab) = self.panel_selected_tab(cx)
             && let Some(panel) = self.right_panel.clone()
         {
             panel.update(cx, |p, cx| p.focus_tool(tab, window, cx));
@@ -2888,6 +2875,7 @@ impl Shell {
                     this.workspace.panel_places.sync_extras(&extras, &hidden);
                     this.workspace.sync_right_panel_from_places();
                     this.sync_right_panel(cx);
+                    this.projects_frame.update(cx, |_, cx| cx.notify());
                     this.invalidate_chrome(cx);
                     cx.notify();
                 },
@@ -2897,13 +2885,20 @@ impl Shell {
                 this.sync_legacy_right_from_workspace(cx);
                 match event {
                     PanelEvent::Tab(tab) => {
-                        let side = this.workspace.panel_places.side_of(tab.key());
-                        let extras = this.active_extra_keys(cx);
-                        this.workspace.panel_places.select(side, tab.key(), &extras);
-                        this.workspace.sync_right_panel_from_places();
-                        this.sync_right_panel(cx);
-                        this.invalidate_chrome(cx);
-                        cx.notify();
+                        if this.workspace.panel_places.host_of(tab.key())
+                            == panel_places::ToolHost::Panel
+                        {
+                            let extras = this.active_extra_keys(cx);
+                            this.workspace.panel_places.select(
+                                panel_places::ToolHost::Panel,
+                                tab.key(),
+                                &extras,
+                            );
+                            this.workspace.sync_right_panel_from_places();
+                            this.sync_right_panel(cx);
+                            this.invalidate_chrome(cx);
+                            cx.notify();
+                        }
                     }
                     PanelEvent::Hidden(hidden) => {
                         this.workspace.right_panel_hidden = hidden.clone();
@@ -2914,6 +2909,7 @@ impl Shell {
                             .reconcile_selections(&extras, &hidden_keys);
                         this.workspace.sync_right_panel_from_places();
                         this.sync_right_panel(cx);
+                        this.projects_frame.update(cx, |_, cx| cx.notify());
                         this.invalidate_chrome(cx);
                         cx.notify();
                     }
@@ -3869,38 +3865,15 @@ impl Shell {
     /// The narrowest chat column the active tab would have, with or without
     /// the sidebar: each pane's share of the card, less its review.
     fn narrowest_chat(&self, sidebar: bool, cx: &App) -> f32 {
-        use panel_places::PanelSide;
-        self.narrowest_chat_with(
-            sidebar,
-            self.panel_shown(PanelSide::Left, cx),
-            self.panel_shown(PanelSide::Right, cx),
-            cx,
-        )
-    }
-    fn narrowest_chat_with_panels(&self, left_open: bool, right_open: bool, cx: &App) -> f32 {
-        self.narrowest_chat_with(self.workspace.sidebar_visible, left_open, right_open, cx)
-    }
-    fn narrowest_chat_with(
-        &self,
-        sidebar: bool,
-        left_open: bool,
-        right_open: bool,
-        cx: &App,
-    ) -> f32 {
-        use panel_places::PanelSide;
         // The card's inset and border.
         let mut main = self.viewport_width - 10. - self.project_rail_drawn_width();
         if sidebar && self.session_sidebar_available(cx) {
             main -= self.workspace.sidebar_width;
         }
-        if left_open {
-            main -= self.panel_width(PanelSide::Left);
+        if self.right_panel_shown(cx) {
+            main -= self.right_panel_width();
         }
-        if right_open {
-            main -= self.panel_width(PanelSide::Right);
-        }
-        main -= self.tool_bar_side_width(PanelSide::Left, cx)
-            + self.tool_bar_side_width(PanelSide::Right, cx);
+        main -= self.tool_bar_width(cx);
         if let Some(dock) = self.workspace.docks.get(&self.workspace.project)
             && dock.open
             && !dock.side.vertical()
@@ -3954,7 +3927,6 @@ impl Shell {
     /// and drags refit once they let go.
     fn refit_sidebar_to_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.resize.is_some()
-            || self.left_resize.is_some()
             || self.right_resize.is_some()
             || self.pane_sash.is_some()
             || self.dock_resize.is_some()
@@ -4958,16 +4930,6 @@ impl Shell {
                 let max = (self.viewport_width * 0.5).clamp(200., 560.);
                 (self.workspace.sidebar_width, 200., max, 1.)
             }
-            ResizeTarget::LeftPanel => {
-                let (min, max) = (self.left_panel_min, crate::right_panel::WIDTH_MAX);
-                let max = max.min((self.viewport_width * 0.5).floor()).max(min);
-                (
-                    self.panel_width(panel_places::PanelSide::Left),
-                    min,
-                    max,
-                    1.,
-                )
-            }
             ResizeTarget::RightPanel => {
                 let (min, max) = (self.right_panel_min, crate::right_panel::WIDTH_MAX);
                 let max = max.min((self.viewport_width * 0.5).floor()).max(min);
@@ -5004,15 +4966,9 @@ impl Shell {
         match target {
             ResizeTarget::Projects => self.workspace.project_rail_width = value,
             ResizeTarget::Sidebar => self.workspace.sidebar_width = value,
-            ResizeTarget::LeftPanel => self
-                .workspace
-                .panel_places
-                .set_width(panel_places::PanelSide::Left, value),
             ResizeTarget::RightPanel => {
                 self.workspace.right_panel_width = value;
-                self.workspace
-                    .panel_places
-                    .set_width(panel_places::PanelSide::Right, value);
+                self.workspace.panel_places.set_panel_width(value);
             }
             ResizeTarget::ActionsMenuWidth => self.workspace.actions_menu_width = value,
             ResizeTarget::ActionsMenuHeight => self.workspace.actions_menu_height = Some(value),
@@ -5046,7 +5002,6 @@ impl Shell {
             self.pane_sash.take().is_some(),
             self.resize.take().is_some(),
             self.project_resize.take().is_some(),
-            self.left_resize.take().is_some(),
             self.right_resize.take().is_some(),
             self.actions_menu_resize.take().is_some(),
             self.dock_resize.take().is_some(),
@@ -6020,8 +5975,7 @@ impl Shell {
         let hidden = self.hidden_tab_keys();
         self.workspace.panel_places.reset(&extras, &hidden);
         self.workspace.sync_right_panel_from_places();
-        self.left_slide = None;
-        self.left_resize = None;
+        self.sidebar_tab_reveal = None;
         self.project_resize = None;
         self.projects_frame.update(cx, |_, cx| cx.notify());
         self.sync_right_panel(cx);
@@ -6066,19 +6020,9 @@ impl Shell {
             && !self.sidebar_on_right()
     }
     /// Classic: the strip's room before its tabs, wherever the top-left chrome
-    /// overhangs the sidebar, left bar and left panel.
+    /// overhangs the sidebar.
     fn strip_lead(&self, cx: &App) -> f32 {
         self.window_columns(cx).strip_lead
-    }
-
-    pub(super) fn left_panel_toggle_shown(&self, cx: &App) -> bool {
-        !self.settings_fill_window()
-            && !self.mono_active(cx)
-            && !self.workspace.in_chats()
-            && !self.tool_bar_shown(cx)
-            && self.git.read(cx).available()
-            && (!self.workspace.classic_layout || self.project_rail_tree_on())
-            && self.panel_has_tools(panel_places::PanelSide::Left, cx)
     }
 
     /// The corner buttons currently visible at `side` of the title bar, in
@@ -6101,7 +6045,7 @@ impl Shell {
         }
         let tool_bar = self.tool_bar_shown(cx);
         let git_ok = self.git.read(cx).available();
-        let right_has_tools = mono || self.panel_has_tools(panel_places::PanelSide::Right, cx);
+        let panel_has_tools = self.panel_has_tools(cx);
         self.workspace
             .panel_places
             .buttons_on(side)
@@ -6109,7 +6053,7 @@ impl Shell {
             .filter(|button| match button {
                 CornerButton::DiffStat => !mono && !tool_bar && git_ok,
                 CornerButton::Search => true,
-                CornerButton::PanelToggle => !tool_bar && (mono || (git_ok && right_has_tools)),
+                CornerButton::PanelToggle => !tool_bar && (mono || (git_ok && panel_has_tools)),
             })
             .collect()
     }
@@ -6137,12 +6081,11 @@ impl Shell {
     }
 
     /// Right edge of the top-left chrome: traffic lights + sidebar toggle +
-    /// visit arrows + optional left panel toggle + left-end corner buttons.
+    /// visit arrows + left-end corner buttons.
     pub(super) fn left_chrome_end(&self, cx: &App) -> f32 {
         let mut x = self.navigation_width();
-        let left_toggle = self.left_panel_toggle_shown(cx);
         let left_buttons = self.visible_corner_buttons(panel_places::PanelSide::Left, cx);
-        if left_toggle || !left_buttons.is_empty() {
+        if !left_buttons.is_empty() {
             // Small leading gap after visit-forward when not already padded.
             let nav_has_pr = self.workspace.classic_layout
                 && !self.sidebar_on_right()
@@ -6150,15 +6093,7 @@ impl Shell {
             if !nav_has_pr {
                 x += CORNER_CONTROL_GAP;
             }
-            if left_toggle {
-                x += 24.;
-                if !left_buttons.is_empty() {
-                    x += CORNER_CONTROL_GAP;
-                }
-            }
-            if !left_buttons.is_empty() {
-                x += self.buttons_row_width(&left_buttons, panel_places::PanelSide::Left, cx);
-            }
+            x += self.buttons_row_width(&left_buttons, panel_places::PanelSide::Left, cx);
             x += 6.;
         }
         x
@@ -6174,10 +6109,7 @@ impl Shell {
         if buttons.is_empty() {
             return controls;
         }
-        if self.tool_bar_shown(cx)
-            && !self.sidebar_on_right()
-            && self.tool_bar_side_shown(PanelSide::Right, cx)
-            && buttons == [CornerButton::Search]
+        if self.tool_bar_shown(cx) && !self.sidebar_on_right() && buttons == [CornerButton::Search]
         {
             return tool_bar::WIDTH + controls;
         }
@@ -6193,7 +6125,7 @@ impl Shell {
         linux_controls_room: f32,
         cx: &App,
     ) -> panel_places::WindowColumns {
-        use panel_places::{ColumnsInput, PanelSide, WindowColumns};
+        use panel_places::{ColumnsInput, WindowColumns};
         let session_sidebar_width = if self.session_sidebar_available(cx) {
             self.workspace.sidebar_width * self.sidebar_fraction
         } else {
@@ -6204,20 +6136,17 @@ impl Shell {
             sidebar_side: self.sidebar_side(),
             sidebar_width: self.project_rail_drawn_width(),
             session_sidebar_width,
-            left_bar_width: self.tool_bar_side_width(PanelSide::Left, cx),
-            left_panel_width: self.left_drawn,
             right_panel_width: self.right_drawn,
-            right_bar_width: self.tool_bar_side_width(PanelSide::Right, cx),
+            right_bar_width: self.tool_bar_width(cx),
             left_chrome_end: self.left_chrome_end(cx),
             right_chrome_width: self.right_chrome_width(cx),
             linux_controls_room,
         })
     }
 
-    /// Top-left title bar cluster: navigation, optional left panel toggle, and
-    /// any corner buttons placed at the left end.
+    /// Top-left title bar cluster: navigation and any corner buttons placed at
+    /// the left end.
     pub(super) fn navigation_cluster(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let left_toggle = self.left_panel_toggle_shown(cx);
         let left_buttons = self.visible_corner_buttons(panel_places::PanelSide::Left, cx);
         let nav_has_pr = self.workspace.classic_layout
             && !self.sidebar_on_right()
@@ -6228,83 +6157,23 @@ impl Shell {
             .flex()
             .items_center()
             .child(self.navigation(cx))
-            .when(left_toggle || !left_buttons.is_empty(), |d| {
+            .when(!left_buttons.is_empty(), |d| {
                 d.when(!nav_has_pr, |d| d.gap(px(CORNER_CONTROL_GAP)))
-                    .when(left_toggle, |d| {
-                        d.child(self.left_panel_toggle_button(cx))
-                            .when(!left_buttons.is_empty(), |d| d.gap(px(CORNER_CONTROL_GAP)))
-                    })
-                    .when(!left_buttons.is_empty(), |d| {
-                        d.child(self.corner_buttons_row(panel_places::PanelSide::Left, cx))
-                    })
+                    .child(self.corner_buttons_row(panel_places::PanelSide::Left, cx))
                     .pr(px(6.))
             })
-    }
-
-    fn left_panel_toggle_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        use panel_places::PanelSide;
-        let open = self.panel_is_open(PanelSide::Left);
-        let dot = !open
-            && self.tool_side(crate::right_panel::RightTab::Changes) == PanelSide::Left
-            && self.git.read(cx).has_changes();
-        let id = "toggle-left-panel";
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .role(Role::Button)
-            .aria_label("Toggle Left Panel")
-            .aria_toggled(if open {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
-            .tooltip(tip("Toggle Left Panel"))
-            .group(id)
-            .cursor_pointer()
-            .size(px(24.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
-            .hover(|s| s.bg(content(0.1)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .relative()
-                    .size(px(14.))
-                    .child(
-                        icon("panel-left", 14.)
-                            .text_color(content(0.5))
-                            .group_hover(id, |s| s.text_color(content(1.))),
-                    )
-                    .when(dot, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(px(-2.))
-                                .right(px(-2.))
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(accent_color()),
-                        )
-                    }),
-            )
-            .on_click(
-                cx.listener(|this, _, window, cx| this.toggle_panel(PanelSide::Left, window, cx)),
-            )
     }
 
     pub(super) fn right_panel_toggle_button(
         &self,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        use panel_places::{CornerButton, PanelSide};
+        use panel_places::{CornerButton, ToolHost};
         let mono = self.mono_active(cx);
-        let open = self.panel_is_open(PanelSide::Right);
+        let open = self.workspace.right_panel_open;
         let dot = !mono
             && !open
-            && self.tool_side(crate::right_panel::RightTab::Changes) == PanelSide::Right
+            && self.tool_host(crate::right_panel::RightTab::Changes) == ToolHost::Panel
             && self.git.read(cx).has_changes();
         let ink = if open && !self.workspace.boxy_layout() {
             content(1.)
@@ -6437,7 +6306,6 @@ impl Shell {
         }
         let centered_over_bar = self.tool_bar_shown(cx)
             && !self.sidebar_on_right()
-            && self.tool_bar_side_shown(PanelSide::Right, cx)
             && buttons == [CornerButton::Search];
         let row = div()
             .h(px(TITLE_BAR_HEIGHT))
@@ -6565,79 +6433,58 @@ impl Shell {
             }))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_primary_sidebar(window, cx)))
     }
-    /// One shared frame for both left and right tool panels: hairline on the
-    /// workspace edge, resize handle there, and full-width contents anchored
-    /// so the panel slides smoothly from its outer edge.
-    fn panel_frame(
+    /// Frame for the single right tool panel: hairline on the workspace edge,
+    /// resize handle there, and full-width contents anchored on the left so
+    /// the panel slides smoothly from the right edge.
+    fn right_panel_frame(
         &mut self,
-        side: panel_places::PanelSide,
         panel: Entity<RightPanel>,
         width: f32,
         full: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use panel_places::PanelSide;
         let top_inset = if self.workspace.boxy_layout() && !self.tool_bar_shown(cx) {
             TITLE_BAR_HEIGHT
         } else {
             0.
         };
-        let content = if side == PanelSide::Right
-            && let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).active.is_some())
-        {
-            let manager = monos.read(cx);
-            let details = manager.details.clone();
-            let html = manager.native_detail_content(cx);
-            // Native artifact views must update their frames and clipping
-            // on every paint; replaying cached GPU quads skips that work.
-            if html {
-                details.into_any_element()
+        let content =
+            if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).active.is_some()) {
+                let manager = monos.read(cx);
+                let details = manager.details.clone();
+                let html = manager.native_detail_content(cx);
+                // Native artifact views must update their frames and clipping
+                // on every paint; replaying cached GPU quads skips that work.
+                if html {
+                    details.into_any_element()
+                } else {
+                    details
+                        .cached(StyleRefinement::default().size_full())
+                        .into_any_element()
+                }
+            } else if self.workspace.boxy_layout() {
+                let tab = self
+                    .panel_selected_tab(cx)
+                    .unwrap_or(crate::right_panel::RightTab::Files);
+                panel
+                    .read(cx)
+                    .render_pane("right-panel", tab, top_inset, cx)
             } else {
-                details
+                panel
                     .cached(StyleRefinement::default().size_full())
                     .into_any_element()
-            }
-        } else if self.workspace.boxy_layout() {
-            let tab = self
-                .panel_selected_tab(side, cx)
-                .unwrap_or(crate::right_panel::RightTab::Files);
-            let pane_id = match side {
-                PanelSide::Left => "left-panel",
-                PanelSide::Right => "right-panel",
             };
-            panel.read(cx).render_pane(pane_id, tab, top_inset, cx)
-        } else {
-            panel
-                .cached(StyleRefinement::default().size_full())
-                .into_any_element()
-        };
-        let (frame_id, content_id, resize_id, active) = match side {
-            PanelSide::Left => (
-                "left-panel-frame",
-                "left-panel-content",
-                "left-panel-resize",
-                self.left_resize.is_some() || self.left_resize_hovered,
-            ),
-            PanelSide::Right => (
-                "right-panel-frame",
-                "right-panel-content",
-                "right-panel-resize",
-                self.right_resize.is_some() || self.right_resize_hovered,
-            ),
-        };
+        let active = self.right_resize.is_some() || self.right_resize_hovered;
         div()
-            .id(frame_id)
-            .debug_selector(move || frame_id.into())
+            .id("right-panel-frame")
+            .debug_selector(|| "right-panel-frame".into())
             .relative()
             .h_full()
             .flex_shrink_0()
             .w(px(width))
             .flex()
             .flex_col()
-            .map(|d| match side {
-                PanelSide::Left => d.border_r_1(),
-                PanelSide::Right => d.border_l_1(),
-            })
+            .border_l_1()
             .border_color(crate::right_panel::stroke())
             // The card's top strips are the title bar: the panel's tabs and
             // toggle float over a header of the strips' height.
@@ -6651,8 +6498,8 @@ impl Shell {
                         .border_color(crate::right_panel::stroke()),
                 )
             })
-            // The full-width contents travel with the workspace-facing edge
-            // instead of reflowing into the growing clip on every frame.
+            // The full-width contents travel with the left edge instead of
+            // reflowing into the growing clip on every frame.
             .child(
                 div()
                     .relative()
@@ -6662,101 +6509,61 @@ impl Shell {
                     .overflow_hidden()
                     .child(
                         div()
-                            .id(content_id)
-                            .debug_selector(move || content_id.into())
+                            .id("right-panel-content")
+                            .debug_selector(|| "right-panel-content".into())
                             .absolute()
                             .top_0()
-                            .map(|d| match side {
-                                PanelSide::Left => d.right_0(),
-                                PanelSide::Right => d.left_0(),
-                            })
+                            .left_0()
                             .h_full()
                             .w(px(full - 1.))
                             .child(content),
                     ),
             )
             .child(
-                self.panel_resize_handle(side, resize_id, cx)
+                self.right_panel_resize_handle("right-panel-resize", cx)
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .map(|d| match side {
-                        PanelSide::Left => d.right(px(-3.5)),
-                        PanelSide::Right => d.left(px(-3.5)),
-                    })
+                    .left(px(-3.5))
                     .child(resize_border(true, active)),
             )
             .into_any_element()
     }
 
-    fn right_panel_frame(
-        &mut self,
-        panel: Entity<RightPanel>,
-        width: f32,
-        full: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.panel_frame(panel_places::PanelSide::Right, panel, width, full, cx)
-    }
-
-    fn panel_resize_handle(
+    fn right_panel_resize_handle(
         &self,
-        side: panel_places::PanelSide,
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        use panel_places::PanelSide;
-        let aria = match side {
-            PanelSide::Left => "Resize left panel",
-            PanelSide::Right => "Resize right sidebar",
-        };
         div()
             .id(id)
             .debug_selector(move || id.into())
             .group("resize-handle")
             .role(Role::Splitter)
-            .aria_label(aria)
+            .aria_label("Resize right sidebar")
             .w(px(6.))
             .cursor(CursorStyle::ResizeLeftRight)
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                let slot = match side {
-                    PanelSide::Left => &mut this.left_resize_hovered,
-                    PanelSide::Right => &mut this.right_resize_hovered,
-                };
-                if *slot != *hovered {
-                    *slot = *hovered;
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.right_resize_hovered != *hovered {
+                    this.right_resize_hovered = *hovered;
                     cx.notify();
                 }
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    let width = this.panel_width(side);
-                    match side {
-                        PanelSide::Left => this.left_resize = Some((event.position.x, width)),
-                        PanelSide::Right => this.right_resize = Some((event.position.x, width)),
-                    }
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.right_resize = Some((event.position.x, this.right_panel_width()));
                     cx.stop_propagation();
                     cx.notify();
                 }),
             )
-            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                 if event.click_count() == 2 {
-                    match side {
-                        PanelSide::Left => {
-                            this.left_resize = None;
-                            this.workspace
-                                .panel_places
-                                .set_width(PanelSide::Left, crate::right_panel::WIDTH_DEFAULT);
-                        }
-                        PanelSide::Right => {
-                            this.right_resize = None;
-                            this.workspace.right_panel_width = crate::right_panel::WIDTH_DEFAULT;
-                            this.workspace
-                                .panel_places
-                                .set_width(PanelSide::Right, crate::right_panel::WIDTH_DEFAULT);
-                        }
-                    }
+                    this.right_resize = None;
+                    this.workspace.right_panel_width = crate::right_panel::WIDTH_DEFAULT;
+                    this.workspace
+                        .panel_places
+                        .set_panel_width(crate::right_panel::WIDTH_DEFAULT);
                     this.persist(cx);
                     cx.notify();
                 }
@@ -6773,7 +6580,7 @@ impl Shell {
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {
                         let _ = moves.update(cx, |this, cx| {
-                            if this.drag_side_panel(event, cx) {
+                            if this.drag_right_panel(event, cx) {
                                 cx.stop_propagation();
                             }
                         });
@@ -6783,7 +6590,7 @@ impl Shell {
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                         let _ = release.update(cx, |this, cx| {
-                            if this.left_resize.is_some() || this.right_resize.is_some() {
+                            if this.right_resize.is_some() {
                                 this.release_resizes(cx);
                             }
                         });
@@ -6796,26 +6603,17 @@ impl Shell {
         .into_any_element()
     }
 
-    fn drag_side_panel(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
-        if let Some((start, width)) = self.left_resize {
-            if event.pressed_button == Some(MouseButton::Left) {
-                let width = width + (event.position.x - start).as_f32();
-                self.drag_resize(ResizeTarget::LeftPanel, width, cx);
-            } else {
-                self.release_resizes(cx);
-            }
-            return true;
+    fn drag_right_panel(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+        let Some((start, width)) = self.right_resize else {
+            return false;
+        };
+        if event.pressed_button == Some(MouseButton::Left) {
+            let width = width - (event.position.x - start).as_f32();
+            self.drag_resize(ResizeTarget::RightPanel, width, cx);
+        } else {
+            self.release_resizes(cx);
         }
-        if let Some((start, width)) = self.right_resize {
-            if event.pressed_button == Some(MouseButton::Left) {
-                let width = width - (event.position.x - start).as_f32();
-                self.drag_resize(ResizeTarget::RightPanel, width, cx);
-            } else {
-                self.release_resizes(cx);
-            }
-            return true;
-        }
-        false
+        true
     }
 
     /// Client-decorated Linux: the bar ends left of the window controls.
@@ -7073,31 +6871,27 @@ impl Shell {
                 // Keep the rule on its divider even during the opening slide.
                 let offset = self.toggle_room(cx) - (self.right_drawn + 7.);
                 d.child(
-                    self.panel_resize_handle(
-                        panel_places::PanelSide::Right,
-                        "titlebar-right-panel-resize",
-                        cx,
-                    )
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(offset - 2.5))
-                    .child(
-                        div()
-                            .id("project-tabs-separator")
-                            .debug_selector(|| "project-tabs-separator".into())
-                            .absolute()
-                            .left(px(2.5))
-                            .top(px((TITLE_BAR_HEIGHT - 16.) / 2.))
-                            .w(px(1.))
-                            .h(px(16.))
-                            .bg(crate::right_panel::stroke())
-                            .when(
-                                self.right_resize.is_some() || self.right_resize_hovered,
-                                |d| d.bg(content(0.16)),
-                            )
-                            .group_hover("resize-handle", |s| s.bg(content(0.16))),
-                    ),
+                    self.right_panel_resize_handle("titlebar-right-panel-resize", cx)
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(offset - 2.5))
+                        .child(
+                            div()
+                                .id("project-tabs-separator")
+                                .debug_selector(|| "project-tabs-separator".into())
+                                .absolute()
+                                .left(px(2.5))
+                                .top(px((TITLE_BAR_HEIGHT - 16.) / 2.))
+                                .w(px(1.))
+                                .h(px(16.))
+                                .bg(crate::right_panel::stroke())
+                                .when(
+                                    self.right_resize.is_some() || self.right_resize_hovered,
+                                    |d| d.bg(content(0.16)),
+                                )
+                                .group_hover("resize-handle", |s| s.bg(content(0.16))),
+                        ),
                 )
             })
             .into_any()
@@ -7227,64 +7021,54 @@ impl Shell {
             } else {
                 0.
             };
-        let controls =
-            crate::right_panel::tab_icons_width(self.panel_tab_count(PanelSide::Right, cx))
-                + 6.
-                + other_w
-                + 12.
-                + self.window_controls;
+        let controls = crate::right_panel::tab_icons_width(self.panel_tab_count(cx))
+            + 6.
+            + other_w
+            + 12.
+            + self.window_controls;
         natural.min((self.right_panel_width() - controls).max(48.))
     }
-    fn project_tabs_width(&self, cx: &App) -> f32 {
-        self.panel_tabs_width(panel_places::PanelSide::Right, cx)
-    }
-    pub(super) fn panel_tabs_width(&self, side: panel_places::PanelSide, cx: &App) -> f32 {
-        use panel_places::PanelSide;
-        let count = self.panel_tab_count(side, cx);
+    pub(super) fn project_tabs_width(&self, cx: &App) -> f32 {
+        let count = self.panel_tab_count(cx);
         if count == 0 {
             return 0.;
         }
-        let panel_w = self.panel_width(side);
+        let panel_w = self.right_panel_width();
         let cols = self.window_columns(cx);
-        let reserved = match side {
-            PanelSide::Left => cols.left_panel_overhang + 12.,
-            PanelSide::Right => {
-                if self.workspace.boxy_layout() {
-                    cols.right_panel_overhang + 6.
-                } else {
-                    self.diff_stat_room(cx) + CORNER_BUTTONS_WIDTH + 12. + self.window_controls
-                }
-            }
+        let reserved = if self.workspace.boxy_layout() {
+            cols.right_panel_overhang + 6.
+        } else {
+            self.diff_stat_room(cx) + CORNER_BUTTONS_WIDTH + 12. + self.window_controls
         };
         (panel_w - reserved).clamp(
             crate::right_panel::tab_icons_width(count),
             crate::right_panel::tabs_width(count),
         )
     }
-    pub(super) fn panel_tab_count(&self, side: panel_places::PanelSide, cx: &App) -> usize {
+    pub(super) fn panel_tab_count(&self, cx: &App) -> usize {
         let extras = self.active_extra_keys(cx);
         let hidden = self.hidden_tab_keys();
         self.workspace
             .panel_places
-            .visible_tabs(side, &extras, &hidden)
+            .visible_tabs(panel_places::ToolHost::Panel, &extras, &hidden)
             .len()
     }
     #[cfg(test)]
     pub(super) fn right_tab_count(&self, cx: &App) -> usize {
-        self.panel_tab_count(panel_places::PanelSide::Right, cx)
+        self.panel_tab_count(cx)
     }
-    /// A right click on a panel's tab strip or empty header bar.
+    /// A right click on the panel's tab strip or empty header bar.
     pub(super) fn open_panel_strip_menu(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_panel_tab_menu(panel_places::PanelSide::Right, None, event, window, cx);
+        self.open_panel_tab_menu(panel_places::ToolHost::Panel, None, event, window, cx);
     }
     pub(super) fn open_panel_tab_menu(
         &mut self,
-        side: panel_places::PanelSide,
+        host: panel_places::ToolHost,
         key: Option<String>,
         event: &MouseDownEvent,
         window: &mut Window,
@@ -7293,7 +7077,7 @@ impl Shell {
         window.prevent_default();
         cx.stop_propagation();
         self.open_menu(
-            MenuTarget::PanelTab { side, key },
+            MenuTarget::PanelTab { host, key },
             Anchor::Point(event.position),
             window,
             cx,
@@ -7562,54 +7346,55 @@ impl Shell {
                 200.,
                 MenuStyle::Explorer,
             ),
-            MenuTarget::ToolBarItem(key) => (
+            MenuTarget::ToolBarItem(_) => (
                 "Tool window".into(),
-                self.tool_bar_item_menu(key, cx),
+                self.tool_bar_item_menu(cx),
                 220.,
                 MenuStyle::Explorer,
             ),
-            MenuTarget::ToolBarTerminal => (
-                "Terminal".into(),
-                self.tool_bar_terminal_menu(cx),
-                220.,
-                MenuStyle::Explorer,
-            ),
-            MenuTarget::PanelTab { side, key } => {
+            MenuTarget::PanelTab { host, key } => {
                 use crate::right_panel::RightTab;
-                let scratches = crate::scratches::tab_shown(cx);
-                let mut items = vec![
-                    MenuItem::Header("Panel tabs".into()),
-                    MenuAction::new("files", RightTab::Files.label())
-                        .checked(true)
-                        .disabled(true)
-                        .into(),
-                ];
-                for tab in [RightTab::Graph, RightTab::Worktrees] {
-                    let shown = !self.workspace.right_panel_hidden.contains(&tab);
+                use panel_places::ToolHost;
+                let mut items = Vec::new();
+                if *host == ToolHost::Panel {
+                    let scratches = crate::scratches::tab_shown(cx);
+                    items.push(MenuItem::Header("Panel tabs".into()));
                     items.push(
-                        MenuAction::new(tab.key(), tab.label())
-                            .checked(shown)
+                        MenuAction::new("files", RightTab::Files.label())
+                            .checked(true)
+                            .disabled(true)
                             .into(),
                     );
+                    for tab in [RightTab::Graph, RightTab::Worktrees] {
+                        let shown = !self.workspace.right_panel_hidden.contains(&tab);
+                        items.push(
+                            MenuAction::new(tab.key(), tab.label())
+                                .checked(shown)
+                                .into(),
+                        );
+                    }
+                    if let Some(shown) = scratches {
+                        items.push(
+                            MenuAction::new("scratches", "Scratches")
+                                .checked(shown)
+                                .into(),
+                        );
+                    }
+                    items.push(MenuItem::Separator);
                 }
-                if let Some(shown) = scratches {
-                    items.push(
-                        MenuAction::new("scratches", "Scratches")
-                            .checked(shown)
-                            .into(),
-                    );
-                }
-                items.push(MenuItem::Separator);
                 if key.is_some() {
-                    let (move_label, move_icon) = match side.other() {
-                        panel_places::PanelSide::Left => ("Move to Left Panel", "panel-left"),
-                        panel_places::PanelSide::Right => ("Move to Right Panel", "panel-right"),
+                    let (move_label, move_icon) = match host.other() {
+                        ToolHost::Sidebar => ("Move to Sidebar", "sidebar"),
+                        ToolHost::Panel => ("Move to Panel", "panel-right"),
                     };
                     items.push(
                         MenuAction::new("move-tool", move_label)
                             .icon(move_icon)
                             .into(),
                     );
+                    if *host == ToolHost::Sidebar {
+                        items.push(MenuItem::Separator);
+                    }
                 }
                 items.push(
                     MenuAction::new("reset-panel-layout", "Reset Panel Layout")
@@ -7619,13 +7404,13 @@ impl Shell {
                 ("Panel tabs".into(), items, 220., MenuStyle::Explorer)
             }
             MenuTarget::CornerButton(button) => {
-                use panel_places::{CornerButton, PanelSide};
+                use panel_places::{CornerButton, PanelSide, ToolHost};
                 let mut items = Vec::new();
                 if *button == CornerButton::DiffStat {
-                    let changes_side = self.tool_side(crate::right_panel::RightTab::Changes);
-                    let (move_changes_label, move_changes_icon) = match changes_side.other() {
-                        PanelSide::Left => ("Move to Left Panel", "panel-left"),
-                        PanelSide::Right => ("Move to Right Panel", "panel-right"),
+                    let changes_host = self.tool_host(crate::right_panel::RightTab::Changes);
+                    let (move_changes_label, move_changes_icon) = match changes_host.other() {
+                        ToolHost::Sidebar => ("Move to Sidebar", "sidebar"),
+                        ToolHost::Panel => ("Move to Panel", "panel-right"),
                     };
                     items.push(
                         MenuAction::new("move-changes-panel", move_changes_label)
@@ -8133,27 +7918,22 @@ impl Shell {
             MenuTarget::ToolBar => self.run_tool_bar_menu(action, window, cx),
             MenuTarget::ToolBarItem(key) => {
                 if action == "move-tool" {
-                    let to = self.workspace.panel_places.side_of(&key).other();
-                    self.move_tool_to_side(&key, to, None, false, true, window, cx);
+                    self.move_tool_to_host(
+                        &key,
+                        panel_places::ToolHost::Sidebar,
+                        None,
+                        &[],
+                        window,
+                        cx,
+                    );
                 } else {
                     self.run_tool_bar_menu(action, window, cx);
                 }
             }
-            MenuTarget::ToolBarTerminal => {
-                if action == "move-terminal-icon" {
-                    let to = self.workspace.panel_places.terminal_bar_side().other();
-                    self.workspace.panel_places.set_terminal_bar_side(to);
-                    self.invalidate_chrome(cx);
-                    self.persist(cx);
-                    cx.notify();
-                } else {
-                    self.run_tool_bar_menu(action, window, cx);
-                }
-            }
-            MenuTarget::PanelTab { side, key } => match action {
+            MenuTarget::PanelTab { host, key } => match action {
                 "move-tool" => {
                     if let Some(key) = key {
-                        self.move_tool_to_side(&key, side.other(), None, true, true, window, cx);
+                        self.move_tool_to_host(&key, host.other(), None, &[], window, cx);
                     }
                 }
                 "reset-panel-layout" => self.reset_panel_layout(window, cx),
@@ -8178,17 +7958,9 @@ impl Shell {
             MenuTarget::CornerButton(button) => match action {
                 "move-changes-panel" => {
                     let to = self
-                        .tool_side(crate::right_panel::RightTab::Changes)
+                        .tool_host(crate::right_panel::RightTab::Changes)
                         .other();
-                    self.move_tool_to_side(
-                        panel_places::TOOL_CHANGES,
-                        to,
-                        None,
-                        false,
-                        true,
-                        window,
-                        cx,
-                    );
+                    self.move_tool_to_host(panel_places::TOOL_CHANGES, to, None, &[], window, cx);
                 }
                 "move-button" => {
                     let to = self.workspace.panel_places.button_side(button).other();
@@ -9993,13 +9765,6 @@ impl Render for Shell {
             crate::right_panel::WIDTH_MIN
         };
         self.right_panel_min = tools + self.window_controls;
-        let left_panel_start = if self.sidebar_on_right() {
-            0.
-        } else {
-            self.project_rail_drawn_width()
-        } + self.tool_bar_side_width(panel_places::PanelSide::Left, cx);
-        let left_overhang = (self.left_chrome_end(cx) - left_panel_start).max(0.);
-        self.left_panel_min = crate::right_panel::WIDTH_MIN + left_overhang;
         #[cfg(target_os = "linux")]
         {
             let client = matches!(
@@ -10011,13 +9776,8 @@ impl Render for Shell {
                 self.invalidate_chrome(cx);
             }
         }
-        if cx.reduce_motion()
-            && (self.sidebar_slide.is_some()
-                || self.left_slide.is_some()
-                || self.right_slide.is_some())
-        {
+        if cx.reduce_motion() && (self.sidebar_slide.is_some() || self.right_slide.is_some()) {
             self.sidebar_slide = None;
-            self.left_slide = None;
             self.right_slide = None;
             self.sync_right_panel(cx);
         }
@@ -10148,22 +9908,6 @@ impl Render for Shell {
         self.viewport_height = window.viewport_size().height.as_f32();
         self.refit_sidebar_to_room(window, cx);
         self.ensure_right_panel(window, cx);
-        let left_full = self.panel_width(panel_places::PanelSide::Left);
-        let left_width = match &self.left_slide {
-            Some(slide) => {
-                let (width, done) = slide.at(std::time::Instant::now());
-                if done {
-                    self.left_slide = None;
-                    self.sync_right_panel(cx);
-                } else {
-                    window.request_animation_frame();
-                }
-                width
-            }
-            None => left_full,
-        };
-        let left_shown = self.panel_shown(panel_places::PanelSide::Left, cx);
-        self.left_drawn = if left_shown { left_width } else { 0. };
         let full = self.right_panel_width();
         let right_width = match &self.right_slide {
             Some(slide) => {
@@ -10742,9 +10486,6 @@ impl Render for Shell {
                 } else {
                     this.toggle_right_panel(window, cx)
                 }
-            }))
-            .on_action(cx.listener(|this, _: &ToggleLeftPanel, window, cx| {
-                this.toggle_panel(panel_places::PanelSide::Left, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ReplaceInFiles, window, cx| {
                 this.open_replace_in_files(window, cx);

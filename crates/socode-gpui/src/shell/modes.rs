@@ -296,6 +296,7 @@ impl Shell {
                 AppMode::Sprint => self.enter_sprint_mode(window, cx),
                 AppMode::Plugin(id) => crate::plugin_views::surfaces::entered(id, window, cx),
             }
+            self.sync_right_panel(cx);
             self.persist(cx);
         }
         self.invalidate_chrome(cx);

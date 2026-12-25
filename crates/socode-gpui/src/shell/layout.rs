@@ -1,7 +1,7 @@
 // Navigation and frame style are independent. The original layout adds a
 // project rail beside the sessions sidebar. The new layout keeps one sidebar
 // and offers either an inset rounded card or the existing full-height boxy frame.
-use super::panel_places::{PanelSide, tab_from_key};
+use super::panel_places::{ToolHost, tab_from_key};
 use super::{Shell, titlebar_drag_area};
 use crate::{
     project_tabs::tab_button,
@@ -374,22 +374,14 @@ impl Shell {
         } else {
             sidebar_width
         };
-        // Both tool panels run full height beside the workspace column, so
-        // opening either pushes the tabs, body and footer together.
+        // The tool panel runs full height beside the workspace column, so
+        // opening it pushes the tabs, body and footer together.
         let card = self.workspace_content(false, right_width, full, window, cx);
-        let left_shown = self.panel_shown(PanelSide::Left, cx);
-        let left_width = self.left_drawn;
-        let left_full = self.panel_width(PanelSide::Left);
-        let left_panel = self
-            .right_panel
-            .clone()
-            .filter(|_| left_shown && !self.settings_fill_window())
-            .map(|panel| self.panel_frame(PanelSide::Left, panel, left_width, left_full, cx));
         let panel = self
             .right_panel
             .clone()
             .filter(|_| right_shown && !self.settings_fill_window())
-            .map(|panel| self.panel_frame(PanelSide::Right, panel, right_width, full, cx));
+            .map(|panel| self.right_panel_frame(panel, right_width, full, cx));
         let footer = (!self.classic_surface_open(cx)).then(|| self.footer_row(cx));
         // The strips along the top are the title bar: no row above them, and
         // the navigation floats over the sidebar's header as in the new layout.
@@ -410,11 +402,8 @@ impl Shell {
         let navigation = show_navigation.then(|| self.navigation_cluster(cx));
         let linux_controls_room = super::client_controls_width(window) - self.window_controls;
         let show_headers = !spans_window && !self.settings_fill_window();
-        let left_header = (show_headers && left_shown && !self.tool_bar_shown(cx))
-            .then(|| self.panel_header(PanelSide::Left, linux_controls_room, window, cx))
-            .flatten();
         let right_header = (show_headers && right_shown && !self.tool_bar_shown(cx))
-            .then(|| self.panel_header(PanelSide::Right, linux_controls_room, window, cx))
+            .then(|| self.panel_header(linux_controls_room, window, cx))
             .flatten();
         let right_corner = (show_headers
             && (!original || self.project_rail_tree_on() || self.mono_active(cx)))
@@ -428,8 +417,7 @@ impl Shell {
             })
             .flatten();
         let on_right = self.sidebar_on_right();
-        let left_bar = self.tool_bar_for(PanelSide::Left, cx);
-        let right_bar = self.tool_bar_for(PanelSide::Right, cx);
+        let right_bar = self.tool_bar(cx);
         let body = div()
             .flex_1()
             .min_h_0()
@@ -485,8 +473,6 @@ impl Shell {
                         ),
                 )
             })
-            .children(left_bar)
-            .children(left_panel.map(|panel| div().h_full().bg(pane_fill()).child(panel)))
             .child(
                 div()
                     .id("main-pane-frame")
@@ -527,7 +513,6 @@ impl Shell {
             .when(self.workspace.classic_layout && on_right, |d| {
                 d.child(self.project_rail_frame(cx))
             })
-            .children(left_header)
             .children(right_header)
             .when(show_navigation, |d| {
                 d.child(
@@ -583,7 +568,7 @@ impl Shell {
             return buttons;
         }
         let tabs = if self.corner_tabs_shown() {
-            self.panel_tabs_width(PanelSide::Right, cx) + 12.
+            self.project_tabs_width(cx) + 12.
         } else {
             0.
         };
@@ -592,22 +577,20 @@ impl Shell {
     fn corner_tabs_shown(&self) -> bool {
         self.workspace.right_panel_open && !self.settings_fill_window()
     }
-    /// Shared tab header for either open tool panel (`Left` or `Right`),
-    /// positioned directly over that panel's column and leaving room for any
-    /// overhanging navigation or corner buttons.
+    /// Tab header for the open tool panel, positioned directly over the
+    /// panel's column and leaving room for any overhanging corner buttons.
     pub(super) fn panel_header(
         &self,
-        side: PanelSide,
         linux_controls_room: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let cols = self.window_columns_with_room(linux_controls_room, cx);
-        let col = cols.panel(side);
+        let col = cols.right_panel;
         if col.width <= 0. {
             return None;
         }
-        if side == PanelSide::Right && self.mono_active(cx) {
+        if self.mono_active(cx) {
             let controls = self.monos.clone()?.update(cx, |m, cx| {
                 m.overview_controls(
                     self.right_panel_width() >= 312. + self.window_controls,
@@ -635,10 +618,10 @@ impl Shell {
         }
         let extras = self.active_extra_keys(cx);
         let hidden = self.hidden_tab_keys();
-        let visible_keys = self
-            .workspace
-            .panel_places
-            .visible_tabs(side, &extras, &hidden);
+        let visible_keys =
+            self.workspace
+                .panel_places
+                .visible_tabs(ToolHost::Panel, &extras, &hidden);
         let extra_tabs = crate::code_shell::panel_tabs::tabs(cx);
         let tabs: Vec<(&'static str, &'static str, &'static str, RightTab)> = visible_keys
             .into_iter()
@@ -657,34 +640,18 @@ impl Shell {
                 Some((id, label, path, tab))
             })
             .collect();
-        let current = self.panel_selected_tab(side, cx);
-        let reveal = match side {
-            PanelSide::Left => self.left_corner_reveal.as_ref(),
-            PanelSide::Right => self.corner_reveal.as_ref(),
-        };
-        let progress = current.and_then(|cur| reveal.and_then(|r| r.progress(cur, window, cx)));
+        let current = self.panel_selected_tab(cx);
+        let progress = current.and_then(|cur| {
+            self.corner_reveal
+                .as_ref()
+                .and_then(|r| r.progress(cur, window, cx))
+        });
         let count = tabs.len();
-        let tabs_w = self.panel_tabs_width(side, cx);
-        let (header_id, list_id, bar_id, pl, pr) = match side {
-            PanelSide::Left => (
-                "left-panel-header",
-                "left-panel-corner-tabs",
-                "left-panel-bar",
-                cols.left_panel_overhang + 6.,
-                6.,
-            ),
-            PanelSide::Right => (
-                "right-panel-header",
-                "right-panel-corner-tabs",
-                "right-panel-bar",
-                6.,
-                cols.right_panel_overhang,
-            ),
-        };
+        let tabs_w = self.project_tabs_width(cx);
         Some(
             div()
-                .id(header_id)
-                .debug_selector(move || header_id.into())
+                .id("right-panel-header")
+                .debug_selector(|| "right-panel-header".into())
                 .absolute()
                 .top_0()
                 .left(px(col.left))
@@ -693,24 +660,29 @@ impl Shell {
                 .overflow_hidden()
                 .flex()
                 .items_center()
-                .pl(px(pl))
-                .pr(px(pr))
+                .pl(px(6.))
+                .pr(px(cols.right_panel_overhang))
                 .when(count > 0, |d| {
                     d.child(
                         div()
-                            .id(list_id)
-                            .debug_selector(move || list_id.into())
+                            .id("right-panel-corner-tabs")
+                            .debug_selector(|| "right-panel-corner-tabs".into())
                             .role(Role::TabList)
                             .aria_label("Project")
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap(px(2.))
-                            .when(side == PanelSide::Left, |d| d.mr(px(6.)))
                             .on_mouse_down(
                                 MouseButton::Right,
-                                cx.listener(move |this, event, window, cx| {
-                                    this.open_panel_tab_menu(side, None, event, window, cx)
+                                cx.listener(|this, event, window, cx| {
+                                    this.open_panel_tab_menu(
+                                        ToolHost::Panel,
+                                        None,
+                                        event,
+                                        window,
+                                        cx,
+                                    )
                                 }),
                             )
                             .children(tabs.into_iter().map(|(id, label, path, tab)| {
@@ -739,7 +711,11 @@ impl Shell {
                                     window,
                                 )
                                 .relative()
-                                .child(self.layout_drag.tab_slot(side, tab.key()).probe())
+                                .child(
+                                    self.layout_drag
+                                        .tab_slot(ToolHost::Panel, tab.key())
+                                        .probe(),
+                                )
                                 .on_drag(drag_item, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                                 .on_mouse_down(
                                     MouseButton::Middle,
@@ -753,7 +729,7 @@ impl Shell {
                                     MouseButton::Right,
                                     cx.listener(move |this, event, window, cx| {
                                         this.open_panel_tab_menu(
-                                            side,
+                                            ToolHost::Panel,
                                             Some(tab_key.clone()),
                                             event,
                                             window,
@@ -773,11 +749,11 @@ impl Shell {
                     titlebar_drag_area()
                         .flex_1()
                         .min_w_0()
-                        .debug_selector(move || bar_id.into())
+                        .debug_selector(|| "right-panel-bar".into())
                         .on_mouse_down(
                             MouseButton::Right,
-                            cx.listener(move |this, event, window, cx| {
-                                this.open_panel_tab_menu(side, None, event, window, cx)
+                            cx.listener(|this, event, window, cx| {
+                                this.open_panel_tab_menu(ToolHost::Panel, None, event, window, cx)
                             }),
                         ),
                 )

@@ -413,9 +413,6 @@ impl RightPanel {
             order.insert(at, tab);
         }
         self.order = order;
-        if !shown(&self.tab) {
-            self.select(RightTab::Files, cx);
-        }
         cx.notify();
     }
     /// A right click on the tab strip, the title bar's corner tabs or the
@@ -499,6 +496,7 @@ impl RightPanel {
             cx.defer(move |cx| crate::code_shell::panel_tabs::remove(id, cx));
         }
     }
+    #[cfg(test)]
     pub(crate) fn tab(&self) -> RightTab {
         self.tab
     }
@@ -517,9 +515,6 @@ impl RightPanel {
         self.hidden = (hidden.into_iter())
             .filter(|tab| matches!(tab, RightTab::Graph | RightTab::Worktrees))
             .collect();
-        if !self.shows(self.tab) {
-            self.select(RightTab::Files, cx);
-        }
         cx.notify();
     }
     pub(crate) fn set_tab_hidden(&mut self, tab: RightTab, hidden: bool, cx: &mut Context<Self>) {
@@ -528,9 +523,6 @@ impl RightPanel {
         }
         if hidden {
             self.hidden.push(tab);
-            if self.tab == tab {
-                self.select(RightTab::Files, cx);
-            }
         } else {
             self.hidden.retain(|known| *known != tab);
         }
@@ -563,22 +555,32 @@ impl RightPanel {
         self.active_tabs[1] = shown.then_some(self.tab);
         self.sync_panes(cx);
     }
-    /// Sets which tool each open panel (`[left, right]`) currently shows so
-    /// both open tools read and refresh simultaneously.
+    /// Sets which tool each host (`[sidebar, panel]`) currently shows so both
+    /// visible tools read and refresh simultaneously.
     pub(crate) fn set_active_tabs(
         &mut self,
-        left: Option<RightTab>,
-        right: Option<RightTab>,
+        sidebar: Option<RightTab>,
+        panel: Option<RightTab>,
         cx: &mut Context<Self>,
     ) {
-        let next = [left, right];
-        let shown = left.is_some() || right.is_some();
+        let next = [sidebar, panel];
+        let shown = sidebar.is_some() || panel.is_some();
         if self.active_tabs == next && self.shown == shown {
             return;
         }
         self.active_tabs = next;
         self.shown = shown;
         self.sync_panes(cx);
+    }
+
+    /// Mirrors the shell's authoritative panel selection without emitting a
+    /// selection event back to the shell.
+    pub(crate) fn set_tab_from_shell(&mut self, tab: RightTab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.reveal = Some(TabReveal::new(tab, self.tab));
+            self.tab = tab;
+            cx.notify();
+        }
     }
     pub(crate) fn select(&mut self, tab: RightTab, cx: &mut Context<Self>) {
         // A tab a feature asks for comes back into the strip.

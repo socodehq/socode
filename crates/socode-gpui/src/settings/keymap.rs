@@ -52,9 +52,6 @@ pub(crate) fn builtin_action(name: &str, cx: &mut App) -> Option<Box<dyn gpui::A
     if name == "View: Reload" {
         return Some(Box::new(crate::shell::Reload));
     }
-    if name == "App: Toggle Left Panel" {
-        return Some(Box::new(crate::shell::ToggleLeftPanel));
-    }
     None
 }
 
@@ -109,19 +106,6 @@ fn apply_overrides(overrides: &HashMap<String, Option<String>>, cx: &mut App) {
         && let Ok(custom) = KeyBinding::load(
             shortcut,
             Box::new(crate::shell::Reload),
-            workspace_predicate.clone(),
-            false,
-            None,
-            &gpui::DummyKeyboardMapper,
-        )
-    {
-        bindings.push(custom);
-    }
-    if let Some(Some(shortcut)) = prefs_keybindings.get("App: Toggle Left Panel")
-        && rebound.insert(("App: Toggle Left Panel", "workspace::ToggleLeftPanel"))
-        && let Ok(custom) = KeyBinding::load(
-            shortcut,
-            Box::new(crate::shell::ToggleLeftPanel),
             workspace_predicate.clone(),
             false,
             None,
@@ -202,7 +186,6 @@ fn command(binding: &KeyBinding) -> Option<&'static str> {
         "workspace::OpenProject" => "App: Open Project",
         "workspace::ToggleSidebar" => "App: Toggle Sidebar",
         "workspace::ToggleRightPanel" => "App: Toggle Session Sidebar",
-        "workspace::ToggleLeftPanel" => "App: Toggle Left Panel",
         "workspace::SwitchModel" => "App: Switch Model",
         "workspace::NewCodex" if keys.ends_with("-t") => "Tab: New",
         "workspace::NewBrowser" => "Tab: New Browser",

@@ -430,7 +430,13 @@ impl Shell {
     pub(super) fn mode_slider(
         &mut self,
         width: f32,
-        mut body: impl FnMut(&mut Self, crate::modes::Stop, &mut Context<Self>) -> AnyElement,
+        window: &mut Window,
+        mut body: impl FnMut(
+            &mut Self,
+            crate::modes::Stop,
+            &mut Window,
+            &mut Context<Self>,
+        ) -> AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let position = self.mode_position();
@@ -441,7 +447,7 @@ impl Shell {
             if offset.abs() >= width - 0.5 {
                 continue;
             }
-            let content = body(self, stop, cx);
+            let content = body(self, stop, window, cx);
             let id = format!("rail-mode-{}", stop.mode.id());
             panels.push(
                 div()

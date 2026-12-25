@@ -1323,29 +1323,23 @@ impl Workspace {
         state
     }
 
-    /// The JSON to save. Project app tabs are moved into `project_apps` for
-    /// the write and put back where they were afterwards.
     /// Mirrors the right panel's state from `panel_places` into the legacy
     /// `right_panel_*` fields so older builds and existing callers stay in sync.
     pub(crate) fn sync_right_panel_from_places(&mut self) {
-        use crate::shell::panel_places::PanelSide;
-        self.right_panel_open = self.panel_places.is_open(PanelSide::Right);
-        self.right_panel_width = self.panel_places.width(PanelSide::Right);
-        self.right_panel_tab = self.panel_places.legacy_right_tab();
-        self.right_panel_tabs = self.panel_places.legacy_right_tabs();
-        self.right_panel_strip = self.panel_places.raw_order(PanelSide::Right).to_vec();
+        use crate::shell::panel_places::ToolHost;
+        self.right_panel_open = self.panel_places.is_panel_open();
+        self.right_panel_width = self.panel_places.panel_width();
+        self.right_panel_tab = self.panel_places.legacy_panel_tab();
+        self.right_panel_tabs = self.panel_places.legacy_panel_tabs();
+        self.right_panel_strip = self.panel_places.raw_order(ToolHost::Panel).to_vec();
     }
 
+    /// The JSON to save. Project app tabs are moved into `project_apps` for
+    /// the write and put back where they were afterwards.
     pub fn saved_json(&mut self) -> String {
         // Keep `panel_places` and legacy `right_panel_*` fields aligned.
-        self.panel_places.set_open_raw(
-            crate::shell::panel_places::PanelSide::Right,
-            self.right_panel_open,
-        );
-        self.panel_places.set_width(
-            crate::shell::panel_places::PanelSide::Right,
-            self.right_panel_width,
-        );
+        self.panel_places.set_panel_open_raw(self.right_panel_open);
+        self.panel_places.set_panel_width(self.right_panel_width);
         self.sync_right_panel_from_places();
         let mut apps = ProjectApps::default();
         let slot = |tab: &TitleTab, slot: usize, scope: &str| match tab {
@@ -4104,7 +4098,9 @@ mod tests {
     #[test]
     fn panel_places_loads_legacy_state_and_roundtrips_changed_layout() {
         use crate::right_panel::RightTab;
-        use crate::shell::panel_places::{CornerButton, PanelSide, TOOL_FILES, TOOL_GRAPH};
+        use crate::shell::panel_places::{
+            CornerButton, PanelSide, TOOL_FILES, TOOL_GRAPH, ToolHost,
+        };
 
         // Older saved state without `panel_places`: loads as defaults while
         // keeping its right-panel tab, order, strip, open state and width.
@@ -4117,52 +4113,77 @@ mod tests {
         }"#;
         let restored = Workspace::restore(Some(legacy), &[], "/work");
         assert_eq!(restored.panel_places.sidebar_side(), PanelSide::Left);
-        assert!(restored.panel_places.is_open(PanelSide::Right));
-        assert!(!restored.panel_places.is_open(PanelSide::Left));
-        assert_eq!(restored.panel_places.width(PanelSide::Right), 360.);
+        assert!(restored.panel_places.is_panel_open());
+        assert_eq!(restored.panel_places.panel_width(), 360.);
         assert_eq!(
-            restored.panel_places.selected(PanelSide::Right),
+            restored.panel_places.selected(ToolHost::Panel),
             Some(TOOL_GRAPH)
         );
+        assert_eq!(restored.panel_places.selected(ToolHost::Sidebar), None);
         assert_eq!(
             restored
                 .panel_places
-                .visible_tabs(PanelSide::Right, &["code-outline"], &[]),
+                .visible_tabs(ToolHost::Panel, &["code-outline"], &[]),
             ["worktrees", "code-outline", "graph", "files"]
         );
         assert!(restored.right_panel_open);
         assert_eq!(restored.right_panel_tab, RightTab::Graph);
         assert_eq!(restored.right_panel_width, 360.);
 
+        // State saved by an earlier development build of this branch (with
+        // removed `left_*` and `terminal_bar` fields) loads without failing.
+        let dev_build = r#"{
+            "panel_places": {
+                "sidebar": "right",
+                "left_open": true,
+                "right_open": true,
+                "left_width": 310.0,
+                "right_width": 340.0,
+                "left_tab": "files",
+                "right_tab": "graph",
+                "left_order": ["files"],
+                "right_order": ["graph", "worktrees", "changes"],
+                "left_buttons": ["search"],
+                "right_buttons": ["diff-stat", "panel-toggle"],
+                "terminal_bar": "left"
+            }
+        }"#;
+        let dev_restored = Workspace::restore(Some(dev_build), &[], "/work");
+        assert_eq!(dev_restored.panel_places.sidebar_side(), PanelSide::Right);
+        assert!(dev_restored.panel_places.is_panel_open());
+        assert_eq!(dev_restored.panel_places.panel_width(), 340.);
+        assert_eq!(
+            dev_restored.panel_places.selected(ToolHost::Panel),
+            Some(TOOL_GRAPH)
+        );
+        // Built-in `files` (which was in the dropped `left_order`) is restored
+        // to the panel by `normalize()`.
+        assert_eq!(
+            dev_restored.panel_places.host_of(TOOL_FILES),
+            ToolHost::Panel
+        );
+
         // Changed layout survives save and load.
         let mut changed = restored;
         changed.panel_places.set_sidebar_side(PanelSide::Right);
-        changed.panel_places.set_terminal_bar_side(PanelSide::Left);
-        changed.panel_places.set_width(PanelSide::Left, 310.);
         changed
             .panel_places
-            .move_tool(TOOL_FILES, PanelSide::Left, None, true, &[], &[]);
-        changed
-            .panel_places
-            .set_open(PanelSide::Left, true, &[], &[]);
+            .move_tool(TOOL_FILES, ToolHost::Sidebar, None, &[], &[], &[]);
         changed
             .panel_places
             .move_button(CornerButton::Search, PanelSide::Left, None, &[]);
         let json = changed.saved_json();
         let reloaded = Workspace::restore(Some(&json), &[], "/work");
         assert_eq!(reloaded.panel_places.sidebar_side(), PanelSide::Right);
-        assert_eq!(reloaded.panel_places.terminal_bar_side(), PanelSide::Left);
-        assert!(reloaded.panel_places.is_open(PanelSide::Left));
-        assert!(reloaded.panel_places.is_open(PanelSide::Right));
-        assert_eq!(reloaded.panel_places.width(PanelSide::Left), 310.);
-        assert_eq!(reloaded.panel_places.width(PanelSide::Right), 360.);
-        assert_eq!(reloaded.panel_places.side_of(TOOL_FILES), PanelSide::Left);
+        assert!(reloaded.panel_places.is_panel_open());
+        assert_eq!(reloaded.panel_places.panel_width(), 360.);
+        assert_eq!(reloaded.panel_places.host_of(TOOL_FILES), ToolHost::Sidebar);
         assert_eq!(
-            reloaded.panel_places.selected(PanelSide::Left),
+            reloaded.panel_places.selected(ToolHost::Sidebar),
             Some(TOOL_FILES)
         );
         assert_eq!(
-            reloaded.panel_places.selected(PanelSide::Right),
+            reloaded.panel_places.selected(ToolHost::Panel),
             Some(TOOL_GRAPH)
         );
         assert_eq!(
