@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="crates/socode-gpui/assets/app-icon-dark.png" width="128" alt="SOCode app icon">
+</p>
+
 <h1 align="center">SOCode</h1>
 
 <p align="center">
