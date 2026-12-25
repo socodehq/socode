@@ -107,6 +107,13 @@ const TOOLS: &[Tool] = &[
         read_only: true,
     },
     Tool {
+        name: "plugin_publish",
+        description: "Prepare a plugin folder for the community store: run the store's checks and list the source files and access that would be sent, with the command that sends them. It opens nothing itself: publishing is public, so show the user the files and the access and ask them to run the command.",
+        properties: PATH,
+        required: &["path"],
+        read_only: true,
+    },
+    Tool {
         name: "plugin_inspect",
         description: "What a plugin folder contributes and asks for: every contribution, the capabilities, the access lines the consent screen shows, the content hash and the fingerprint the user would approve. Never runs code.",
         properties: PATH,
@@ -285,6 +292,19 @@ fn dispatch(database: &Path, tool: &str, arguments: &Value) -> Result<Value, Fai
             optional(arguments, "name"),
         )?,
         "plugin_validate" => plugins_cli::validate(&folder_of(database, text("path")?)?)?,
+        "plugin_publish" => {
+            let folder = folder_of(database, text("path")?)?;
+            let options = crate::plugin_publish::Options {
+                owner: None,
+                dry_run: true,
+            };
+            let mut value = crate::plugin_publish::publish(&folder, &options)?;
+            value["command"] = json!(format!(
+                "socode-gpui plugin publish '{}'",
+                folder.to_string_lossy().replace('\'', "'\\''")
+            ));
+            value
+        }
         "plugin_inspect" => plugins_cli::inspect(&folder_of(database, text("path")?)?)?,
         "plugin_check" => crate::plugin_check::check(
             &folder_of(database, text("path")?)?,
@@ -834,6 +854,7 @@ mod tests {
                 "plugin_list",
                 "plugin_create",
                 "plugin_validate",
+                "plugin_publish",
                 "plugin_inspect",
                 "plugin_check",
                 "plugin_dev_load",

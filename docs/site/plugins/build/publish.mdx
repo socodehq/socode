@@ -1,10 +1,10 @@
 ---
 title: Publish a plugin
-description: Share a plugin through a Git repository, and prepare it for the SOCode plugin store.
+description: Send a plugin to the SOCode plugin store, or share its folder yourself.
 ---
 
-You can share a plugin today by giving people its folder. The store is open for
-plugins made by the SOCode team; other authors can prepare for it now.
+Anyone can send a plugin to the store. You can also share its folder yourself,
+without the store.
 
 ## Share it with Git
 
@@ -76,16 +76,14 @@ development folder.
 A plugin folder can have 2,000 files and 50 MiB, not counting native programs,
 which can be 200 MiB each. It cannot contain symbolic links.
 
-## Prepare for the store
+## Send it to the store
 
 The plugins on [socode.dev/plugins](https://socode.dev/plugins) come from the
 [official-plugins](https://github.com/socodehq/official-plugins) repository,
-which holds the SOCode team's own. Proposing a plugin by another author is not
-open yet. What follows is what the store's checks ask for today, so you can
-have your plugin ready.
-
-The store builds plugins from source and has stricter checks. Run them
-yourself:
+which holds the SOCode team's own, and from
+[community-plugins](https://github.com/socodehq/community-plugins), which is
+open to everyone. The store builds plugins from source and has stricter checks.
+Run them yourself:
 
 ```bash
 socode-gpui plugin validate ~/plugins/diff-size --store
@@ -116,7 +114,7 @@ It lists every problem at once.
 | `store.json` field | Rules |
 |---|---|
 | `tagline` | Required, up to 80 characters |
-| `build` | `{ "kind": "none" }`, or `npm`, `go`, `rust` or `zig` with a version. `npm` is for `web` and `script`; the others are for `native`. |
+| `build` | `{ "kind": "none" }`, or `npm`, `go` or `rust` with a version. `npm` is for `web` and `script`; the others are for `native`. |
 | `files` | Required with a build: the files to ship |
 | `support` | An `https` or `mailto` address |
 | `maintainers` | GitHub logins, up to 16 |
@@ -126,6 +124,50 @@ It lists every problem at once.
 Licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, 0BSD,
 Unlicense, and GPL-3.0, LGPL-3.0 and AGPL-3.0 in their `-only` and `-or-later`
 forms.
+
+Then send it. This needs [GitHub's command line](https://cli.github.com),
+signed in with your account:
+
+```bash
+socode-gpui plugin publish ~/plugins/diff-size --dry-run
+socode-gpui plugin publish ~/plugins/diff-size
+```
+
+The first command lists the files that would be sent and changes nothing. The
+second makes a fork of community-plugins in your account, puts the plugin's
+sources in `plugins/<your login>/<plugin id>/` and opens a pull request. Files
+your `.gitignore` names stay out. The sources are public from then on.
+
+You can open the pull request by hand as well.
+
+### What happens next
+
+1. The checks build the plugin twice and compare, look at its files and list
+   its access. An AI reads the code and writes a note. Both answer in one
+   comment.
+2. A person reviews it. Nothing gets in without their approval.
+3. After the merge, the plugin is in the store within about half an hour, as
+   `<your login>.<plugin id>`.
+
+For an update, raise `version`, add its section to `CHANGELOG.md` and run
+`plugin publish` again. While a pull request is open, the same command updates
+it. To send an update of a plugin that lists you in `maintainers`, add
+`--owner <its author's login>`.
+
+### What is refused
+
+- Harmful or broken plugins, and copies of someone else's work
+- Minified, obfuscated or compiled code in place of its source
+- Code downloaded and run after the review
+- Data collected or sent without saying so in the README
+- Advertising, and selling inside the plugin
+- "SOCode" or "official" in the name
+
+Other product names are fine. A plugin may need an account or a paid service if
+its README says so. Nobody judges whether a plugin is useful.
+
+Every plugin's page has **Report a problem**, which needs no account. Reports go
+to the store's reviewers.
 
 ## Next
 

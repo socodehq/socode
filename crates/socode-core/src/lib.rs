@@ -72,6 +72,7 @@ pub mod plugin_hooks;
 pub mod plugin_host;
 pub mod plugin_limits;
 pub mod plugin_mcp;
+pub mod plugin_publish;
 pub mod plugin_rate;
 pub mod plugin_scope;
 pub mod plugin_script;

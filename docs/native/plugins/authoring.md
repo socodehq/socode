@@ -330,7 +330,9 @@ socode-gpui plugin list
   the store asks for (`store.json`, README, CHANGELOG, licence, icon, a
   reason for each capability, the oldest SOCode the plugin works on). The
   store's CI computes the catalog entry itself (marketplace.md §5.3).
-- Publish only when the user asks: it uses their Git identity.
+- `socode-gpui plugin publish <dir>` opens the pull request (marketplace.md
+  §6.1); `--dry-run` lists what it would send. The `plugin_publish` tool only
+  does the dry run: publishing is public, so the user runs the command.
 
 ## 9. Approval for agents
 

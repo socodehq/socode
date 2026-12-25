@@ -69,6 +69,14 @@ removed a rating of yours or blocked the account, your GitHub number, when
 that account was made, and the plugin and stars of the removed rating stay,
 without your name or text.
 
+### Reporting a plugin
+
+"Report a problem" opens a form on socode.dev and needs no account. The
+server keeps the plugin, its version, what you chose and wrote, and your
+email address if you give one (a copyright report needs it). Only SOCode's
+reviewers read it, and it is deleted once it is dealt with. Your network
+address is used to limit requests, in memory only.
+
 ## Turning it off
 
 Settings > General > Privacy > "Share anonymous usage counts". Off, the

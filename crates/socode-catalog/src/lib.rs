@@ -9,6 +9,7 @@
 //! uploaded.
 
 mod keys;
+pub mod review;
 mod sources;
 
 use std::collections::BTreeMap;
@@ -36,9 +37,9 @@ pub const VALID_SECONDS: i64 = 7 * 24 * 60 * 60;
 
 /// What a build works from.
 pub struct Build<'a> {
-    /// `plugins/<id>/` (official) or `plugins/<login>/<id>/` (community).
-    pub plugins: &'a Path,
-    pub shelf: Shelf,
+    /// The shelves built now. A shelf left out keeps every entry it
+    /// published before, also those it unlisted, so a publish gives both.
+    pub shelves: &'a [ShelfSources<'a>],
     /// Holds `roots/<serial>.json`, `featured.json` and `killlist.json`.
     pub catalog: &'a Path,
     /// The catalog published before (its `plugins/*.json`), for release
@@ -48,8 +49,6 @@ pub struct Build<'a> {
     pub out: &'a Path,
     /// The catalog key (PKCS#8).
     pub key: &'a [u8],
-    /// The commit of the source repository being published.
-    pub commit: &'a str,
     pub reviewer: Option<&'a str>,
     /// GitHub logins with the Verified badge.
     pub verified: &'a [String],
@@ -57,6 +56,16 @@ pub struct Build<'a> {
     /// (marketplace.md §8.3); a plugin without an entry shows none.
     pub counts: &'a BTreeMap<String, Counts>,
     pub now: i64,
+}
+
+/// One store repository's plugins.
+#[derive(Debug, Clone, Copy)]
+pub struct ShelfSources<'a> {
+    pub shelf: Shelf,
+    /// `plugins/<id>/` (official) or `plugins/<login>/<id>/` (community).
+    pub plugins: &'a Path,
+    /// The commit of the repository being published.
+    pub commit: &'a str,
 }
 
 /// `GET /v1/counts.json`'s numbers for one plugin.
@@ -78,8 +87,11 @@ pub struct Report {
     pub plugins: usize,
     /// `key@version` of releases that were not in the catalog before.
     pub released: Vec<String>,
-    /// Keys this shelf listed before and no longer has.
+    /// Keys the built shelves listed before and no longer have.
     pub unlisted: Vec<String>,
+    /// Community plugins that could not be packed, with the reason. Their
+    /// listed release stays; a stranger's plugin must not stop the signing.
+    pub failed: Vec<String>,
 }
 
 /// A plugin entry as its file says it. `PluginEntry` is the reading side;
@@ -102,36 +114,45 @@ pub fn build(build: &Build<'_>) -> Result<Report> {
         serial,
         ..Report::default()
     };
-    let sources = find(build.plugins, build.shelf)?;
     let mut problems = Vec::new();
     let mut summaries: BTreeMap<String, Value> = BTreeMap::new();
-    for source in &sources {
-        match publish(build, source, entries.get(&source.key), &out) {
-            Ok(published) => {
-                if published.new {
-                    report
-                        .released
-                        .push(format!("{}@{}", source.key, published.version));
+    for from in build.shelves {
+        let sources = find(from.plugins, from.shelf)?;
+        for source in &sources {
+            match publish(build, from, source, entries.get(&source.key), &out) {
+                Ok(published) => {
+                    if published.new {
+                        report
+                            .released
+                            .push(format!("{}@{}", source.key, published.version));
+                    }
+                    entries.insert(source.key.clone(), published.entry);
                 }
-                entries.insert(source.key.clone(), published.entry);
+                Err(error) => {
+                    let line = format!("{}: {}", source.key, error.message);
+                    if from.shelf == Shelf::Community {
+                        report.failed.push(line);
+                    } else {
+                        problems.push(line);
+                    }
+                }
             }
-            Err(error) => problems.push(format!("{}: {}", source.key, error.message)),
         }
+        // A folder that went away takes its plugin off the list. Its file
+        // stays where it is served, so installed copies keep working.
+        let shelf = serde_json::to_value(from.shelf).unwrap_or_default();
+        entries.retain(|key, entry| {
+            let keep = entry.get("shelf") != Some(&shelf)
+                || sources.iter().any(|source| source.key == *key);
+            if !keep {
+                report.unlisted.push(key.clone());
+            }
+            keep
+        });
     }
     if !problems.is_empty() {
         return Err(Error::new("plugins_invalid", problems.join("\n")));
     }
-    // A folder that went away takes its plugin off the list. Its file stays
-    // where it is served, so installed copies keep working.
-    let shelf = serde_json::to_value(build.shelf).unwrap_or_default();
-    entries.retain(|key, entry| {
-        let keep =
-            entry.get("shelf") != Some(&shelf) || sources.iter().any(|source| source.key == *key);
-        if !keep {
-            report.unlisted.push(key.clone());
-        }
-        keep
-    });
 
     let expires = format_rfc3339(build.now + VALID_SECONDS);
     let head = |kind: FileType, mut value: Value| {
@@ -191,6 +212,7 @@ struct Published {
 /// Packs one plugin and adds its release to `before`.
 fn publish(
     build: &Build<'_>,
+    from: &ShelfSources<'_>,
     source: &Source,
     before: Option<&Entry>,
     out: &Output,
@@ -276,7 +298,7 @@ fn publish(
                 plugin_api: manifest.plugin_api,
                 requires: manifest.requires.clone(),
                 published_at: format_rfc3339(build.now),
-                commit: build.commit.to_owned(),
+                commit: from.commit.to_owned(),
                 reviewer: build.reviewer.map(str::to_owned),
                 access_change,
             },
@@ -335,7 +357,7 @@ fn publish(
         "name": manifest.name,
         "tagline": source.store.tagline.trim(),
         "publisher": publisher,
-        "shelf": build.shelf,
+        "shelf": from.shelf,
         "categories": manifest.categories,
         "keywords": manifest.keywords,
         "icon": icon,

@@ -39,6 +39,7 @@ folder. It is useful for tests that must not touch your own plugins.
 | `plugin create <dir> --template <name>` | Writes a new plugin folder. Templates: `theme`, `editor`, `script`, `native-go`. Options: `--id`, `--name`. |
 | `plugin validate <folder>` | Checks the manifest and its files. Prints the access lines and the fingerprint. |
 | `plugin validate <folder> --store` | Also checks what the store asks for, and lists every problem |
+| `plugin publish <folder>` | Sends the plugin to the community store as a pull request, with your GitHub login. Options: `--dry-run` only lists what would be sent, `--owner <login>` sends an update of a plugin you help maintain. |
 | `plugin inspect <folder>` | As `validate`, plus every contribution and capability with its list |
 | `plugin check [<folder>]` | Runs a script or native plugin without a window and prints what its views draw. Options: `--view <id>`, `--scenario <name>`. |
 | `plugin import-theme <file>` | Converts a VS Code or Orca color theme. Options: `--terminal <file>` adds a terminal theme, `--out <file>` writes the result. |
@@ -154,7 +155,10 @@ All of these need SOCode open.
 | `approval_stale` | The fingerprint is not the plugin's current one; read the access again |
 | `install_failed`, `uninstall_failed` | Files could not be copied or removed |
 | `store_unavailable`, `catalog_unavailable` | The store could not be reached or read |
-| `store_not_ready` | `validate --store` found problems |
+| `store_not_ready` | `validate --store` or `publish` found problems |
+| `secret_file` | `publish` found a file that may hold a secret |
+| `nothing_changed` | The store already has these files |
+| `git_failed`, `github_failed` | Git or GitHub refused a step of `publish` |
 | `not_runnable` | `check` works with script and native plugins only |
 | `scenario_invalid` | A scenario file has a problem |
 | `worker_failed`, `start_failed` | The plugin's code did not start |

@@ -766,3 +766,12 @@ fn ratings_are_read_on_their_tab_and_written_after_signing_in(cx: &mut TestAppCo
     click(visual, "plugins-section-installed");
     assert!(visual.debug_bounds("plugins-account").is_some());
 }
+
+#[test]
+fn a_report_opens_the_form_on_the_plugins_page() {
+    assert_eq!(
+        super::state::report_url("acme.tool", "1.2.0", true),
+        "https://socode.dev/plugins/acme/tool?report=1.2.0"
+    );
+    assert!(super::state::report_url("local.tool", "1.2.0", false).contains("/issues/new"));
+}

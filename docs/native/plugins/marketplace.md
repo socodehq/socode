@@ -374,6 +374,15 @@ socode-catalog build  <plugins dir> --shelf … --catalog <dir> --previous <dir>
 - `catalog/featured.json` and `catalog/killlist.json` in the repository are
   the unsigned sources of the signed files;
   `catalog/verified-publishers.json` lists the Verified logins.
+- **One publisher for both shelves.** `socodehq/official-plugins` publishes
+  the community shelf too (`--community <plugins dir> --community-commit
+  <sha>`), from a checkout of `community-plugins`' main branch. Two
+  repositories publishing on their own could overwrite each other's catalog
+  and list again what the other unlisted, and the signing key would have to
+  sit beside strangers' code.
+- A community plugin that fails to pack keeps its listed release and is
+  reported under `failed`; it never stops the daily signing. A broken
+  official plugin still fails the build.
 
 ## 6. Submission and review
 
@@ -406,7 +415,8 @@ All must pass before a human looks:
 - **Least access**: for `script` plugins, a static pass over the bundle lists
   host methods used; a declared capability no method uses is flagged
   ("`clipboard:read` is declared but never used"), a used method not
-  declared is an error (it would fail at runtime anyway).
+  declared is flagged too (the text scan can be wrong, and the call would
+  fail at runtime anyway).
 - **Build from source** in a hermetic job (no network after dependency
   fetch, `npm ci --ignore-scripts`, `go build -trimpath`, `cargo build
   --locked`), twice; the two content hashes must match (reproducible).
@@ -439,9 +449,14 @@ All must pass before a human looks:
 - **Updates**: every release is reviewed (Raycast), but the depth depends on
   what changed: an update with no access growth gets a code diff review; one
   that grows access, raises the tier or touches hooks gets a full review.
-- `native` plugins and anything with `agent:hooks`, `agent:launch`,
-  `agent:transcripts`, `db:write` or `browser:control` need two human
-  approvals from the team.
+- One human approval merges, whatever the tier. For `native` plugins and
+  anything with `agent:hooks`, `agent:launch`, `agent:transcripts`,
+  `db:write` or `browser:control` it is always a full review.
+- A serious finding in the AI note blocks the PR until a reviewer writes why
+  it is fine.
+- GitHub lets nobody approve their own PR. The project lead merges their own
+  plugins with an administrator's bypass once every check and the AI note are
+  clean; nobody else has this exception.
 - Labels: `new-plugin`, `update`, `access-growth`, `needs-changes`,
   `approved`, `published`. A PR in `needs-changes` for 30 days is closed.
 
@@ -488,7 +503,10 @@ visible in every SOCode within about 10 minutes.
 ### 6.7 After listing
 
 - **Report** button on every store page (malware, broken, misleading,
-  copyright). Reports land in D1 and open a private issue for reviewers.
+  copyright, other). The app opens the same form on the plugin's web page
+  (`?report=<version>`), which needs no sign-in. Reports land in D1
+  (`POST /v1/reports/<key>`); reviewers read them with `npm run moderate --
+  reports` in the socode.dev repository and delete each with `resolve`.
 - **States**: `listed`, `unlisted` (installs keep working, not searchable),
   `deprecated` (with a replacement key), `removed` (on the kill list).
 - **Takedown**: a malicious release goes on the kill list; every SOCode stops
@@ -512,7 +530,7 @@ This holds today and the store makes it visible:
   in red, the review is stricter (§6.3), and a later Seatbelt profile built
   from the declared capabilities (security.md §13) would make "declared or
   denied" true for them as well. Decided: community `native` plugins are
-  accepted from any author before that, with two human approvals, built by
+  accepted from any author before that, with a full human review, built by
   CI from reviewed source, never in the fast lane.
 
 ### 7.2 Risk level
@@ -952,7 +970,7 @@ Not built now. What the design keeps open:
 |---|---|---|
 | M1 Catalog | `socode-plugins` (done 2026-12-20): catalog and kill list types, signature chain, release selection, risk level, `reason`, `store.json` and the store lint, real `since` tables and the SOCode floor check (`compat`). Done 2026-12-23: packages and pinned native binaries, the client (`plugin_catalog`) with kill list, `plugin search`, `plugin install <publisher.id>`, `plugin validate --store`, and the publishing tool (`socode-catalog`, §5.3). 2026-12-24: the first root key, `socodehq/official-plugins`, the Worker at `plugins.socode.dev` and the first publish | Dracula, Excalidraw and agent-guard installed from the catalog in a release build |
 | M2 Store | built 2026-12-24 for the release after 0.1.22: the native store (§9), the website at `socode.dev/plugins`, deep links, download counts, update checks and auto-update (off by default). Left for later: search over command and tool titles, video, "more from" an author, install disabled, install buttons for `requires`, updates that wait for a newer SOCode in the Updates tab | install from the website button |
-| M3 Community | `socodehq/community-plugins`, store lint, reproducible builds, smoke test runner, AI review note, `plugin publish`, reviewer guide, report button, kill list in use | a first outside author's plugin, reviewed and listed |
+| M3 Community | in progress since 2026-12-25 (written, not yet published): `socodehq/community-plugins`, store lint, reproducible builds, smoke test runner, AI review note, `plugin publish`, reviewer guide, report button, kill list in use | a first outside author's plugin, reviewed and listed |
 | M4 Accounts | GitHub sign-in, ratings and reviews (built 2026-12-24, §8.2), the author page with installs by day at `socode.dev/plugins/authors/<login>` (live 2026-12-25; `authors` can therefore never be a publisher's login), the Verified badge (shown wherever the catalog marks an author; nobody is marked yet) | — |
 | M5 Control | per-project switches (built 2026-12-24); plugin monitor, safe start, culprit finder, active install counts | — |
 | Later | private catalogs, Seatbelt for native, paid plugins | — |
@@ -965,7 +983,7 @@ Decided 2026-12-20:
 |---|---|
 | Store in the app | native, drawn by GPUI; the website mirrors it (§9.1) |
 | What a star is | 1–5 ratings with reviews (§8.2) |
-| Community `native` plugins | accepted from any author, two human approvals, built by CI, never auto-merged (§7.1) |
+| Community `native` plugins | accepted from any author, one human approval (two until 2026-12-25), built by CI, never auto-merged (§7.1) |
 | Auto-merge | yes, for Verified authors' updates without access growth, never `native` (§6.4) |
 | Manifest format | JSON only, `socode-plugin.json` (§4.2) |
 | Repositories | two: `socodehq/official-plugins`, `socodehq/community-plugins` (§4.1) |
@@ -985,3 +1003,18 @@ Decided 2026-12-24:
 | Look of the store | the approved mockup (§9.4) |
 | Automatic updates | off by default in the first release; an update that asks for more access always waits for a review (§12) |
 | Settings → Plugins | everything moved to the Plugins screen; settings keep a link |
+
+Decided 2026-12-25, for the community shelf:
+
+| Question | Decision |
+|---|---|
+| Scope | all of M3 before the release; the repository, its CI and the Worker may go live earlier |
+| Who may submit | everyone, as soon as the repository is public; by a pull request made by hand until `plugin publish` ships |
+| Approvals | one person, for every tier (§6.3) |
+| AI review note | on every PR by itself, with the project lead's Claude account and no spending limit; a serious finding blocks until a reviewer explains; a repository variable turns it off |
+| Fast lane | built, but off until there are Verified authors and the checks have proven themselves |
+| Reports | no sign-in; a copyright report needs contact details; a report never hides a plugin by itself |
+| Refused | malware, broken plugins, copyright violations, obfuscated code, code downloaded and run after the review, undisclosed data collection, advertising, copies of a listed plugin; usefulness is not judged |
+| Plugins for paid services | accepted when their page says so; selling inside a plugin is not |
+| Brand names | allowed, except "SOCode" and "official" |
+| Abandoned plugins | stay listed as long as they work |

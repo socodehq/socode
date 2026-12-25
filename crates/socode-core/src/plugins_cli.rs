@@ -29,6 +29,9 @@ pub const USAGE: &str = "usage: socode-gpui plugin <command>
                                     write a new plugin folder from a template
   validate <folder> [--store]       check a plugin folder; prints its access and fingerprint
                                     (--store: also what the plugin store asks for)
+  publish <folder> [--dry-run] [--owner <login>]
+                                    send it to the community store as a pull request, with your GitHub login
+                                    (--dry-run: only list what would be sent)
   inspect <folder>                  validate, plus every contribution and capability
   check [<folder>] [--view <id>] [--scenario <name>]
                                     run a plugin headless and print what its views draw
@@ -104,7 +107,7 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
             if skip {
                 skip = false;
             } else if arg.starts_with("--") {
-                skip = !matches!(arg.as_str(), "--store" | "--follow");
+                skip = !matches!(arg.as_str(), "--store" | "--follow" | "--dry-run");
             } else {
                 out.push(arg.as_str());
             }
@@ -125,6 +128,16 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
                 return Ok(value);
             }
             store_ready(Path::new(folder), value)
+        }
+        "publish" => {
+            let folder = positional.first().ok_or_else(|| fail("usage", USAGE))?;
+            crate::plugin_publish::publish(
+                Path::new(folder),
+                &crate::plugin_publish::Options {
+                    owner: flag("--owner"),
+                    dry_run: rest.iter().any(|a| a == "--dry-run"),
+                },
+            )
         }
         "search" => search(database, &positional.join(" ")),
         "catalog" if positional == ["refresh"] => {

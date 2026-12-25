@@ -527,8 +527,8 @@ impl PluginsView {
             .map(|m| m.version.clone())
             .or_else(|| summary.map(|s| s.version.clone()))
             .unwrap_or_default();
-        let official = summary.is_none_or(|s| s.shelf == types::Shelf::Official);
-        cx.open_url(&state::report_url(key, &version, official));
+        let listed = summary.is_some();
+        cx.open_url(&state::report_url(key, &version, listed));
     }
 
     /// Content width inside the margins, and whether it is one column.

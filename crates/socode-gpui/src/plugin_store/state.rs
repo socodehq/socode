@@ -196,26 +196,15 @@ pub(crate) fn source_url(entry: &PluginEntry) -> Option<String> {
     })
 }
 
-/// Where a problem with a plugin is told to its reviewers.
-pub(crate) fn report_url(key: &str, version: &str, official: bool) -> String {
-    let repository = if official {
-        "official-plugins"
-    } else {
-        "community-plugins"
-    };
-    let mut url = url::Url::parse(&format!(
-        "https://github.com/socodehq/{repository}/issues/new"
-    ))
-    .expect("a fixed address parses");
-    url.query_pairs_mut()
-        .append_pair("title", &format!("{key} {version}: "))
-        .append_pair(
-            "body",
-            &format!(
-                "What happened:\n\n\nPlugin: {key} {version}\nSOCode: {}\n",
-                host_version()
-            ),
-        );
+/// Where a problem with a plugin is told to its reviewers: the form on its
+/// page, which asks nobody to sign in. A plugin the store does not list has
+/// no page.
+pub(crate) fn report_url(key: &str, version: &str, listed: bool) -> String {
+    if !listed {
+        return "https://github.com/socodehq/socode/issues/new".to_owned();
+    }
+    let mut url = url::Url::parse(&super::links::web_url(key)).expect("a key makes an address");
+    url.query_pairs_mut().append_pair("report", version);
     url.into()
 }
 

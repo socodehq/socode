@@ -174,13 +174,15 @@ impl World {
         let out = self.path(&format!("build-{n}"));
         let previous = www.exists().then_some(www.as_path());
         build(&Build {
-            plugins: &self.path("repo/plugins"),
-            shelf: Shelf::Official,
+            shelves: &[socode_catalog::ShelfSources {
+                shelf: Shelf::Official,
+                plugins: &self.path("repo/plugins"),
+                commit: "4be1c0d2a8f0e6c3b1a9d7e5f3c1b9a7d5e3f1c9",
+            }],
             catalog: &self.path("repo/catalog"),
             previous,
             out: &out,
             key: &self.key,
-            commit: "4be1c0d2a8f0e6c3b1a9d7e5f3c1b9a7d5e3f1c9",
             reviewer: None,
             verified: &[],
             counts: &counts,
