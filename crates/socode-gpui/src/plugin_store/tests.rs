@@ -890,3 +890,53 @@ fn a_misbehaving_plugin_is_named_once(cx: &mut TestAppContext) {
         assert_eq!(control::cards(cx), [trouble("a.c"), trouble("a.b")]);
     });
 }
+
+#[gpui::test]
+fn a_click_on_a_plugins_picture_opens_it_with_the_others(cx: &mut TestAppContext) {
+    use crate::image_lightbox::{Open, Source};
+    use socode_core::plugins::socode_plugins::catalog::types::ImageRef;
+
+    let dir = tempfile::tempdir().unwrap();
+    let window = window(store(dir.path()), cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let listed = index().remove(0);
+    let key = listed.key.clone();
+    let image = |name: &str| ImageRef {
+        url: name.into(),
+        alt: format!("{name} alt"),
+        caption: (name == "c").then(|| "The table".into()),
+    };
+    visual.update(|_, cx| {
+        let seen = opened.clone();
+        cx.on_action(move |open: &Open, _| *seen.borrow_mut() = Some(open.clone()));
+        if !cx.has_global::<Store>() {
+            cx.set_global(Store::default());
+        }
+        let store = cx.global_mut::<Store>();
+        let mut entry = entry(&listed);
+        entry.images = ["a", "b", "c"].map(image).into();
+        store.entries.insert(key.clone(), entry.into());
+        store.index = vec![listed];
+        for name in ["a", "c"] {
+            let file = dir.path().join(format!("{name}.webp"));
+            (store.pictures).insert(name.into(), state::Picture::Ready(file));
+        }
+        store.pictures.insert("b".into(), state::Picture::Loading);
+    });
+    window
+        .update(visual, |view, _, cx| view.go(Place::Plugin(key), cx))
+        .unwrap();
+    visual.run_until_parked();
+
+    click(visual, "plugin-picture-1");
+    assert_eq!(*opened.borrow(), None, "it is not here yet");
+    click(visual, "plugin-picture-2");
+    let open = opened.borrow_mut().take().unwrap();
+    assert_eq!((open.items.len(), open.index), (2, 1));
+    assert_eq!(open.items[1].alt, "The table");
+    assert_eq!(
+        open.items[1].source,
+        Source::Path(dir.path().join("c.webp"))
+    );
+}

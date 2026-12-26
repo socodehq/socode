@@ -2,6 +2,7 @@
 //! may do and what changed (marketplace.md §9.2).
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, Context, FontWeight, ObjectFit, Role, SharedString, Window, div, prelude::*, px,
@@ -21,6 +22,7 @@ use super::style::{
     Ink, Look, art, button, bytes, callout, cover_art, fact, fade, glyph, level, list, rounded,
 };
 use super::{Documents, MAX_WIDTH, Place, PluginsView, Sheet, Tab, offered};
+use crate::image_lightbox;
 use crate::inbox::document::{DocumentElement, InboxDocument};
 
 const ASIDE: f32 = 272.;
@@ -417,22 +419,50 @@ impl PluginsView {
         }
         let several = entry.images.len() > 1;
         let height = if several { 330. } else { 390. };
-        let pictures: Vec<AnyElement> = entry
-            .images
-            .iter()
+        // A click opens them full screen, as pictures in a chat do; the ones
+        // still on their way are left out.
+        let mut items = Vec::new();
+        let files: Vec<_> = (entry.images.iter())
             .map(|image| {
-                let file = state::picture(&image.url, cx);
+                let file = state::picture(&image.url, cx)?;
+                let caption = image.caption.as_ref().unwrap_or(&image.alt);
+                items.push(image_lightbox::Item {
+                    source: image_lightbox::Source::Path(file.clone()),
+                    alt: caption.clone().into(),
+                });
+                Some((items.len() - 1, file))
+            })
+            .collect();
+        let items: Arc<[image_lightbox::Item]> = items.into();
+        let pictures: Vec<AnyElement> = (entry.images.iter().zip(files).enumerate())
+            .map(|(ix, (image, file))| {
                 let caption = (image.caption.clone()).unwrap_or_else(|| image.alt.clone());
+                let open = file.as_ref().map(|(index, _)| image_lightbox::Open {
+                    items: items.clone(),
+                    index: *index,
+                });
+                let label = format!("Open {} full screen", image.alt);
                 div()
                     .min_w_0()
                     .child(
                         div()
+                            .id(("plugin-picture", ix))
+                            .debug_selector(move || format!("plugin-picture-{ix}"))
+                            .when_some(open, |d, open| {
+                                d.role(Role::Button)
+                                    .focusable()
+                                    .aria_label(label)
+                                    .cursor_pointer()
+                                    .on_click(move |_, window, cx| {
+                                        window.dispatch_action(Box::new(open.clone()), cx)
+                                    })
+                            })
                             .relative()
                             .h(px(height))
                             .rounded(px(16.))
                             .overflow_hidden()
                             .child(art(cover).rounded(px(16.)))
-                            .when_some(file, |d, path| {
+                            .when_some(file, |d, (_, path)| {
                                 d.child(
                                     div()
                                         .absolute()
