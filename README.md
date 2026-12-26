@@ -32,69 +32,15 @@ developed independently from it.
 **Your agents get the whole IDE, not just a terminal.** They work with the same
 editor, debugger, databases and browser as you, in one native window.
 
-### 11 agents, one window
-
-Claude Code, Codex, Cursor, Grok Build, OpenCode, Antigravity (Gemini), Pi, omp,
-fx, Hermes Agent and Devin.
-
-### Agents use the IDE too
-
-Built-in MCP for code, debugger, databases and browser.
-
-- They set breakpoints, query data and test pages.
-- You approve the risky steps and can take over the debugger.
-
-### Databases
-
-PostgreSQL, MongoDB, SQLite and Redis.
-
-- Edit rows, preview the changes, undo the last submit.
-- Query plans and tunnels.
-- Read-only by default.
-
-### Full Chromium browser
-
-Shared with your agents.
-
-- Send any element on a page to an agent.
-- Separate work and personal users.
-- Passwords, passkeys and Chrome extensions.
-
-### Integrations
-
-GitHub, GitLab, Azure DevOps, Linear, Jira and monday.com in one inbox.
-
-- Read, comment on and review pull requests, issues and tickets.
-- Hand any of them to an agent, or let it fix failing checks.
-
-### Sprints and kanban
-
-Your team's sprint and your own tasks, beside the code.
-
-- Sprint board for monday.com, Linear, GitHub Projects and Jira.
-- Start a card to get a branch, a worktree and a chat.
-- Agents read the sprint and update cards with your approval.
-- A personal kanban with time estimates.
-
-### Plugin network
-
-Official and community plugins, installed from the app.
-
-- Themes, editors, panels and agent tools.
-- See what a plugin can access before you install it.
-- Build your own, or ask an agent to.
-
-### API client
-
-Postman collections, stored in your repo.
-
-- Environments, and scripts before and after a request.
-- Paste a cURL, or copy one out.
-
-### And more
-
-| | |
+| Feature | What you get |
 | --- | --- |
+| **11 agents, one window** | Claude Code, Codex, Cursor, Grok Build, OpenCode, Antigravity (Gemini), Pi, omp, fx, Hermes Agent and Devin |
+| **Agents use the IDE too** | Built-in MCP to set breakpoints, query data and test pages; you approve the risky steps |
+| **Databases** | PostgreSQL, MongoDB, SQLite and Redis, with row editing, query plans and tunnels |
+| **Full Chromium browser** | Shared with your agents, with separate users, passwords, passkeys and Chrome extensions |
+| **Integrations** | GitHub, GitLab, Azure DevOps, Linear, Jira and monday.com in one inbox |
+| **Sprints and kanban** | Turn a monday.com, Linear, GitHub Projects or Jira card into a branch and a chat |
+| **Plugin network** | Official and community themes, editors, panels and agent tools, or build your own |
 | **Debugger** | Python, Go and Node.js |
 | **Truly native** | Rust + GPUI, with a native code editor |
 | **Many projects at once** | Splits, tabs and separate windows |
@@ -103,6 +49,7 @@ Postman collections, stored in your repo.
 | **Remote Control** | Continue a Claude Code conversation from your phone with `/rc` |
 | **Git** | Commit, review, history and 3-way merge |
 | **Mobile Emulator** | iOS and Android beside your code |
+| **API client** | Postman collections in your repo, with environments, scripts and cURL |
 | **Monos** | Agents that work across projects, keep a memory and run on a schedule |
 
 ## Install
