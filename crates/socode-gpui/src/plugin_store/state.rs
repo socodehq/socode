@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{App, Global};
 use socode_core::plugin_active;
@@ -34,7 +35,8 @@ pub(crate) enum Busy {
 pub(super) enum Picture {
     Loading,
     Ready(PathBuf),
-    /// Not asked for again until the next fetch of the catalog.
+    /// Asked for again after [`retry_wait`], or on the next fetch of the
+    /// catalog.
     Missing,
 }
 
@@ -65,6 +67,8 @@ pub(crate) struct Store {
     pub entry_errors: BTreeMap<String, String>,
     pub(super) loading: BTreeSet<String>,
     pub(super) pictures: HashMap<String, Picture>,
+    /// How often each picture that is not here yet has failed.
+    pub(super) picture_failures: HashMap<String, u32>,
     pub updates: Vec<Update>,
     pub busy: BTreeMap<String, Busy>,
     /// Why the last install or update of a plugin did not happen.
@@ -389,6 +393,7 @@ impl Store {
             self.entries.clear();
             self.entry_errors.clear();
             self.pictures.retain(|_, p| *p != Picture::Missing);
+            self.picture_failures.clear();
         }
         self.index = snapshot.index.map(|i| i.plugins).unwrap_or_default();
         self.collections = snapshot.collections;
@@ -487,9 +492,14 @@ pub(crate) fn picture(name: &str, cx: &mut App) -> Option<PathBuf> {
         move |catalog, _| catalog.image(&wanted).map_err(|e| e.message),
         move |result, cx| {
             let picture = match result {
-                Ok(path) => Picture::Ready(path),
+                Ok(path) => {
+                    let store = cx.global_mut::<Store>();
+                    store.picture_failures.remove(&name);
+                    Picture::Ready(path)
+                }
                 Err(error) => {
                     log::warn!("plugins: {error}");
+                    retry_picture(name.clone(), cx);
                     Picture::Missing
                 }
             };
@@ -497,6 +507,36 @@ pub(crate) fn picture(name: &str, cx: &mut App) -> Option<PathBuf> {
         },
     );
     None
+}
+
+/// How long a picture that failed `failures` times waits before the screen
+/// may ask for it again; `None` once it has failed too often.
+fn retry_wait(failures: u32) -> Option<Duration> {
+    (1..=5)
+        .contains(&failures)
+        .then(|| Duration::from_secs(2 * 4u64.pow(failures - 1)))
+}
+
+/// Counts a picture's failure and lets the screen ask for it again later: a
+/// moment without a connection must not leave a plugin without its icon.
+fn retry_picture(name: String, cx: &mut App) {
+    let failures = &mut cx.global_mut::<Store>().picture_failures;
+    let count = failures.entry(name.clone()).or_default();
+    *count += 1;
+    let Some(wait) = retry_wait(*count) else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(wait).await;
+        cx.update(|cx| {
+            let pictures = &mut cx.global_mut::<Store>().pictures;
+            if pictures.get(&name) == Some(&Picture::Missing) {
+                pictures.remove(&name);
+                cx.refresh_windows();
+            }
+        });
+    })
+    .detach();
 }
 
 /// Downloads and installs `version` of `key` (the newest that runs here
@@ -707,4 +747,28 @@ pub(crate) fn has_catalog() -> bool {
 /// This SOCode's version.
 pub(crate) fn host() -> String {
     host_version().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_failed_picture_may_be_asked_for_again(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut store = Store::default();
+            store.pictures.insert("a".into(), Picture::Missing);
+            cx.set_global(store);
+            retry_picture("a".into(), cx);
+        });
+        let waits = |cx: &mut gpui::TestAppContext| {
+            cx.run_until_parked();
+            cx.update(|cx| cx.global::<Store>().pictures.contains_key("a"))
+        };
+        assert!(waits(cx), "not at once");
+        cx.executor().advance_clock(Duration::from_secs(2));
+        assert!(!waits(cx));
+        assert_eq!(retry_wait(5), Some(Duration::from_secs(512)));
+        assert_eq!(retry_wait(6), None);
+    }
 }
