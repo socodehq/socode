@@ -1248,6 +1248,11 @@ fn a_detached_database_closes_itself_and_its_dialog_opens_there(cx: &mut TestApp
 
 #[gpui::test]
 fn a_chat_asked_for_in_the_detached_api_shows_in_front(cx: &mut TestAppContext) {
+    // The chat sends its prompt; no agent of this Mac's user must get it.
+    for name in ["SOCODE_CODEX_BINARY", "SOCODE_CLAUDE_BINARY"] {
+        // SAFETY: nextest gives every test its own process.
+        unsafe { std::env::set_var(name, "/usr/bin/false") };
+    }
     let (main, _, _) = setup(cx);
     let _dir = tool_dirs(main, cx);
     let project = tempfile::tempdir().unwrap();
