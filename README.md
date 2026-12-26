@@ -36,8 +36,8 @@ developed independently from it.
 ## Install
 
 [Download the latest release](https://socode.dev/download) (Apple Silicon,
-macOS 14 or later), open the `.dmg` and drag SOCode into Applications. It is
-signed and notarized by Apple, and updates itself after that.
+macOS 14 or later), open the `.dmg` and drag SOCode into Applications. It
+updates itself after that.
 
 SOCode counts its users with a random install ID, the app and macOS versions
 and the processor type; nothing about your projects, files or prompts. You can
