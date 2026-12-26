@@ -73,14 +73,6 @@ fn date(at: i64) -> String {
     })
 }
 
-fn date_and_time(at: i64) -> String {
-    chrono::DateTime::from_timestamp(at, 0).map_or_else(String::new, |t| {
-        t.with_timezone(&chrono::Local)
-            .format("%b %-d at %H:%M")
-            .to_string()
-    })
-}
-
 /// What stands under the user's own rating.
 fn standing_of(own: &OwnRating, now: i64) -> String {
     match own.state.as_str() {
@@ -191,21 +183,13 @@ impl PluginsView {
             Turn::Own(own) => return self.own_written(key, &own, ink, cx),
             Turn::Install => (
                 "Rate this plugin",
-                "You can rate a plugin a day after you install it.".to_owned(),
+                "Install the plugin to rate it.".to_owned(),
                 Vec::new(),
             ),
             Turn::NoReceipt => (
                 "Rate this plugin",
                 "This copy did not come with the store's receipt, which a rating needs. It gets one with the plugin's next update, or when you install it from the store again."
                     .to_owned(),
-                Vec::new(),
-            ),
-            Turn::Wait(from) => (
-                "Rate this plugin",
-                format!(
-                    "Try it for a day first. You can rate it from {}.",
-                    date_and_time(from)
-                ),
                 Vec::new(),
             ),
             Turn::NewAccount(from) => (

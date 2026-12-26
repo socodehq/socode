@@ -658,16 +658,14 @@ fn own_rating() -> serde_json::Value {
 }
 
 #[test]
-fn a_plugin_is_rated_after_a_day_and_with_a_receipt() {
+fn a_plugin_is_rated_once_installed_and_with_a_receipt() {
     const DAY: i64 = 24 * 60 * 60;
     let mut people = People::default();
     let turn = |people: &People, installed| people.turn("acme.issues", installed, 10 * DAY);
     assert_eq!(turn(&people, false), Turn::Install);
     assert_eq!(turn(&people, true), Turn::NoReceipt);
     let page = people.pages.entry("acme.issues".into()).or_default();
-    page.receipt = Some(10 * DAY - 60);
-    assert_eq!(turn(&people, true), Turn::Wait(11 * DAY - 60));
-    people.pages.get_mut("acme.issues").unwrap().receipt = Some(9 * DAY);
+    page.receipt = Some(10 * DAY);
     assert_eq!(turn(&people, true), Turn::Rate, "signing in comes after");
     people.account = Some(account(json!([])));
     assert_eq!(turn(&people, true), Turn::Rate);

@@ -17,8 +17,6 @@ use crate::store::Store;
 const LOGIN: &str = "plugins.account";
 /// `plugins.receipt.<key>`: [`Receipt`] as JSON.
 const RECEIPTS: &str = "plugins.receipt.";
-/// How long a plugin must have been installed before it can be rated.
-pub const RATE_AFTER: i64 = 24 * 60 * 60;
 pub const MAX_REVIEW: usize = 1000;
 const MAX_ANSWER: u64 = 1024 * 1024;
 

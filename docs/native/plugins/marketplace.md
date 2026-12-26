@@ -604,8 +604,9 @@ the plugin:
   who signs in later can rate at once.
 - The app keeps the first receipt of an install (`plugins.receipt.<key>` in
   its database) until the plugin is uninstalled.
-- A new rating shows a receipt that is at least 24 hours old. The server
-  keeps its hash, so one receipt makes one rating.
+- A new rating shows a receipt; it can be given right after the install (the
+  24 hour wait was dropped on 2026-12-26). The server keeps the receipt's
+  hash, so one receipt makes one rating.
 
 **Abuse.** Ratings are cheap to fake, so the rules make each fake cost a
 real, aged GitHub account and a real install, and look for bursts:
@@ -613,7 +614,7 @@ real, aged GitHub account and a real install, and look for bursts:
 | Rule | Stops |
 |---|---|
 | GitHub account at least 30 days old | fresh throwaway accounts |
-| Receipt older than 24 h, used once, from a real package download | rating without installing |
+| Receipt used once, from a real package download | rating without installing |
 | The publisher, the maintainers and members of the publishing GitHub organization (public memberships) cannot rate a plugin | self-rating |
 | At most 10 new ratings per account per day; Cloudflare rate limits per address and account (in memory, never stored) | scripts |
 | New ratings are `pending` and count after 48 h | bursts landing before anyone looks |

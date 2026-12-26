@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{App, Task};
 use socode_core::plugin_account::{
-    self as api, Account, Answer, Client, Failure, OwnRating, Poll, RATE_AFTER, Reviews, SignIn,
+    self as api, Account, Answer, Client, Failure, OwnRating, Poll, Reviews, SignIn,
 };
 use socode_core::store::Store as Database;
 
@@ -58,8 +58,6 @@ pub(crate) enum Turn {
     Install,
     /// Installed without the store's receipt.
     NoReceipt,
-    /// From then on.
-    Wait(i64),
     /// The GitHub account is too new until then.
     NewAccount(i64),
     Rate,
@@ -76,11 +74,8 @@ impl People {
         if !installed {
             return Turn::Install;
         }
-        let Some(receipt) = self.pages.get(key).and_then(|p| p.receipt) else {
+        if self.pages.get(key).and_then(|p| p.receipt).is_none() {
             return Turn::NoReceipt;
-        };
-        if receipt + RATE_AFTER > now {
-            return Turn::Wait(receipt + RATE_AFTER);
         }
         match account.and_then(|a| a.rate_from) {
             Some(from) if from > now => Turn::NewAccount(from),
