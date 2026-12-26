@@ -60,12 +60,21 @@ Shared with your agents.
 - Separate work and personal users.
 - Passwords, passkeys and Chrome extensions.
 
-### API client
+### Integrations
 
-Postman collections, stored in your repo.
+GitHub, GitLab, Azure DevOps, Linear, Jira and monday.com in one inbox.
 
-- Environments, and scripts before and after a request.
-- Paste a cURL, or copy one out.
+- Read, comment on and review pull requests, issues and tickets.
+- Hand any of them to an agent, or let it fix failing checks.
+
+### Sprints and kanban
+
+Your team's sprint and your own tasks, beside the code.
+
+- Sprint board for monday.com, Linear, GitHub Projects and Jira.
+- Start a card to get a branch, a worktree and a chat.
+- Agents read the sprint and update cards with your approval.
+- A personal kanban with time estimates.
 
 ### Plugin network
 
@@ -74,6 +83,13 @@ Official and community plugins, installed from the app.
 - Themes, editors, panels and agent tools.
 - See what a plugin can access before you install it.
 - Build your own, or ask an agent to.
+
+### API client
+
+Postman collections, stored in your repo.
+
+- Environments, and scripts before and after a request.
+- Paste a cURL, or copy one out.
 
 ### And more
 
@@ -87,7 +103,6 @@ Official and community plugins, installed from the app.
 | **Remote Control** | Continue a Claude Code conversation from your phone with `/rc` |
 | **Git** | Commit, review, history and 3-way merge |
 | **Mobile Emulator** | iOS and Android beside your code |
-| **Inbox and sprints** | GitHub, GitLab, Azure DevOps, Linear, Jira and monday.com |
 | **Monos** | Agents that work across projects, keep a memory and run on a schedule |
 
 ## Install
