@@ -5,6 +5,8 @@
 //! collections, the fields a sample of documents holds, indexes and the
 //! validator.
 
+pub mod edit;
+mod plan;
 mod run;
 pub mod script;
 pub mod shell;
@@ -174,6 +176,10 @@ pub struct MongoConnection {
     read_only: bool,
     timeout_ms: Option<u32>,
     shell: Mutex<Option<Arc<Shell>>>,
+    /// The documents of the last result, until it is asked how to edit them.
+    shown: Mutex<Option<edit::Shown>>,
+    /// The documents of the results still open for editing.
+    documents: Mutex<Vec<std::sync::Weak<edit::Documents>>>,
     cancelling: AtomicBool,
     notify: tokio::sync::Notify,
 }
@@ -200,6 +206,8 @@ impl MongoConnection {
             read_only: source.read_only,
             timeout_ms: source.statement_timeout_ms,
             shell: Mutex::new(None),
+            shown: Mutex::new(None),
+            documents: Mutex::new(Vec::new()),
             cancelling: AtomicBool::new(false),
             notify: tokio::sync::Notify::new(),
         })
@@ -311,6 +319,9 @@ impl MongoConnection {
     pub async fn execute(&self, statement: &str, max_rows: usize) -> Result<QueryResult, DbError> {
         self.cancelling.store(false, Ordering::Release);
         let started = Instant::now();
+        if let Ok(mut shown) = self.shown.lock() {
+            *shown = None;
+        }
         let shell = self.shell()?;
         let evaluated = shell.eval(statement, &self.current_db()).await?;
         let mut result = match evaluated {
@@ -446,6 +457,21 @@ impl MongoConnection {
     /// The plan the server would use, as indented JSON. `analyze` asks for
     /// execution statistics; MongoDB's explain never applies writes.
     pub async fn explain(&self, statement: &str, analyze: bool) -> Result<String, DbError> {
+        let reply = self.explain_reply(statement, analyze).await?;
+        Ok(value::pretty(&Bson::Document(reply)))
+    }
+
+    /// The winning plan as a tree. `analyze` adds what each stage returned
+    /// and how long it took.
+    pub async fn explain_plan(
+        &self,
+        statement: &str,
+        analyze: bool,
+    ) -> Result<super::plan::Plan, DbError> {
+        plan::tree(&self.explain_reply(statement, analyze).await?)
+    }
+
+    async fn explain_reply(&self, statement: &str, analyze: bool) -> Result<Document, DbError> {
         self.cancelling.store(false, Ordering::Release);
         let shell = self.shell()?;
         let Evaluated::Plan(plan) = shell.eval(statement, &self.current_db()).await? else {
@@ -460,13 +486,11 @@ impl MongoConnection {
         } else {
             "queryPlanner"
         };
-        let reply = self
-            .guarded(
-                &tag,
-                self.command(&plan.db, doc! { "explain": inner, "verbosity": verbosity }),
-            )
-            .await?;
-        Ok(value::pretty(&Bson::Document(reply)))
+        self.guarded(
+            &tag,
+            self.command(&plan.db, doc! { "explain": inner, "verbosity": verbosity }),
+        )
+        .await
     }
 
     /// Runs `statement` again without the row limit and streams what it
@@ -512,6 +536,17 @@ impl MongoConnection {
                 .map_err(|e| error(&e))?;
             if format == ExportFormat::Json {
                 return stream_json(file, &mut cursor).await;
+            }
+            if format == ExportFormat::SqlInserts {
+                // Whole documents, every value with its type.
+                let mut writer =
+                    RowWriter::new(file, format, Vec::new(), options).map_err(io_error)?;
+                while let Some(doc) = cursor.next().await {
+                    let doc = doc.map_err(|e| error(&e))?;
+                    let text = edit::literal(&Bson::Document(doc));
+                    writer.insert(&[text]).map_err(io_error)?;
+                }
+                return writer.finish().map_err(io_error);
             }
             // The columns come from the first documents; later fields that
             // none of those had are left out.

@@ -1,6 +1,6 @@
 # Redis — data sources in the Database view
 
-**Redis** joins PostgreSQL and MongoDB as a third kind of data source in the Database view.
+**Redis** joins PostgreSQL, MongoDB and SQLite as a kind of data source in the Database view.
 The goal is to see a cache from the app: browse keys, read values, run commands, watch the
 server and, when needed, change things.
 

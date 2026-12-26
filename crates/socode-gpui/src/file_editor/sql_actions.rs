@@ -20,9 +20,13 @@ pub(super) fn is_sql_path(path: &str) -> bool {
 }
 
 /// The statement around `cursor`, split as the console splits it: semicolons
-/// in strings, comments and dollar-quoted bodies do not end one.
-pub(super) fn statement_at(text: &str, cursor: usize) -> Option<(Range<usize>, String)> {
-    split::at_cursor(text, cursor).map(|s| (s.from..s.to, s.text))
+/// in strings, comments, dollar-quoted bodies and SQLite's triggers do not end one.
+pub(super) fn statement_at(
+    kind: DbKind,
+    text: &str,
+    cursor: usize,
+) -> Option<(Range<usize>, String)> {
+    split::at_cursor_for(kind, text, cursor).map(|s| (s.from..s.to, s.text))
 }
 
 /// The 1-based lines `range` covers in `text`.
@@ -73,12 +77,13 @@ impl FileEditor {
         sources
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.kind == DbKind::Postgres)
+            .filter(|(_, s)| s.kind.is_sql())
             .collect()
     }
 
-    /// What Execute runs: the selection, else the statement at the caret.
-    fn sql_to_run(&self, cx: &App) -> Option<(Range<usize>, String)> {
+    /// What Execute runs on a source of `kind`: the selection, else the
+    /// statement at the caret.
+    fn sql_to_run(&self, kind: DbKind, cx: &App) -> Option<(Range<usize>, String)> {
         let input = self.input.read(cx);
         let text = &input.content;
         let range = input.selection_range();
@@ -90,13 +95,13 @@ impl FileEditor {
         {
             return Some((range.clone(), text[range].to_string()));
         }
-        statement_at(text, range.start.min(text.len()))
+        statement_at(kind, text, range.start.min(text.len()))
     }
 
     /// Sends the statement to run to `source`'s console for this file, asking
     /// the console to run it as `mode`.
     fn run_sql(&mut self, source: &Target, mode: RunMode, cx: &mut Context<Self>) {
-        let Some((range, text)) = self.sql_to_run(cx) else {
+        let Some((range, text)) = self.sql_to_run(source.kind, cx) else {
             return;
         };
         let (first_line, last_line) = lines_of(&self.input.read(cx).content, &range);
@@ -114,7 +119,7 @@ impl FileEditor {
         let mut items = Vec::new();
         let runnable = self.sql_sources(sources);
         if !runnable.is_empty() {
-            let nothing = self.sql_to_run(cx).is_none();
+            let nothing = self.sql_to_run(runnable[0].1.kind, cx).is_none();
             items.extend([
                 MenuAction::new("sql-execute", "Execute")
                     .icon("play")
@@ -235,7 +240,11 @@ mod tests {
         let text = "select 'a;b' as x; -- not; here\n\
                     create function f() returns int as $$ begin; return 1; end $$ language plpgsql;\n\
                     /* ; */ select 2";
-        let at = |needle: &str| statement_at(text, text.find(needle).unwrap()).unwrap().1;
+        let at = |needle: &str| {
+            statement_at(DbKind::Postgres, text, text.find(needle).unwrap())
+                .unwrap()
+                .1
+        };
         assert_eq!(at("'a;b'"), "select 'a;b' as x");
         assert_eq!(
             at("return 1"),
@@ -244,10 +253,12 @@ mod tests {
         assert!(at("select 2").ends_with("select 2"));
         // Just after a semicolon is still the statement it ends.
         assert_eq!(
-            statement_at("select 1;\n\nselect 2;", 9).unwrap().1,
+            statement_at(DbKind::Postgres, "select 1;\n\nselect 2;", 9)
+                .unwrap()
+                .1,
             "select 1"
         );
-        assert_eq!(statement_at("  \n", 1), None);
+        assert_eq!(statement_at(DbKind::Postgres, "  \n", 1), None);
         assert_eq!(lines_of("a\nb\nc\n", &(2..6)), (2, 3));
         assert!(is_sql_path("/p/seed/One.SQL") && is_sql_path("q.pgsql"));
         assert!(!is_sql_path("/p/sql/main.rs"));

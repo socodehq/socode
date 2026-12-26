@@ -688,7 +688,7 @@ impl DatabaseView {
                 icon_button(
                     "database-format",
                     match source.kind {
-                        DbKind::Postgres => "Format SQL (⌘⌥L)",
+                        DbKind::Postgres | DbKind::Sqlite => "Format SQL (⌘⌥L)",
                         DbKind::MongoDb => "Format script (⌘⌥L)",
                         DbKind::Redis => "Redis commands are not formatted",
                     },
@@ -701,7 +701,7 @@ impl DatabaseView {
                 icon_button(
                     "database-save-file",
                     match source.kind {
-                        DbKind::Postgres => "Save console to a .sql file",
+                        DbKind::Postgres | DbKind::Sqlite => "Save console to a .sql file",
                         DbKind::MongoDb => "Save console to a .js file",
                         DbKind::Redis => "Save console to a .redis file",
                     },
@@ -763,6 +763,9 @@ impl DatabaseView {
             )
             .when(source.kind == DbKind::MongoDb, |d| {
                 d.child(pill("MongoDB", 0x4ade80))
+            })
+            .when(source.kind == DbKind::Sqlite, |d| {
+                d.child(pill("SQLite", 0x60a5fa))
             })
             .when(source.kind == DbKind::Redis, |d| {
                 d.child(pill("Redis", 0xf87171))
@@ -862,7 +865,9 @@ impl DatabaseView {
                         .text_color(content(0.35))
                         .child(match kind {
                             DbKind::Postgres => format!("SQLSTATE {t}"),
-                            DbKind::MongoDb | DbKind::Redis => format!("Error code {t}"),
+                            DbKind::MongoDb | DbKind::Redis | DbKind::Sqlite => {
+                                format!("Error code {t}")
+                            }
                         }),
                 )
             })
@@ -1479,6 +1484,7 @@ impl DatabaseView {
         let console = self.active_console()?;
         let result = console.result.clone()?;
         let format = self.export_format;
+        let kind = self.kind_of(&console.source);
         let loaded = result.rows.len();
         let more = result.has_more;
         let chip = |f: ExportFormat| {
@@ -1486,7 +1492,7 @@ impl DatabaseView {
             div()
                 .id(("database-export-format", f as usize))
                 .role(Role::RadioButton)
-                .aria_label(f.label())
+                .aria_label(f.label_for(kind))
                 .aria_selected(on)
                 .h(px(28.))
                 .px(px(10.))
@@ -1500,7 +1506,7 @@ impl DatabaseView {
                 .text_size(px(12.))
                 .text_color(content(if on { 1. } else { 0.7 }))
                 .hover(|s| s.bg(content(0.08)))
-                .child(f.label())
+                .child(f.label_for(kind))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.export_format = f;
                     cx.notify();
@@ -1538,7 +1544,6 @@ impl DatabaseView {
                 .child(label)
         };
         let tabular = format.is_tabular();
-        let mongo = self.kind_of(&console.source) == DbKind::MongoDb;
         let card = modal::card().w(px(540.)).child(
             modal::card_body()
                 .gap(px(12.))
@@ -1549,11 +1554,7 @@ impl DatabaseView {
                         .flex_wrap()
                         .gap(px(6.))
                         .children(
-                            ExportFormat::ALL
-                                .into_iter()
-                                // Inserts are SQL; a MongoDB result exports as data.
-                                .filter(|f| !(mongo && *f == ExportFormat::SqlInserts))
-                                .map(chip),
+                            ExportFormat::ALL.into_iter().map(chip),
                         ),
                 )
                 .child(
@@ -2563,7 +2564,7 @@ impl DatabaseView {
                 .child(
                     div()
                         .text_size(px(13.))
-                        .child("Add a PostgreSQL or MongoDB data source to start"),
+                        .child("Add a PostgreSQL, MongoDB or SQLite data source to start"),
                 )
                 .child(
                     modal::primary_button("database-empty-add", "New data source").on_click(

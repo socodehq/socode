@@ -361,7 +361,7 @@ untrusted web content.
 The database methods use the agents' `socode_db` bridge and its rules. A
 plugin sees the sources shared with agents in the focused project (the
 footer's Database menu: Read or Read & write). `db.query` runs one statement
-in a read-only session (PostgreSQL SQL, or a MongoDB shell call such as
+in a read-only session (PostgreSQL or SQLite SQL, or a MongoDB shell call such as
 `db.users.find({})`), at most 100 rows; `truncated` means more rows exist or
 the answer was too large (about 100 KB, cells cut at 2,000 characters).
 Cells are the server's text, `null` for NULL; a MongoDB result has the

@@ -3,7 +3,7 @@
 
 use super::script::{READ_COMMANDS, WRITE_METHODS};
 use super::shell::{to_bson, Plan};
-use super::{value, MongoConnection};
+use super::{edit, value, MongoConnection};
 use crate::db::conn::{DbError, QueryResult};
 use mongodb::bson::{doc, oid::ObjectId, Bson, Document};
 
@@ -581,7 +581,7 @@ pub(super) fn cursor_source(
 }
 
 /// Raises the first write error of a write command's reply.
-fn check_write(reply: &Document) -> Result<(), DbError> {
+pub(super) fn check_write(reply: &Document) -> Result<(), DbError> {
     if let Ok(errors) = reply.get_array("writeErrors") {
         if let Some(Bson::Document(first)) = errors.first() {
             let code = first.get("code").and_then(as_i64).unwrap_or(0);
@@ -731,6 +731,19 @@ async fn run_collection(
 ) -> Result<QueryResult, DbError> {
     let db = plan.db.as_str();
     let rows = max_rows.saturating_add(1).min(i64::MAX as usize);
+    // Kept for [`MongoConnection::edit_target`].
+    let show = |docs: Vec<Document>, projected: bool, refused: Option<&'static str>| {
+        if let Ok(mut shown) = conn.shown.lock() {
+            *shown = Some(edit::Shown {
+                statement: statement.to_owned(),
+                db: plan.db.clone(),
+                collection: collection.to_owned(),
+                docs,
+                projected,
+                refused,
+            });
+        }
+    };
     let count_of = |reply: (Vec<Document>, bool)| reply.0.first().map_or(0, |d| as_u64(d.get("n")));
     match plan.method.as_str() {
         "find" => {
@@ -752,27 +765,36 @@ async fn run_collection(
                 return Ok(value::list(statement, "count", &[Bson::Int64(n as i64)]));
             }
             let (command, user_limit) = find_command(conn, plan, collection, tag, Some(rows))?;
+            let (projected, refused) = edit::find_refusal(&command);
             let (mut docs, _) = conn.cursor(db, command, rows).await?;
             let more = docs.len() > max_rows && user_limit.is_none_or(|l| l as usize > max_rows);
             docs.truncate(max_rows);
-            Ok(value::table(statement, &docs, more))
+            let result = value::table(statement, &docs, more);
+            show(docs, projected, refused);
+            Ok(result)
         }
         "findOne" => {
             let (mut command, _) = find_command(conn, plan, collection, tag, Some(1))?;
             command.insert("singleBatch", true);
+            let (projected, refused) = edit::find_refusal(&command);
             let (docs, _) = conn.cursor(db, command, 1).await?;
-            Ok(value::table(statement, &docs, false))
+            let result = value::table(statement, &docs, false);
+            show(docs, projected, refused);
+            Ok(result)
         }
         "aggregate" => {
             let (command, writes) =
                 aggregate_command(conn, plan, Bson::String(collection.into()), tag, Some(rows))?;
+            let refused = edit::pipeline_refusal(&command);
             let (mut docs, _) = conn.cursor(db, command, rows).await?;
             if writes {
                 return value_result(statement, None, Vec::new());
             }
             let more = docs.len() > max_rows;
             docs.truncate(max_rows);
-            Ok(value::table(statement, &docs, more))
+            let result = value::table(statement, &docs, more);
+            show(docs, false, refused);
+            Ok(result)
         }
         "countDocuments" | "count" => {
             let filter = plan.doc_arg(0, "the filter")?;

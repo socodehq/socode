@@ -1,7 +1,8 @@
-//! A PostgreSQL plan in a console's result area, as a tree with columns:
-//! each step's cost, rows and (with Analyze) measured time, the expensive
-//! ones marked by their own share of the plan. "Text" shows it as `EXPLAIN`
-//! writes it.
+//! A plan in a console's result area, as a tree with columns: each step's
+//! cost, rows and (with Analyze) measured time, the expensive ones marked by
+//! their own share of the plan. Only the columns the server fills are drawn:
+//! MongoDB estimates no costs, and SQLite measures no steps either. "Text"
+//! shows it as the server writes it.
 use super::*;
 use socode_core::db::Plan;
 use socode_core::db::plan::count;
@@ -141,12 +142,18 @@ impl DatabaseView {
                 .child(label)
                 .into_any_element(),
         };
-        let mut columns = vec![
-            header("Operation", None),
-            header("Cost", Some(COST_W)),
-            header("Rows", Some(NUM_W)),
-            header("Width", Some(NUM_W)),
-        ];
+        let costs = plan.costs;
+        // What was measured, and whether each step was.
+        let step_times = analyzed && plan.step_times;
+        let shares = costs || step_times;
+        let mut columns = vec![header("Operation", None)];
+        if costs {
+            columns.extend([
+                header("Cost", Some(COST_W)),
+                header("Rows", Some(NUM_W)),
+                header("Width", Some(NUM_W)),
+            ]);
+        }
         if analyzed {
             columns.extend([
                 header("Actual time (ms)", Some(TIME_W)),
@@ -154,10 +161,16 @@ impl DatabaseView {
                 header("Loops", Some(NUM_W)),
             ]);
         }
-        columns.push(header(
-            if analyzed { "Time share" } else { "Cost share" },
-            Some(SHARE_W),
-        ));
+        if shares {
+            columns.push(header(
+                if step_times {
+                    "Time share"
+                } else {
+                    "Cost share"
+                },
+                Some(SHARE_W),
+            ));
+        }
         let text = plan.text();
         let title = if analyzed { "Plan (analyzed)" } else { "Plan" };
         let bar = div()
@@ -197,7 +210,7 @@ impl DatabaseView {
                     })),
             );
         let rows = lines.into_iter().map(|line| {
-            let hot = heat(line.share);
+            let hot = heat(line.share).filter(|_| shares);
             let id = line.id;
             let mut row = div()
                 .id(("database-plan-row", id))
@@ -278,16 +291,22 @@ impl DatabaseView {
                                     )
                                 }),
                         ),
-                )
-                .child(cell(COST_W, line.cost.clone()))
-                .child(cell(NUM_W, line.rows.clone()))
-                .child(cell(NUM_W, line.width.clone()));
+                );
+            if costs {
+                row = row
+                    .child(cell(COST_W, line.cost.clone()))
+                    .child(cell(NUM_W, line.rows.clone()))
+                    .child(cell(NUM_W, line.width.clone()));
+            }
             if analyzed {
                 let (time, rows, loops) = line.actual.clone().unwrap_or_default();
                 row = row
                     .child(cell(TIME_W, time))
                     .child(cell(NUM_W + 16., rows))
                     .child(cell(NUM_W, loops));
+            }
+            if !shares {
+                return row.into_any_element();
             }
             row.child(
                 div()

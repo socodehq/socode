@@ -249,7 +249,7 @@ impl OnboardingView {
                                 .child(feature(
                                     "database",
                                     "Databases",
-                                    "Postgres, MongoDB and Redis, for you and your agents.",
+                                    "Postgres, MongoDB, SQLite and Redis, for you and your agents.",
                                 )),
                         )
                     })

@@ -1,7 +1,8 @@
-//! Writing a result as CSV, TSV, JSON, SQL inserts or a Markdown table. One
+//! Writing a result as CSV, TSV, JSON, inserts or a Markdown table. One
 //! writer serves both the clipboard (rows already in memory) and the
 //! streaming "export all rows" to a file.
 
+use super::source::DbKind;
 use std::io::{self, Write};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9,6 +10,7 @@ pub enum ExportFormat {
     Csv,
     Tsv,
     Json,
+    /// `INSERT` statements; for MongoDB, `insertOne` calls.
     SqlInserts,
     Markdown,
 }
@@ -42,6 +44,22 @@ impl ExportFormat {
         }
     }
 
+    /// [`Self::extension`] for a result of a `kind` source.
+    pub fn extension_for(self, kind: DbKind) -> &'static str {
+        match (self, kind) {
+            (Self::SqlInserts, DbKind::MongoDb) => "js",
+            _ => self.extension(),
+        }
+    }
+
+    /// [`Self::label`] for a result of a `kind` source.
+    pub fn label_for(self, kind: DbKind) -> &'static str {
+        match (self, kind) {
+            (Self::SqlInserts, DbKind::MongoDb) => "Shell inserts",
+            _ => self.label(),
+        }
+    }
+
     /// Whether the header-row and transpose options mean anything for it.
     pub fn is_tabular(self) -> bool {
         matches!(self, Self::Csv | Self::Tsv | Self::Markdown)
@@ -68,8 +86,11 @@ pub struct ExportOptions {
     /// A line per column instead of a line per row. Needs every row in
     /// memory, so a streamed export holds the result until the end.
     pub transpose: bool,
-    /// What `INSERT INTO` names.
+    /// What `INSERT INTO` names; for MongoDB the collection as the shell
+    /// writes it (`db.users`).
     pub table: String,
+    /// Whose language inserts are written in.
+    pub language: DbKind,
     /// What each column holds, for JSON; a column left out is `Unknown`.
     pub kinds: Vec<ColumnKind>,
 }
@@ -80,6 +101,7 @@ impl Default for ExportOptions {
             header: true,
             transpose: false,
             table: "table_name".into(),
+            language: DbKind::Postgres,
             kinds: Vec::new(),
         }
     }
@@ -275,20 +297,40 @@ impl<W: Write> RowWriter<W> {
                 write!(self.out, "{comma}\n  {object}")?;
             }
             ExportFormat::SqlInserts => {
-                let names: Vec<String> = self
-                    .columns
-                    .iter()
-                    .map(|c| super::introspect::quote(c))
+                if self.options.language == DbKind::MongoDb {
+                    let fields = (self.columns.iter().zip(cells))
+                        .filter_map(|(name, cell)| Some((name.as_str(), (*cell)?)));
+                    let document = super::mongo::edit::document(fields);
+                    return self.insert(&[document]);
+                }
+                let values: Vec<String> = (cells.iter().enumerate())
+                    .map(|(i, cell)| match self.options.language {
+                        DbKind::Sqlite => {
+                            let text = self.options.kinds.get(i) == Some(&ColumnKind::Text);
+                            super::sqlite::literal(*cell, if text { "TEXT" } else { "" })
+                        }
+                        _ => sql_value(*cell),
+                    })
                     .collect();
-                let values: Vec<String> = cells.iter().map(|c| sql_value(*c)).collect();
-                writeln!(
-                    self.out,
-                    "INSERT INTO {} ({}) VALUES ({});",
-                    self.options.table,
-                    names.join(", "),
-                    values.join(", ")
-                )?;
+                return self.insert(&values);
             }
+        }
+        self.rows += 1;
+        Ok(())
+    }
+
+    /// Writes one insert of `values`, literals as they are: a value per
+    /// column, or for MongoDB the document.
+    pub fn insert(&mut self, values: &[String]) -> io::Result<()> {
+        let (table, values) = (&self.options.table, values.join(", "));
+        if self.options.language == DbKind::MongoDb {
+            writeln!(self.out, "{table}.insertOne({values});")?;
+        } else {
+            let names: Vec<String> = (self.columns.iter())
+                .map(|c| super::introspect::quote(c))
+                .collect();
+            let names = names.join(", ");
+            writeln!(self.out, "INSERT INTO {table} ({names}) VALUES ({values});")?;
         }
         self.rows += 1;
         Ok(())

@@ -1,5 +1,5 @@
 //! Table definitions: Cmd-click (or Go to Definition) on a table's name in a
-//! console opens its `CREATE` script, with the indexes, constraints and
+//! console opens its `CREATE` script (for MongoDB the calls that make it), with the indexes, constraints and
 //! triggers, in a read-only tab beside the consoles.
 
 use super::*;
@@ -39,6 +39,11 @@ impl TableLinks {
         let view = view.read(cx);
         let path = (view.source(&self.source)).and_then(|s| s.search_path.clone());
         let catalog = view.catalogs.get(&self.source)?.read().ok()?;
+        if view.kind_of(&self.source) == DbKind::MongoDb {
+            let source = view.source(&self.source)?;
+            let database = socode_core::db::mongo::default_database(source);
+            return mongo::collection_at(&catalog, &database, &at.text, at.offset);
+        }
         sql::table_at(&catalog, path.as_deref(), &at.text, at.offset)
     }
 }
@@ -100,10 +105,11 @@ impl DatabaseView {
         let at = match self.definition_index(source, schema, table) {
             Some(at) => at,
             None => {
+                let extension = self.kind_of(source).console_extension();
                 let editor = cx.new(Input::editor);
                 let links = Self::table_links(source, cx);
                 editor.update(cx, |input, cx| {
-                    input.set_editor_path("definition.sql".to_owned());
+                    input.set_editor_path(format!("definition.{extension}"));
                     input.set_editor_providers(links, cx);
                     input.set_read_only(true);
                 });
@@ -138,8 +144,9 @@ impl DatabaseView {
     }
 
     fn set_definition_text(&mut self, at: usize, text: String, cx: &mut Context<Self>) {
+        let kind = self.kind_of(&self.definitions[at].source);
         self.definitions[at].editor.update(cx, |input, cx| {
-            let colours = sql::analyse(&text);
+            let colours = Self::colours(kind, &text);
             input.set_text(text, cx);
             input.set_editor_analysis(colours, cx);
         });
@@ -164,9 +171,11 @@ impl DatabaseView {
                     .filter_map(|c| c.conn.clone()),
             )
             .find(|conn| !conn.is_closed());
+        let comment = self.kind_of(&source).line_comment();
         let Some(conn) = conn else {
             if empty {
-                self.set_definition_text(at, "-- Connect to read the definition".into(), cx);
+                let text = format!("{comment} Connect to read the definition");
+                self.set_definition_text(at, text, cx);
             }
             self.notice = Some("Connect first".into());
             cx.notify();
@@ -185,8 +194,11 @@ impl DatabaseView {
             this.definitions[at].task = None;
             let text = match out {
                 Some(Ok(text)) => text,
-                Some(Err(error)) => format!("-- {}", error.message.replace('\n', "\n-- ")),
-                None => "-- The request stopped".into(),
+                Some(Err(error)) => {
+                    let lines = error.message.replace('\n', &format!("\n{comment} "));
+                    format!("{comment} {lines}")
+                }
+                None => format!("{comment} The request stopped"),
             };
             this.set_definition_text(at, text, cx);
             cx.notify();

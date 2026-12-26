@@ -216,7 +216,13 @@ impl DatabaseView {
                 columns,
             } => {
                 if let Some(column) = at("column:").and_then(|at| columns.get(at)) {
-                    let sql = row_sql(schema, table, &column.name, &lookup.value);
+                    let sql = row_sql(
+                        self.kind_of(&lookup.key.0),
+                        schema,
+                        table,
+                        &column.name,
+                        &lookup.value,
+                    );
                     self.open_rows(ix, sql, "The row could not be read", cx);
                 }
             }
@@ -265,7 +271,7 @@ impl DatabaseView {
                 };
                 let mut primary = columns.iter().filter(|c| c.primary_key);
                 if let (Some(column), None) = (primary.next(), primary.next()) {
-                    let sql = row_sql(&schema, &table, &column.name, &value);
+                    let sql = row_sql(this.kind_of(&key.0), &schema, &table, &column.name, &value);
                     this.open_rows(ix, sql, "The row could not be read", cx);
                 } else if this.active_index() == Some(ix) {
                     let choices = Choices::Columns {

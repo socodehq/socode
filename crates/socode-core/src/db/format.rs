@@ -3,9 +3,11 @@
 //! of WHERE right-aligned, subqueries aligned after their parenthesis,
 //! CREATE TABLE bodies one definition per line. Keyword case and comments
 //! are kept; each statement is replaced on its own, text between statements
-//! is left alone. A port of openidea's formatter, for PostgreSQL.
+//! is left alone. A port of openidea's formatter, for PostgreSQL and SQLite.
 
-use super::lexer::{lex, Kind};
+use super::lexer::{lex_for, Kind};
+use super::source::DbKind;
+use super::split::{self, split_for};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
@@ -83,7 +85,22 @@ fn item_column(clause: &str) -> Option<usize> {
 
 /// Edits formatting every statement (or those overlapping `range`).
 pub fn format_sql(text: &str, range: Option<(usize, usize)>) -> Vec<Edit> {
-    let lexed = lex(text);
+    format_sql_for(DbKind::Postgres, text, range)
+}
+
+/// [`format_sql`] for a server of `kind`. A SQLite trigger is left as it is
+/// written: it holds statements of its own.
+pub fn format_sql_for(kind: DbKind, text: &str, range: Option<(usize, usize)>) -> Vec<Edit> {
+    let lexed = lex_for(kind, text);
+    let triggers: Vec<(usize, usize)> = if kind == DbKind::Sqlite {
+        (split_for(kind, text).iter())
+            .filter(|s| split::creates_trigger(&lex_for(kind, &s.text).tokens))
+            .map(|s| (s.from, s.to))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let in_trigger = |at: usize| triggers.iter().any(|(from, to)| *from <= at && at < *to);
     let mut items: Vec<Item> = lexed
         .tokens
         .iter()
@@ -125,6 +142,9 @@ pub fn format_sql(text: &str, range: Option<(usize, usize)>) -> Vec<Edit> {
         }
         let first = &items[a];
         let last = &items[end - 1];
+        if in_trigger(first.from) {
+            return;
+        }
         if let Some((from, to)) = range {
             if last.to < from || first.from > to {
                 return;
@@ -148,7 +168,7 @@ pub fn format_sql(text: &str, range: Option<(usize, usize)>) -> Vec<Edit> {
             depth += 1;
         } else if it.punct(")") {
             depth = depth.saturating_sub(1);
-        } else if it.punct(";") && depth == 0 {
+        } else if it.punct(";") && depth == 0 && !in_trigger(it.from) {
             flush(&mut edits, start, i + 1);
             start = i + 1;
         }
@@ -408,8 +428,13 @@ fn is_create_body_paren(items: &[Item], i: usize) -> bool {
 
 /// `text` with every statement formatted.
 pub fn formatted(text: &str) -> String {
+    formatted_for(DbKind::Postgres, text)
+}
+
+/// [`formatted`] for a server of `kind`.
+pub fn formatted_for(kind: DbKind, text: &str) -> String {
     let mut out = text.to_owned();
-    for e in format_sql(text, None).into_iter().rev() {
+    for e in format_sql_for(kind, text, None).into_iter().rev() {
         out.replace_range(e.from..e.to, &e.insert);
     }
     out
@@ -504,5 +529,17 @@ mod tests {
             f("select -1, 'a  b' from t where x = -2"),
             "select -1,\n       'a  b'\nfrom t\nwhere x = -2"
         );
+    }
+
+    #[test]
+    fn sqlite_is_formatted_by_its_own_words_and_triggers_are_kept() {
+        let trigger = "create trigger t after insert on a begin select 1; select 2; end";
+        let sql =
+            format!("select [a b],j->>'$.x' from t where a=?1;\n{trigger};\nselect `c` from u");
+        let out = formatted_for(DbKind::Sqlite, &sql);
+        assert!(out.contains(trigger), "{out}");
+        assert!(out.contains("[a b]") && out.contains("a = ?1"), "{out}");
+        assert!(out.contains("select `c`\nfrom u"), "{out}");
+        assert_eq!(formatted_for(DbKind::Sqlite, &out), out);
     }
 }

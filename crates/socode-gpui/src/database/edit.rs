@@ -214,11 +214,13 @@ impl RowFormat {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self, kind: DbKind) -> &'static str {
         match self {
+            Self::Insert if kind == DbKind::MongoDb => "insertOne",
+            Self::Update if kind == DbKind::MongoDb => "updateOne",
             Self::Insert => "SQL INSERT",
             Self::Update => "SQL UPDATE",
-            Self::Export(format) => format.label(),
+            Self::Export(format) => format.label_for(kind),
         }
     }
 }
@@ -1276,13 +1278,15 @@ impl DatabaseView {
             self.select_cell(ix, (row, col), false);
         }
         let ids = self.grid_menu_ids(ix, row, col);
+        let kind = self.kind_of(&self.consoles[ix].source);
+        let default_label = (self.table_target(ix)).map_or("Set DEFAULT", |t| t.default_label());
         let action = |id: &'static str| -> MenuItem {
             let (label, shortcut) = match id {
                 "edit" => ("Edit", "↩"),
                 "form" => ("Edit row…", "⌘E"),
                 "paste" => ("Paste", "⌘V"),
                 "null" => ("Set NULL", "⌫"),
-                "default" => ("Set DEFAULT", ""),
+                "default" => (default_label, ""),
                 "revert-cell" => ("Revert cell", ""),
                 "revert-row" => ("Revert row", ""),
                 "add" => ("Add row", "⌘N"),
@@ -1298,7 +1302,7 @@ impl DatabaseView {
             let item = MenuAction::new(id, label);
             if id == "copy-as" {
                 let formats = (self.row_formats(ix).into_iter())
-                    .map(|format| MenuAction::new(format.id(), format.label()))
+                    .map(|format| MenuAction::new(format.id(), format.label(kind)))
                     .collect();
                 return item.submenu(formats).into();
             }
@@ -1356,8 +1360,7 @@ impl DatabaseView {
         if referenced {
             ids.push("go");
         }
-        if self.kind_of(&console.source) == DbKind::Postgres
-            && self.cell_value(ix, row, col).is_some()
+        if self.kind_of(&console.source) != DbKind::Redis && self.cell_value(ix, row, col).is_some()
         {
             ids.push("go-table");
         }
@@ -1503,6 +1506,7 @@ impl DatabaseView {
         let columns: Vec<String> = shown.columns.iter().map(|c| c.name.clone()).collect();
         let options = ExportOptions {
             kinds: self.column_kinds(ix),
+            language: self.kind_of(&self.consoles[ix].source),
             ..ExportOptions::default()
         };
         let text = socode_core::db::copy_rows(format, &columns, &rows, &options);
@@ -1619,16 +1623,12 @@ impl DatabaseView {
         let limit = self.limit;
         let key = (console.source.clone(), console.id);
         let work = async move {
-            let mut result = match conn.postgres() {
-                Some(pg) => pg.look_up(&sql, limit).await?,
-                None => conn.execute(&sql, limit).await?,
-            };
-            let (bools, target) = match conn.postgres() {
-                Some(pg) => {
-                    let (bools, target) = pg.describe_result(&sql, true).await;
-                    (bools, Some(target))
-                }
-                None => (Vec::new(), None),
+            let mut result = conn.look_up(&sql, limit).await?;
+            let (bools, target) = if conn.kind().edits_rows() {
+                let (bools, target) = conn.describe_result(&sql, true).await;
+                (bools, Some(target))
+            } else {
+                (Vec::new(), None)
             };
             for row in &mut result.rows {
                 spell_bools(row, &bools);
@@ -1885,18 +1885,7 @@ impl DatabaseView {
         };
         let key = (console.source.clone(), console.id);
         let statements = batch.sql.clone();
-        let work = async move {
-            match conn.postgres() {
-                Some(pg) => pg.write_statements(&statements).await,
-                None => Err(WriteError {
-                    at: None,
-                    matched: None,
-                    message: "Only PostgreSQL results can be edited".into(),
-                    detail: None,
-                    hint: None,
-                }),
-            }
-        };
+        let work = async move { conn.write_statements(&statements).await };
         let task = self.spawn_db(cx, work, move |this, out, cx| {
             if let Some(ix) = this.console_index(&key.0, key.1) {
                 this.finish_submit(ix, batch, out, cx);
@@ -1937,9 +1926,9 @@ impl DatabaseView {
                             Item::Update { .. } => format!("{named} was not updated"),
                             Item::Delete { .. } => format!("{named} was not deleted"),
                         };
-                        format!("{what}. Nothing was saved.")
+                        format!("{what}. {}", error.outcome())
                     }
-                    None => "Nothing was saved.".to_owned(),
+                    None => error.outcome().to_owned(),
                 };
                 console.staged.failure = Some(Failure::new(title, error));
                 return;
@@ -1961,12 +1950,12 @@ impl DatabaseView {
         let mut rows = result.rows.clone();
         let mut removed = Vec::new();
         let mut steps = Vec::new();
-        for (item, (columns, returned)) in items.iter().zip(applied.rows) {
+        for (at, (item, (columns, cells))) in items.iter().zip(applied.rows).enumerate() {
             match item {
                 Item::Delete { row } => {
                     steps.push(UndoStep {
                         label: "insert",
-                        sql: target.undo_delete_sql(&columns, &returned),
+                        sql: target.undo_delete_sql(&columns, &cells, applied.literals.get(at)),
                         shown: None,
                         restores: true,
                         removes: false,
@@ -1974,6 +1963,7 @@ impl DatabaseView {
                     removed.push(*row);
                 }
                 Item::Update { edit } => {
+                    let returned = target.returned(&columns, cells);
                     let mut after = target.patch(&edit.original, returned);
                     let sql = target.undo_update_sql(edit, &after);
                     spell_bools(&mut after, &bools);
@@ -1987,6 +1977,7 @@ impl DatabaseView {
                     });
                 }
                 Item::Insert { row } => {
+                    let returned = target.returned(&columns, cells);
                     let mut after = target.patch(&blank, returned);
                     let sql = target.undo_insert_sql(&after);
                     spell_bools(&mut after, &bools);
@@ -2090,18 +2081,7 @@ impl DatabaseView {
             .flat_map(|last| last.steps.iter().map(|step| step.sql.clone()))
             .collect();
         let key = (console.source.clone(), console.id);
-        let work = async move {
-            match conn.postgres() {
-                Some(pg) => pg.write_statements(&statements).await,
-                None => Err(WriteError {
-                    at: None,
-                    matched: None,
-                    message: "Only PostgreSQL results can be edited".into(),
-                    detail: None,
-                    hint: None,
-                }),
-            }
-        };
+        let work = async move { conn.write_statements(&statements).await };
         let task = self.spawn_db(cx, work, move |this, out, cx| {
             if let Some(ix) = this.console_index(&key.0, key.1) {
                 this.finish_undo(ix, out, cx);
@@ -2127,7 +2107,12 @@ impl DatabaseView {
         let applied = match out {
             Some(Ok(applied)) => applied,
             Some(Err(error)) => {
-                let mut failure = Failure::new("Nothing was undone.".to_owned(), error.clone());
+                let title = if error.partly_written {
+                    "Only some of the changes were undone: refresh to see them."
+                } else {
+                    "Nothing was undone."
+                };
+                let mut failure = Failure::new(title.to_owned(), error.clone());
                 if error.matched.is_some() {
                     failure.reason = "The rows changed since the submit.".to_owned();
                 }
@@ -2153,7 +2138,8 @@ impl DatabaseView {
         let same_key = |a: &[Option<String>], b: &[Option<String>]| {
             last.target.key.iter().all(|&k| a.get(k) == b.get(k))
         };
-        for (step, (_, returned)) in last.steps.iter().zip(applied.rows) {
+        for (step, (columns, cells)) in last.steps.iter().zip(applied.rows) {
+            let returned = last.target.returned(&columns, cells);
             let at = (step.shown.as_ref())
                 .and_then(|was| rows.iter().position(|row| same_key(row, was)));
             match (step.restores, step.removes, at) {
@@ -2398,7 +2384,13 @@ impl DatabaseView {
         let generated = (self.table_target(ix))
             .and_then(|target| target.column_meta(col))
             .is_some_and(|column| column.generated);
-        if generated { "generated" } else { "default" }
+        if generated {
+            "generated"
+        } else if self.kind_of(&self.consoles[ix].source) == DbKind::MongoDb {
+            "no field"
+        } else {
+            "default"
+        }
     }
 
     /// The colour a row is tinted with: new, to be deleted, or the one the
@@ -2630,12 +2622,22 @@ impl DatabaseView {
             modal::card_body()
                 .gap(px(10.))
                 .child(modal::title(title))
-                .child(modal::body(format!(
-                    "{count} statement{} in one transaction. Each must change exactly one row, \
-                     or nothing is {}.",
-                    if count == 1 { "" } else { "s" },
-                    if preview.undo { "undone" } else { "saved" }
-                )))
+                .child(modal::body(if self.kind_of(&key.0) == DbKind::MongoDb {
+                    format!(
+                        "{count} call{}. Each must change exactly one document, or nothing is {}: \
+                         they run in one transaction, or on a server without transactions are \
+                         taken back when a later one fails.",
+                        if count == 1 { "" } else { "s" },
+                        if preview.undo { "undone" } else { "saved" }
+                    )
+                } else {
+                    format!(
+                        "{count} statement{} in one transaction. Each must change exactly one \
+                         row, or nothing is {}.",
+                        if count == 1 { "" } else { "s" },
+                        if preview.undo { "undone" } else { "saved" }
+                    )
+                }))
                 .children(preview.warnings.iter().map(|warning| {
                     div()
                         .rounded(px(6.))

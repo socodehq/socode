@@ -26,16 +26,35 @@ pub enum DbKind {
     #[serde(rename = "mongodb")]
     MongoDb,
     Redis,
+    /// A file on this computer; no server.
+    Sqlite,
 }
 
 impl DbKind {
-    pub const ALL: [Self; 3] = [Self::Postgres, Self::MongoDb, Self::Redis];
+    pub const ALL: [Self; 4] = [Self::Postgres, Self::MongoDb, Self::Sqlite, Self::Redis];
+
+    /// Whether its console speaks SQL.
+    pub fn is_sql(self) -> bool {
+        matches!(self, Self::Postgres | Self::Sqlite)
+    }
+
+    /// Whether it is reached over the network: a host, a port, a user and
+    /// perhaps a tunnel.
+    pub fn has_server(self) -> bool {
+        self != Self::Sqlite
+    }
+
+    /// Whether the rows of a result can be edited in the grid.
+    pub fn edits_rows(self) -> bool {
+        self != Self::Redis
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Postgres => "PostgreSQL",
             Self::MongoDb => "MongoDB",
             Self::Redis => "Redis",
+            Self::Sqlite => "SQLite",
         }
     }
 
@@ -44,13 +63,14 @@ impl DbKind {
             Self::Postgres => 5432,
             Self::MongoDb => 27017,
             Self::Redis => 6379,
+            Self::Sqlite => 0,
         }
     }
 
     /// The extension a console of this kind is saved with.
     pub fn console_extension(self) -> &'static str {
         match self {
-            Self::Postgres => "sql",
+            Self::Postgres | Self::Sqlite => "sql",
             Self::MongoDb => "js",
             Self::Redis => "redis",
         }
@@ -59,7 +79,7 @@ impl DbKind {
     /// How a line comment starts in its console language.
     pub fn line_comment(self) -> &'static str {
         match self {
-            Self::Postgres => "--",
+            Self::Postgres | Self::Sqlite => "--",
             Self::MongoDb => "//",
             Self::Redis => "#",
         }
@@ -239,6 +259,7 @@ pub struct DataSource {
     pub kind: DbKind,
     pub host: String,
     pub port: u16,
+    /// The database on the server; for SQLite, the path of the file.
     pub database: String,
     pub user: String,
     /// Keep the password in the OS credential store.
@@ -338,6 +359,12 @@ impl std::fmt::Debug for DataSource {
 }
 
 impl DataSource {
+    /// Whether a password may wait in the credential store. A file has none,
+    /// and asking for one could stop at a prompt of the system's.
+    pub fn keeps_password(&self) -> bool {
+        self.save_password && self.kind.has_server()
+    }
+
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
@@ -361,6 +388,26 @@ impl DataSource {
 
     pub fn is_redis(&self) -> bool {
         self.kind == DbKind::Redis
+    }
+
+    pub fn is_sqlite(&self) -> bool {
+        self.kind == DbKind::Sqlite
+    }
+
+    /// Where it is, for a line of text: `host:port`, the connection string's
+    /// place, or the file.
+    pub fn address(&self) -> String {
+        if self.is_sqlite() {
+            return self.database.clone();
+        }
+        let uri = self.uri.trim();
+        if self.is_mongo() && !uri.is_empty() {
+            // Never the user and password a connection string may hold.
+            let rest = uri.split_once("://").map_or(uri, |(_, rest)| rest);
+            let hosts = rest.split(['/', '?']).next().unwrap_or(rest);
+            return (hosts.rsplit('@').next().unwrap_or(hosts)).to_owned();
+        }
+        format!("{}:{}", self.host, self.port)
     }
 
     /// The same server, user and settings, whatever groups it keeps:
@@ -724,5 +771,23 @@ mod tests {
         let text = std::fs::read_to_string(dir.path().join("datasources.json")).unwrap();
         assert!(text.contains("\"kind\": \"mongodb\""), "{text}");
         assert_eq!(store.load(), vec![source]);
+    }
+
+    #[test]
+    fn a_sqlite_source_is_a_file_without_a_server() {
+        let mut source = DataSource::new_of(DbKind::Sqlite, "local");
+        source.database = "/work/app/dev.db".into();
+        let json = serde_json::to_string(&source).unwrap();
+        assert!(json.contains("\"kind\":\"sqlite\""), "{json}");
+        assert_eq!(source.address(), "/work/app/dev.db");
+        assert!(!source.kind.has_server() && source.kind.is_sql());
+        // Nothing asks the credential store about a file.
+        source.save_password = true;
+        assert!(!source.keeps_password());
+        source.kind = DbKind::Postgres;
+        assert!(source.keeps_password());
+        let mut mongo = DataSource::new_of(DbKind::MongoDb, "m");
+        mongo.uri = "mongodb://u:p%40w@a:1,b:2/shop?x=1".into();
+        assert_eq!(mongo.address(), "a:1,b:2");
     }
 }

@@ -46,6 +46,7 @@ pub(super) fn find(
             }
             let vars = project.env(dir, file);
             let shown = dir.shown(file);
+            from_files(&vars, &dir.path, &shown, &mut candidates);
             from_urls(&vars, &shown, services, &mut candidates);
             from_sets(&vars, &shown, services, &mut candidates);
         }
@@ -72,6 +73,97 @@ pub(super) fn add_shell(found: &mut Vec<FoundDatabase>, home: &Path, existing: &
             missing,
         });
     }
+}
+
+/// A SQLite file a variable names: `DATABASE_URL=file:./dev.db` (Prisma),
+/// `sqlite:///db.sqlite3` (SQLAlchemy), `DB_CONNECTION=sqlite` (Laravel).
+/// Only files that exist count: a migration has not made the others yet.
+fn from_files(vars: &[(String, String)], dir: &Path, file: &str, out: &mut Vec<Candidate>) {
+    let laravel =
+        (vars.iter()).any(|(k, v)| k == "DB_CONNECTION" && v.to_lowercase().starts_with("sqlite"));
+    let mut named = laravel;
+    for (key, value) in vars {
+        let path = match sqlite_path(value) {
+            Some(path) => path,
+            None if laravel && key == "DB_DATABASE" => value.clone(),
+            None => continue,
+        };
+        if laravel && key == "DB_DATABASE" {
+            named = false;
+        }
+        // Prisma resolves the path from its schema's folder.
+        let bases = [dir.to_owned(), dir.join("prisma"), dir.join("database")];
+        let found = bases
+            .iter()
+            .map(|base| base.join(&path))
+            .find(|p| p.is_file());
+        if let Some(found) = found {
+            out.push(sqlite(&found, format!("{file} · {key}")));
+        }
+    }
+    let default = dir.join("database/database.sqlite");
+    if named && default.is_file() {
+        out.push(sqlite(&default, format!("{file} · DB_CONNECTION")));
+    }
+}
+
+/// The file of a SQLite connection string, `None` for anything else.
+fn sqlite_path(url: &str) -> Option<String> {
+    let url = url.trim();
+    let (scheme, rest) = url.split_once(':')?;
+    let scheme = scheme.to_lowercase();
+    let sql = matches!(scheme.split('+').next(), Some("sqlite" | "sqlite3"));
+    // Any program may keep a `file:` address of something else.
+    let ends = |text: &str| {
+        let text = text.to_lowercase();
+        [".db", ".sqlite", ".sqlite3", ".db3"]
+            .iter()
+            .any(|e| text.ends_with(e))
+    };
+    let rest = rest.split('?').next().unwrap_or(rest);
+    if !(sql || scheme == "file" && ends(rest)) {
+        return None;
+    }
+    // `sqlite:///x.db` is relative, `sqlite:////x.db` is not.
+    let path = match rest.strip_prefix("//") {
+        Some(path) if sql => path.strip_prefix('/').unwrap_or(path),
+        Some(path) => path,
+        None => rest,
+    };
+    let path = decode(path);
+    (!path.is_empty() && !path.contains(":memory:")).then_some(path)
+}
+
+fn sqlite(path: &Path, origin: String) -> Candidate {
+    let mut source = DataSource::new_of(DbKind::Sqlite, "");
+    // Without `./` and `..`, so the same file is found once.
+    let path = normalized(path);
+    source.database = path.to_string_lossy().into_owned();
+    let name = (path.file_stem()).map_or("sqlite".into(), |n| n.to_string_lossy().into_owned());
+    Candidate {
+        source,
+        password: None,
+        origin,
+        name,
+        trusted: true,
+        weak: false,
+    }
+}
+
+/// `path` with its `.` and `..` parts resolved by name, symlinks kept.
+fn normalized(path: &Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
 }
 
 /// The parts of a connection URL.
@@ -226,6 +318,8 @@ fn from_urls(
             DbKind::Redis => "redis",
             DbKind::MongoDb => "mongodb",
             DbKind::Postgres => "postgres",
+            // Found by `from_files`.
+            DbKind::Sqlite => continue,
         };
         out.push(Candidate {
             source,
@@ -343,6 +437,7 @@ fn from_service(service: &Service) -> Option<Candidate> {
             service.var("MONGO_INITDB_ROOT_PASSWORD")
         }
         DbKind::Redis => service.var("REDIS_PASSWORD"),
+        DbKind::Sqlite => return None,
     };
     Some(Candidate {
         source,
@@ -374,6 +469,9 @@ fn same_server(a: &DataSource, b: &DataSource) -> bool {
 /// The same server and database; a Redis server is one source whatever
 /// database index each user picks.
 fn same(a: &DataSource, b: &DataSource) -> bool {
+    if a.is_sqlite() && b.is_sqlite() {
+        return crate::db::sqlite::file_path(a) == crate::db::sqlite::file_path(b);
+    }
     same_server(a, b) && (a.kind == DbKind::Redis || a.database.eq_ignore_ascii_case(&b.database))
 }
 
@@ -397,7 +495,7 @@ fn missing(source: &DataSource, password: Option<&str>, trusted: bool) -> Vec<Mi
                 missing.push(Missing::Password);
             }
         }
-        DbKind::Redis => {}
+        DbKind::Redis | DbKind::Sqlite => {}
     }
     missing
 }
@@ -421,7 +519,9 @@ fn finish(
     let mut names: Vec<String> = existing.iter().map(|e| e.name.to_lowercase()).collect();
     kept.into_iter()
         .map(|mut c| {
-            let base = if c.source.database.is_empty() || c.source.kind == DbKind::Redis {
+            let base = if c.source.database.is_empty()
+                || matches!(c.source.kind, DbKind::Redis | DbKind::Sqlite)
+            {
                 c.name.clone()
             } else {
                 c.source.database.clone()
