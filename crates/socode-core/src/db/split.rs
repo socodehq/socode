@@ -2,6 +2,9 @@
 //! strings and identifiers, comments and PostgreSQL dollar quoting.
 //! Offsets are byte offsets into the script.
 
+use super::lexer::{lex_for, Kind, Token};
+use super::source::DbKind;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Statement {
     /// Byte range of the statement text (surrounding whitespace trimmed, `;` excluded).
@@ -105,6 +108,53 @@ pub fn split(text: &str) -> Vec<Statement> {
     out
 }
 
+/// [`split`] for a server of `kind`. In SQLite a `CREATE TRIGGER` holds
+/// statements of its own: it ends at the `;` after the `END` that follows one.
+pub fn split_for(kind: DbKind, text: &str) -> Vec<Statement> {
+    if kind != DbKind::Sqlite {
+        return split(text);
+    }
+    let tokens = lex_for(kind, text).tokens;
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (at, token) in tokens.iter().enumerate() {
+        let ends = token.kind == Kind::Punct && token.text == ";";
+        if ends && at > start {
+            let own = &tokens[start..at];
+            let closed = own.len() > 1
+                && own[own.len() - 1].upper == "END"
+                && own[own.len() - 2].text == ";";
+            if creates_trigger(own) && !closed {
+                continue;
+            }
+            out.push(statement(text, own));
+        }
+        if ends {
+            start = at + 1;
+        }
+    }
+    if start < tokens.len() {
+        out.push(statement(text, &tokens[start..]));
+    }
+    out
+}
+
+fn statement(text: &str, tokens: &[Token]) -> Statement {
+    let (from, to) = (tokens[0].from, tokens[tokens.len() - 1].to);
+    Statement {
+        from,
+        to,
+        text: text[from..to].to_owned(),
+    }
+}
+
+pub(super) fn creates_trigger(tokens: &[Token]) -> bool {
+    let mut words = (tokens.iter())
+        .map(|t| t.upper.as_str())
+        .filter(|w| !matches!(*w, "TEMP" | "TEMPORARY"));
+    words.next() == Some("CREATE") && words.next() == Some("TRIGGER")
+}
+
 /// End (exclusive) of a dollar-quote opener (`$$` or `$tag$`) at `at`.
 fn dollar_tag(bytes: &[u8], at: usize) -> Option<usize> {
     // `$1` parameters and identifiers like `a$b` are not openers.
@@ -123,7 +173,12 @@ fn dollar_tag(bytes: &[u8], at: usize) -> Option<usize> {
 
 /// The statement the cursor (a byte offset) is in or right after, for "run at cursor".
 pub fn at_cursor(text: &str, cursor: usize) -> Option<Statement> {
-    let all = split(text);
+    at_cursor_for(DbKind::Postgres, text, cursor)
+}
+
+/// [`at_cursor`] for a server of `kind`.
+pub fn at_cursor_for(kind: DbKind, text: &str, cursor: usize) -> Option<Statement> {
+    let all = split_for(kind, text);
     all.iter()
         .find(|s| cursor >= s.from && cursor <= s.to + 1)
         .or_else(|| all.iter().rev().find(|s| s.to < cursor))
@@ -185,5 +240,22 @@ mod tests {
         assert_eq!(at_cursor(sql, 12).unwrap().text, "select 2");
         assert_eq!(at_cursor(sql, sql.len()).unwrap().text, "select 2");
         assert!(at_cursor("  ", 1).is_none());
+    }
+
+    #[test]
+    fn a_sqlite_trigger_is_one_statement() {
+        let trigger = "create temp trigger t after insert on a begin \
+                       update b set n = case when n > 1 then 2 else 3 end; \
+                       insert into [x;y] values (';'); end";
+        let sql = format!("select 1;; -- note;\n{trigger}; select `;` /* a /* b */; select 2");
+        let found: Vec<String> = (split_for(DbKind::Sqlite, &sql).into_iter())
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(found, ["select 1", trigger, "select `;`", "select 2"]);
+        assert!(split_for(DbKind::Sqlite, "-- nothing\n;").is_empty());
+        assert_eq!(
+            at_cursor_for(DbKind::Sqlite, &sql, 60).unwrap().text,
+            trigger
+        );
     }
 }

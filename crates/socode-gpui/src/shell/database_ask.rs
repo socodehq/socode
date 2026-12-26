@@ -6,7 +6,7 @@
 //! Neither has a keyboard shortcut to allow: a keystroke meant for the
 //! composer must never run a statement. Escape refuses.
 use super::*;
-use socode_core::db::{DbKind, format};
+use socode_core::db::format;
 use socode_core::db_bridge::{self, Ask, AskEvent, AskKind};
 
 /// The longest statement shown whole; a longer one is cut, and says so.
@@ -26,8 +26,8 @@ impl PendingAsk {
         let text = ask.statement.as_deref().map(|statement| {
             let statement = statement.trim();
             let mut text = match ask.source_kind {
-                DbKind::Postgres => format::formatted(statement),
-                DbKind::MongoDb | DbKind::Redis => statement.to_owned(),
+                kind if kind.is_sql() => format::formatted_for(kind, statement),
+                _ => statement.to_owned(),
             };
             if text.len() > MAX_SHOWN_CHARS {
                 let mut end = MAX_SHOWN_CHARS;
@@ -41,9 +41,10 @@ impl PendingAsk {
         });
         let lines = text
             .map(|text| {
-                let tag = match ask.source_kind {
-                    DbKind::Postgres => "sql",
-                    DbKind::MongoDb | DbKind::Redis => "js",
+                let tag = if ask.source_kind.is_sql() {
+                    "sql"
+                } else {
+                    "js"
                 };
                 let mut highlighter = crate::syntax::LineHighlighter::new(None, Some(tag));
                 text.lines()

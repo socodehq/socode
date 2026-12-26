@@ -452,7 +452,10 @@ impl Shell {
         for source in &sources {
             let status = self.source_status(source, cx);
             let stats = self.db_footer.stats.get(&source.id);
-            let mut detail = vec![status.text(), format!(":{}", source.port)];
+            let mut detail = vec![status.text()];
+            if source.kind.has_server() {
+                detail.push(format!(":{}", source.port));
+            }
             if let Some(stats) = stats.filter(|s| s.calls > 0) {
                 detail.push(format!(
                     "{} agent call{}",

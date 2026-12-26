@@ -1845,7 +1845,7 @@ export interface BrowserEvalResult {
 
 export interface DbSource {
   name: string;
-  kind: "postgres" | "mongodb" | (string & {});
+  kind: "postgres" | "mongodb" | "sqlite" | (string & {});
   /** What the user allows agents and plugins: `read` or `write`. */
   access: "read" | "write";
 }

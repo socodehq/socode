@@ -84,6 +84,15 @@ fn field(label: &'static str, cx: &mut Context<SourceDialog>) -> Entity<Input> {
     })
 }
 
+/// What an empty database field shows.
+fn database_hint(kind: DbKind) -> &'static str {
+    if kind.has_server() {
+        "Database"
+    } else {
+        "/path/to/file.db"
+    }
+}
+
 fn set(input: &Entity<Input>, text: &str, cx: &mut Context<SourceDialog>) {
     let text = text.to_owned();
     input.update(cx, |input, cx| input.set_text(text, cx));
@@ -100,7 +109,7 @@ impl SourceDialog {
         let name = field("Name", cx);
         let host = field("Host", cx);
         let port = field("Port", cx);
-        let database = field("Database", cx);
+        let database = field(database_hint(source.kind), cx);
         let user = field("User", cx);
         let password = field("Password", cx);
         let comment = field("Comment", cx);
@@ -203,13 +212,16 @@ impl SourceDialog {
     }
 
     /// The source as the fields describe it, or why it is not valid yet.
-    fn collect(&self, cx: &Context<Self>) -> Result<DataSource, &'static str> {
+    pub(super) fn collect(&self, cx: &Context<Self>) -> Result<DataSource, &'static str> {
         let mut source = self.source.clone();
         source.name = Self::text(&self.name, cx);
         source.host = Self::text(&self.host, cx);
         source.database = Self::text(&self.database, cx);
         source.user = Self::text(&self.user, cx);
         source.comment = Self::text(&self.comment, cx);
+        if source.is_sqlite() {
+            return Self::file_source(source);
+        }
         let mongo = source.kind == DbKind::MongoDb;
         source.uri = if mongo {
             Self::text(&self.uri, cx)
@@ -311,14 +323,127 @@ impl SourceDialog {
         Ok(source)
     }
 
-    /// Switches a new source between PostgreSQL and MongoDB; a port left
-    /// at one kind's default moves to the other's.
-    fn set_kind(&mut self, kind: DbKind, cx: &mut Context<Self>) {
+    /// A SQLite source: its file, and nothing a server has.
+    fn file_source(mut source: DataSource) -> Result<DataSource, &'static str> {
+        if source.database.is_empty() {
+            return Err("Choose the SQLite file");
+        }
+        if !socode_core::db::sqlite::file_path(&source).is_absolute() {
+            return Err("Enter the file's full path");
+        }
+        // A path that was typed names the source as a chosen file does.
+        if source.name.is_empty()
+            && let Some(stem) = std::path::Path::new(&source.database).file_stem()
+        {
+            source.name = stem.to_string_lossy().into_owned();
+        }
+        source.save_password = false;
+        source.host.clear();
+        source.user.clear();
+        source.uri.clear();
+        source.auth_source.clear();
+        source.key_separator.clear();
+        source.port = source.kind.default_port();
+        source.tunnel = None;
+        source.tls = false;
+        Ok(source)
+    }
+
+    /// Takes `path` as the source's file, and its name when none was given.
+    pub(super) fn use_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        set(&self.database, &path.to_string_lossy(), cx);
+        if Self::text(&self.name, cx).is_empty()
+            && let Some(stem) = path.file_stem()
+        {
+            set(&self.name, &stem.to_string_lossy(), cx);
+        }
+        self.test = Test::Idle;
+        cx.notify();
+    }
+
+    fn choose_file(&mut self, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        self.task = Some(cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picker.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| this.use_file(&path, cx));
+            }
+        }));
+    }
+
+    /// Asks where to make a new, empty database.
+    fn new_file(&mut self, cx: &mut Context<Self>) {
+        let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, Into::into);
+        let picker = cx.prompt_for_new_path(&home, Some("database.sqlite"));
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = picker.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| this.make_file(&path, cx));
+        }));
+    }
+
+    /// Makes an empty file, which SQLite takes as an empty database. One
+    /// that is there already is never replaced.
+    pub(super) fn make_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        match std::fs::File::create_new(path) {
+            Ok(_) => {
+                self.use_file(path, cx);
+                // There is nothing in it to protect yet.
+                self.source.read_only = false;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.test = Test::Failed(
+                    "That file exists already: use Choose… to open it, or pick another name".into(),
+                );
+            }
+            Err(error) => self.test = Test::Failed(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    /// The file field with its two buttons.
+    fn file_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .items_end()
+            .gap(px(8.))
+            .child(Self::labeled("File", &self.database, None))
+            .child(
+                crate::project_settings::button("database-choose-file", "Choose…")
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx))),
+            )
+            .child(
+                crate::project_settings::button("database-new-file", "New…")
+                    .on_click(cx.listener(|this, _, _, cx| this.new_file(cx))),
+            )
+            .into_any_element()
+    }
+
+    /// Switches a new source to another kind; a port left at one kind's
+    /// default moves to the other's.
+    pub(super) fn set_kind(&mut self, kind: DbKind, cx: &mut Context<Self>) {
         if self.source.kind == kind {
             return;
         }
         let old = self.source.kind;
         self.source.kind = kind;
+        // A file's path is no database's name, nor the other way round.
+        if old.has_server() != kind.has_server() {
+            set(&self.database, "", cx);
+        }
+        self.database.update(cx, |input, cx| {
+            input.set_placeholder(database_hint(kind), cx);
+        });
+        if !kind.has_server() {
+            self.source.tunnel = None;
+        }
         let port = Self::text(&self.port, cx);
         if port.is_empty() || port == old.default_port().to_string() {
             set(&self.port, &kind.default_port().to_string(), cx);
@@ -327,7 +452,7 @@ impl SourceDialog {
         cx.notify();
     }
 
-    /// The PostgreSQL / MongoDB choice, for a source being made.
+    /// The kinds to choose from, for a source being made.
     fn kind_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.source.kind;
         div()
@@ -734,6 +859,7 @@ impl gpui::Render for SourceDialog {
         };
         let mongo = self.source.kind == DbKind::MongoDb;
         let redis = self.source.kind == DbKind::Redis;
+        let file = self.source.is_sqlite();
         let title: SharedString = if self.editing {
             format!("Edit {} data source", self.source.kind.label()).into()
         } else {
@@ -754,29 +880,33 @@ impl gpui::Render for SourceDialog {
                     None,
                 ))
             })
-            .child(
-                div()
-                    .flex()
-                    .gap(px(10.))
-                    .child(Self::labeled("Host", &self.host, None))
-                    .child(Self::labeled("Port", &self.port, Some(90.))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(10.))
-                    .child(Self::labeled("User", &self.user, None))
-                    .child(Self::labeled(
-                        if self.has_saved_password {
-                            "Password (saved — leave empty to keep)"
-                        } else {
-                            "Password"
-                        },
-                        &self.password,
-                        None,
-                    )),
-            )
-            .child(if mongo {
+            .when(!file, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(Self::labeled("Host", &self.host, None))
+                        .child(Self::labeled("Port", &self.port, Some(90.))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(Self::labeled("User", &self.user, None))
+                        .child(Self::labeled(
+                            if self.has_saved_password {
+                                "Password (saved — leave empty to keep)"
+                            } else {
+                                "Password"
+                            },
+                            &self.password,
+                            None,
+                        )),
+                )
+            })
+            .child(if file {
+                self.file_row(cx)
+            } else if mongo {
                 div()
                     .flex()
                     .gap(px(10.))
@@ -806,8 +936,10 @@ impl gpui::Render for SourceDialog {
                 Self::labeled("Database", &self.database, None)
             })
             .child(Self::labeled("Comment", &self.comment, None))
-            .child(self.tunnel_row(cx))
-            .children(self.tunnel_fields(cx))
+            .when(!file, |d| {
+                d.child(self.tunnel_row(cx))
+                    .children(self.tunnel_fields(cx))
+            })
             // Agents cannot use Redis sources yet (docs/native/redis.md).
             .when(!redis, |d| d.child(self.agents_row(cx)))
             .children(self.projects_row(cx))
@@ -815,13 +947,15 @@ impl gpui::Render for SourceDialog {
                 div()
                     .flex()
                     .gap(px(20.))
-                    .child(Self::switch(
-                        "database-save-password",
-                        "Save password",
-                        self.source.save_password,
-                        cx,
-                        |s| s.save_password = !s.save_password,
-                    ))
+                    .when(!file, |d| {
+                        d.child(Self::switch(
+                            "database-save-password",
+                            "Save password",
+                            self.source.save_password,
+                            cx,
+                            |s| s.save_password = !s.save_password,
+                        ))
+                    })
                     .child(Self::switch(
                         "database-read-only",
                         "Read-only",

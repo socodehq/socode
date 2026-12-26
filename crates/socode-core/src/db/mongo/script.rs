@@ -7,6 +7,7 @@
 //! or a comma, and the next line does not continue a call chain with `.`.
 
 use crate::db::analysis::Impact;
+use crate::db::params::Param;
 use crate::db::split::Statement;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -235,9 +236,42 @@ pub fn at_cursor(text: &str, cursor: usize) -> Option<Statement> {
 /// `text` with string contents and comments blanked out, the same length.
 fn code_only(text: &str) -> String {
     let class = classes(text);
-    text.char_indices()
-        .map(|(i, c)| if class[i] == Class::Opaque { ' ' } else { c })
-        .collect()
+    let mut out = String::with_capacity(text.len());
+    for (i, c) in text.char_indices() {
+        if class[i] == Class::Opaque {
+            out.extend(std::iter::repeat_n(' ', c.len_utf8()));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The `{{name}}` parameters of `text`, outside strings and comments. Two
+/// opening braces are never valid where a value goes, so nothing is taken
+/// from the script's own syntax.
+pub fn params(text: &str) -> Vec<Param> {
+    let code = code_only(text);
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(open) = code[at..].find("{{").map(|n| at + n) {
+        at = open + 2;
+        let Some(close) = code[at..].find("}}").map(|n| at + n) else {
+            break;
+        };
+        let name = code[at..close].trim();
+        let named = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if named {
+            out.push(Param {
+                name: format!("{{{{{name}}}}}"),
+                from: open,
+                to: close + 2,
+            });
+            at = close + 2;
+        }
+    }
+    out
 }
 
 /// Methods that change data, indexes or collections.

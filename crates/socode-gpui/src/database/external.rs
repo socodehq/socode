@@ -171,7 +171,7 @@ impl DatabaseView {
         let comment = self.kind_of(source).line_comment();
         let time = chrono::Local::now().format("%H:%M:%S");
         let mut text = format!("{comment} {tool} · {time}\n{}", statement.trim());
-        if self.kind_of(source) == DbKind::Postgres && !text.ends_with(';') {
+        if self.kind_of(source).is_sql() && !text.ends_with(';') {
             text.push(';');
         }
         self.append_to_console(ix, &text, cx);

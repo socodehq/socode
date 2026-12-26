@@ -493,6 +493,72 @@ fn statement_collection(statement: &str, db: &str) -> Option<(String, String)> {
         .then_some((database, name))
 }
 
+/// The collection named at byte `at` of `text`, as the catalog knows it:
+/// (database, collection, kind). A name counts after `db.`, in
+/// `getCollection("…")`, and where a stage names one (`from: "orders"`).
+pub(super) fn collection_at(
+    catalog: &Catalog,
+    default_db: &str,
+    text: &str,
+    at: usize,
+) -> Option<(String, String, TableKind)> {
+    if at >= text.len() || !text.is_char_boundary(at) {
+        return None;
+    }
+    let token = analyse(text)
+        .tokens
+        .into_iter()
+        .find(|t| t.from <= at && at < t.to);
+    if token.as_ref().is_some_and(|t| t.kind == COMMENT) {
+        return None;
+    }
+    let statement = socode_core::db::mongo::script::at_cursor(text, at)
+        .filter(|s| s.from <= at)
+        .map_or(0, |s| s.from);
+    let database = |before: &str| {
+        // The database the call before the name chose.
+        let sibling = (before.rfind("getSiblingDB("))
+            .and_then(|i| quoted(&before[i + "getSiblingDB(".len()..]));
+        sibling.unwrap_or_else(|| current_db(text, at, default_db).to_owned())
+    };
+    let known = |db: String, name: &str| {
+        let (kind, _) = catalog.schemas.get(&db)?.get(name)?;
+        Some((db, name.to_owned(), *kind))
+    };
+    let literal = token.filter(|t| text[t.from..].starts_with(['"', '\'', '`']));
+    if let Some(token) = literal {
+        let name = text[token.from..token.to].trim_matches(['"', '\'', '`']);
+        let before = text[statement.min(token.from)..token.from].trim_end();
+        let named = before.ends_with("getCollection(")
+            || (before.strip_suffix(':')).is_some_and(|before| {
+                let key = before.trim_end().trim_end_matches(['"', '\'']);
+                let key = key.rsplit(|c| !is_word(c)).next().unwrap_or(key);
+                matches!(
+                    key,
+                    "from" | "coll" | "into" | "$out" | "$merge" | "$unionWith"
+                )
+            });
+        return named.then(|| known(database(before), name))?;
+    }
+    let from = (text[..at].char_indices().rev())
+        .take_while(|(_, c)| is_word(*c))
+        .last()
+        .map_or(at, |(i, _)| i);
+    let to = (text[at..].find(|c| !is_word(c))).map_or(text.len(), |n| at + n);
+    let before = &text[statement.min(from)..from];
+    let call = before.strip_suffix('.')?;
+    let on_database = call.ends_with("db")
+        && !call[..call.len() - 2].ends_with(|c| is_word(c) || c == '.')
+        || call.ends_with(')')
+            && call
+                .rfind("getSiblingDB(")
+                .is_some_and(|i| !call[i..call.len() - 1].contains(')'));
+    if !on_database || from == to {
+        return None;
+    }
+    known(database(before), &text[from..to])
+}
+
 /// The text of a string literal at the start of `text`.
 fn quoted(text: &str) -> Option<String> {
     let text = text.trim_start();
@@ -794,6 +860,44 @@ mod tests {
             entry("shop", "stats", ""),
             entry("logs", "events", ""),
         ])
+    }
+
+    #[test]
+    fn a_collections_name_is_found_where_it_names_one() {
+        let catalog = catalog();
+        let (db, tables) = (catalog.schemas.iter())
+            .find(|(_, tables)| !tables.is_empty())
+            .unwrap();
+        let name = tables.keys().find(|n| plain_identifier(n)).unwrap();
+        let at = |text: &str, default: &str| {
+            let at = text.find(name.as_str()).unwrap() + 1;
+            collection_at(&catalog, default, text, at).map(|(d, n, _)| (d, n))
+        };
+        let found = Some((db.clone(), name.clone()));
+        for text in [
+            format!("db.{name}.find()"),
+            format!("const x = 1;\ndb.{name}"),
+            format!("db.getCollection('{name}').find()"),
+            format!("db.other.aggregate([{{ $lookup: {{ from: \"{name}\" }} }}])"),
+            format!("db.other.aggregate([{{ '$out': '{name}' }}])"),
+        ] {
+            assert_eq!(at(&text, db), found, "{text}");
+        }
+        for text in [
+            format!("db.getSiblingDB('{db}').{name}.find()"),
+            format!("db.getSiblingDB(\"{db}\").getCollection(\"{name}\")"),
+            format!("use {db}\ndb.{name}.find()"),
+        ] {
+            assert_eq!(at(&text, "elsewhere"), found, "{text}");
+        }
+        for text in [
+            format!("// db.{name}"),
+            format!("db.other.find({{ a: '{name}' }})"),
+            format!("db.other.{name}"),
+            format!("mydb.{name}"),
+        ] {
+            assert_eq!(at(&text, db), None, "{text}");
+        }
     }
 
     fn labels(text: &str) -> Vec<String> {

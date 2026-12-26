@@ -1,6 +1,7 @@
-//! PostgreSQL query plans as a tree: what `EXPLAIN (FORMAT JSON)` returns,
+//! Query plans as a tree: what PostgreSQL's `EXPLAIN (FORMAT JSON)` returns,
 //! parsed into nodes, with each node's own share of the work and the plan
-//! written out as `EXPLAIN` writes it in text.
+//! written out as `EXPLAIN` writes it in text. SQLite and MongoDB build the
+//! same tree in their own modules, without what their servers do not say.
 
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -47,6 +48,13 @@ pub struct Plan {
     pub execution_ms: Option<f64>,
     /// Whether the statement ran (Analyze).
     pub analyzed: bool,
+    /// Whether the server estimates each step's cost and rows (PostgreSQL).
+    pub costs: bool,
+    /// Whether Analyze measures each step, not only the whole (not SQLite).
+    pub step_times: bool,
+    /// The server's own answer, which "Text" shows instead of the tree
+    /// written out (MongoDB's JSON).
+    pub raw: Option<String>,
 }
 
 /// A node as a row of the tree.
@@ -104,19 +112,23 @@ impl Plan {
             planning_ms: top.get("Planning Time").and_then(Value::as_f64),
             execution_ms: top.get("Execution Time").and_then(Value::as_f64),
             analyzed,
+            costs: true,
+            step_times: analyzed,
+            raw: None,
         })
     }
 
     /// The rows of the tree in reading order, leaving out what is under the
     /// nodes in `collapsed`.
     pub fn rows(&self, collapsed: &HashSet<usize>) -> Vec<PlanRow<'_>> {
-        let whole = if self.analyzed {
+        let analyzed = self.step_times;
+        let whole = if analyzed {
             time(&self.root)
         } else {
             self.root.total_cost
         };
         let mut rows = Vec::new();
-        walk(&self.root, 0, whole, self.analyzed, collapsed, &mut rows);
+        walk(&self.root, 0, whole, analyzed, collapsed, &mut rows);
         rows
     }
 
@@ -130,8 +142,11 @@ impl Plan {
 
     /// The plan as `EXPLAIN` writes it in text.
     pub fn text(&self) -> String {
+        if let Some(raw) = &self.raw {
+            return raw.clone();
+        }
         let mut out = String::new();
-        text_of(&self.root, 0, &mut out);
+        text_of(&self.root, 0, self.costs, &mut out);
         if let Some(ms) = self.planning_ms {
             out.push_str(&format!("Planning Time: {ms:.3} ms\n"));
         }
@@ -144,6 +159,26 @@ impl Plan {
 }
 
 impl PlanNode {
+    /// A step named `operation`, numbered `next`, with nothing said of it yet.
+    pub(super) fn named(next: &mut usize, operation: String) -> Self {
+        let id = *next;
+        *next += 1;
+        Self {
+            id,
+            node_type: operation.clone(),
+            operation,
+            target: None,
+            subplan: None,
+            startup_cost: 0.,
+            total_cost: 0.,
+            plan_rows: 0.,
+            plan_width: 0,
+            actual: None,
+            details: Vec::new(),
+            children: Vec::new(),
+        }
+    }
+
     /// What a text plan says for its cost and size.
     pub fn estimate(&self) -> String {
         format!(
@@ -209,7 +244,7 @@ fn walk<'a>(
     }
 }
 
-fn text_of(node: &PlanNode, depth: usize, out: &mut String) {
+fn text_of(node: &PlanNode, depth: usize, costs: bool, out: &mut String) {
     let pad = |n: usize| " ".repeat(n);
     let (head, body) = if depth == 0 {
         (String::new(), pad(2))
@@ -222,7 +257,10 @@ fn text_of(node: &PlanNode, depth: usize, out: &mut String) {
             pad((6 * depth).saturating_sub(4))
         ));
     }
-    out.push_str(&format!("{head}{}  {}", node.title(), node.estimate()));
+    out.push_str(&format!("{head}{}", node.title()));
+    if costs {
+        out.push_str(&format!("  {}", node.estimate()));
+    }
     match node.actual {
         Some(a) if a.loops == 0. => out.push_str(" (never executed)"),
         Some(a) => out.push_str(&format!(
@@ -239,7 +277,7 @@ fn text_of(node: &PlanNode, depth: usize, out: &mut String) {
         out.push_str(&format!("{body}{label}: {value}\n"));
     }
     for child in &node.children {
-        text_of(child, depth + 1, out);
+        text_of(child, depth + 1, costs, out);
     }
 }
 
