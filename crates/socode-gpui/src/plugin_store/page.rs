@@ -95,12 +95,17 @@ impl PluginsView {
     }
 
     pub(super) fn back(&self, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
-        let label = match self.from {
+        let place = match self.place {
+            Place::Monitor => Place::Installed,
+            _ => self.from.clone(),
+        };
+        let label = match place {
             Place::Installed => "Installed",
             Place::Updates => "Updates",
+            Place::Monitor => "Plugin monitor",
             _ => "All plugins",
         };
-        let (place, ink) = (self.from.clone(), *ink);
+        let ink = *ink;
         div()
             .min_w_0()
             .child(

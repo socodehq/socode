@@ -941,6 +941,7 @@ impl Shell {
             state.plugin_notice.read(cx).is_visible(),
             state.git_notice.read(cx).is_visible(),
             crate::notifications::tools_notice::visible(cx).is_some(),
+            crate::plugin_control::visible(cx).is_some(),
             state.chats_imported.read(cx).is_visible(),
             state.database_sent.read(cx).is_visible(),
             state.browser_grab.read(cx).is_visible(),
@@ -1036,6 +1037,7 @@ impl Shell {
             .when(state.git_notice.read(cx).is_visible(), |stack| {
                 stack.child(state.git_notice.clone())
             })
+            .children(crate::plugin_control::visible(cx))
             .when_some(
                 crate::notifications::tools_notice::visible(cx),
                 |stack, notice| stack.child(notice),

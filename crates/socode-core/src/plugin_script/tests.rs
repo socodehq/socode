@@ -552,3 +552,38 @@ fn hooks_tools_services_providers_and_panels_are_served() {
     assert_eq!(missing.code, ErrorCode::UnknownMethod);
     worker.stop();
 }
+
+#[test]
+fn a_script_tells_what_it_uses_without_its_code_knowing() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = plugin(
+        dir.path(),
+        "a.usage",
+        &["fill"],
+        r#"const kept = [];
+           export default function activate(socode) {
+             socode.commands.handle("fill", () => {
+               for (let i = 0; i < 20000; i++) kept.push({ i, text: "row " + i });
+               return {};
+             });
+           }"#,
+        "",
+    );
+    let worker = start(&spec, Arc::new(TestHost::default())).unwrap();
+    let before = worker.script_usage().unwrap();
+    assert!(before.memory_bytes > 0, "{before:?}");
+    invoke(&worker, "fill").unwrap();
+    let after = worker.script_usage().unwrap();
+    assert!(
+        after.memory_bytes > before.memory_bytes + 500_000,
+        "{before:?} {after:?}"
+    );
+    #[cfg(unix)]
+    assert!(after.cpu_ns > before.cpu_ns, "{before:?} {after:?}");
+    // Being measured is not the plugin's work; the command is.
+    let stats = crate::plugin_stats::of("a.usage", Instant::now());
+    assert_eq!(stats.calls, 1);
+    assert_eq!(stats.slowest.unwrap().1, "command.invoke");
+    assert!(stats.start.is_some());
+    worker.stop();
+}

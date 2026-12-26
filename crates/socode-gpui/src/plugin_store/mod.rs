@@ -7,6 +7,7 @@ mod account;
 mod discover;
 pub(crate) mod installed;
 pub(crate) mod links;
+mod monitor;
 mod page;
 pub(crate) mod parts;
 mod ratings;
@@ -63,6 +64,8 @@ pub(super) enum Place {
     Discover,
     Installed,
     Updates,
+    /// What installed plugins use, behind Installed.
+    Monitor,
     Plugin(String),
 }
 
@@ -155,6 +158,8 @@ pub(crate) struct PluginsView {
     fields: HashMap<String, Entity<Input>>,
     /// The rating being written.
     draft: Option<ratings::Draft>,
+    /// Measures while the plugin monitor is open.
+    monitor: Option<monitor::Monitor>,
     toast: Option<Toast>,
     _subscriptions: Vec<Subscription>,
 }
@@ -210,6 +215,7 @@ impl PluginsView {
             expanded: None,
             fields: HashMap::new(),
             draft: None,
+            monitor: None,
             toast: None,
             _subscriptions: subscriptions,
         }
@@ -221,6 +227,9 @@ impl PluginsView {
                 self.from = self.place.clone();
             }
             self.tab = Tab::Overview;
+        }
+        if place != Place::Monitor {
+            self.monitor = None;
         }
         self.place = place;
         self.menu = None;
@@ -520,15 +529,7 @@ impl PluginsView {
     }
 
     fn report(&mut self, key: &str, cx: &mut Context<Self>) {
-        let store = cx.try_global::<Store>();
-        let summary = store.and_then(|s| s.summary(key));
-        let version = state::installed(key, cx)
-            .and_then(|p| p.manifest())
-            .map(|m| m.version.clone())
-            .or_else(|| summary.map(|s| s.version.clone()))
-            .unwrap_or_default();
-        let listed = summary.is_some();
-        cx.open_url(&state::report_url(key, &version, listed));
+        report(key, cx);
     }
 
     /// Content width inside the margins, and whether it is one column.
@@ -542,7 +543,8 @@ impl PluginsView {
     /// The bar over every page: Discover, Installed and Updates in the middle,
     /// and on a plugin's page the way back at its start.
     fn bar(&self, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
-        let back = matches!(self.place, Place::Plugin(_)).then(|| self.back(ink, cx));
+        let back =
+            matches!(self.place, Place::Plugin(_) | Place::Monitor).then(|| self.back(ink, cx));
         div()
             .w_full()
             .h(px(52.))
@@ -564,8 +566,11 @@ impl PluginsView {
         let here = match &self.place {
             Place::Plugin(_) => &self.from,
             place => place,
-        }
-        .clone();
+        };
+        let here = match here {
+            Place::Monitor => Place::Installed,
+            place => place.clone(),
+        };
         let ink = *ink;
         div()
             .id("plugins-sections")
@@ -712,6 +717,18 @@ impl PluginsView {
     }
 }
 
+/// Opens the form that tells the reviewers about a plugin.
+pub(crate) fn report(key: &str, cx: &mut App) {
+    let summary = (cx.try_global::<Store>()).and_then(|s| s.summary(key));
+    let version = state::installed(key, cx)
+        .and_then(|p| p.manifest())
+        .map(|m| m.version.clone())
+        .or_else(|| summary.map(|s| s.version.clone()))
+        .unwrap_or_default();
+    let listed = summary.is_some();
+    cx.open_url(&state::report_url(key, &version, listed));
+}
+
 /// A count in the accent colour.
 fn badge(count: usize, ink: &Ink) -> impl IntoElement {
     div()
@@ -774,6 +791,7 @@ impl Render for PluginsView {
             Place::Discover => self.discover(&ink, window, cx),
             Place::Installed => self.installed(&ink, window, cx),
             Place::Updates => self.updates(&ink, window, cx),
+            Place::Monitor => self.monitor_page(&ink, cx),
             Place::Plugin(key) => self.plugin_page(&key, &ink, window, cx),
         };
         let measured = self.width.clone();

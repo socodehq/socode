@@ -26,6 +26,20 @@ use crate::code::wire;
 /// Frames waiting for one plugin; further requests are refused with
 /// `rate_limited`.
 pub const PENDING: usize = 256;
+/// The app's own request for [`ScriptUsage`]: answered beside the plugin's
+/// code, which never sees it.
+pub const USAGE: &str = "host.usage";
+
+/// What one plugin uses inside `plugin-host`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptUsage {
+    /// Its QuickJS heap.
+    pub memory_bytes: u64,
+    /// CPU time its thread has used so far.
+    pub cpu_ns: u64,
+}
+
 /// Thread stack of a plugin (QuickJS's own stack is 1 MiB of it).
 const THREAD_STACK: usize = 8 * 1024 * 1024;
 

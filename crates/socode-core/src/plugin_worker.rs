@@ -28,6 +28,7 @@ use socode_plugins::Tier;
 
 use crate::code::wire;
 use crate::plugin_rate::{Calls, Load, Meter, CALLS_RETRY_MS};
+use crate::plugin_script::{self as script, ScriptUsage};
 
 /// How long `init` may take.
 pub const INIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -306,6 +307,7 @@ impl Inner {
 
     /// Counts a dropped event or log, noting it in the log once a window.
     fn drop_over_budget(&self) {
+        crate::plugin_stats::limited(&self.key);
         let note = self
             .rate
             .lock()
@@ -381,8 +383,9 @@ fn unavailable() -> WireError {
     WireError::new(ErrorCode::Unavailable, "The plugin is not running.")
 }
 
-/// The answer to a worker call refused for its budget.
-fn rate_limited(id: u64, message: &str, retry_after_ms: u64) -> Message {
+/// The answer to a call of `key`'s worker refused for its budget.
+fn rate_limited(key: &str, id: u64, message: &str, retry_after_ms: u64) -> Message {
+    crate::plugin_stats::limited(key);
     let mut error = WireError::new(ErrorCode::RateLimited, message);
     error.retry_after_ms = Some(retry_after_ms);
     Message::err(id, error)
@@ -405,6 +408,7 @@ impl Worker {
         app_env: &HashMap<String, String>,
         host: Arc<dyn Host>,
     ) -> Result<Worker, String> {
+        let begun = Instant::now();
         std::fs::create_dir_all(&spec.data_dir).map_err(|e| e.to_string())?;
         let script = spec.manifest.execution == Tier::Script;
         let inner = if script {
@@ -460,7 +464,19 @@ impl Worker {
                 spec.manifest.name
             ));
         }
+        crate::plugin_stats::started(&spec.key, begun.elapsed());
         Ok(worker)
+    }
+
+    /// What a `script` plugin uses now, asked of its `plugin-host`; a
+    /// `native` one's use is `plugin_limits::usage`. Blocks for up to a
+    /// second.
+    pub fn script_usage(&self) -> Option<ScriptUsage> {
+        let Link::Shared(_) = &self.inner.link else {
+            return None;
+        };
+        let answer = self.request(script::USAGE, json!({}), Duration::from_secs(1));
+        serde_json::from_value(answer.ok()?).ok()
     }
 
     pub fn key(&self) -> &str {
@@ -506,6 +522,17 @@ impl Worker {
         if !self.alive() {
             return Err(unavailable());
         }
+        let begun = Instant::now();
+        let result = self.ask(method, params, timeout);
+        // Its own work only: not its start, its end or being measured.
+        let answered = !matches!(&result, Err(e) if e.code == ErrorCode::Unavailable);
+        if answered && !["init", "shutdown", script::USAGE].contains(&method) {
+            crate::plugin_stats::answered(self.key(), method, begun.elapsed());
+        }
+        result
+    }
+
+    fn ask(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, WireError> {
         let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
         let (reply, answer) = std::sync::mpsc::channel();
         if let Ok(mut pending) = self.inner.pending.lock() {
@@ -708,6 +735,7 @@ fn dispatch(inner: &Arc<Inner>, host: &Arc<dyn Host>, body_len: usize, message: 
             }
             if let Some(retry_after_ms) = over {
                 let _ = inner.send(rate_limited(
+                    &inner.key,
                     id,
                     "The plugin sent more than 500 messages or 2 MiB a second.",
                     retry_after_ms,
@@ -716,6 +744,7 @@ fn dispatch(inner: &Arc<Inner>, host: &Arc<dyn Host>, body_len: usize, message: 
             }
             let Some(call) = inner.calls.start() else {
                 let _ = inner.send(rate_limited(
+                    &inner.key,
                     id,
                     "The plugin has too many calls running.",
                     CALLS_RETRY_MS,

@@ -299,6 +299,20 @@ impl Shell {
             .update(cx, |view, cx| view.show_installed(cx));
     }
 
+    /// Opens the Plugins screen and runs `then` on it.
+    pub(crate) fn in_plugins(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(
+            &mut crate::plugin_store::PluginsView,
+            &mut Context<crate::plugin_store::PluginsView>,
+        ),
+    ) {
+        self.open_plugins(window, cx);
+        self.ensure_plugins(cx).update(cx, then);
+    }
+
     /// Opens the page a `socode://plugins/…` link names.
     pub(super) fn follow_plugin_link(
         &mut self,

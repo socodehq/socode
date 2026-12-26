@@ -4481,6 +4481,28 @@ pub(crate) struct EmbeddedPage {
     host: Rc<Host<socode_cef::BrowserView>>,
 }
 
+thread_local! {
+    static EMBEDDED: RefCell<Vec<Weak<Host<socode_cef::BrowserView>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The profile and Chromium's renderer id of every embedded page that has a
+/// view, for the plugin monitor.
+pub(crate) fn embedded_renderers() -> Vec<(socode_cef::Profile, u32)> {
+    #[cfg(target_os = "macos")]
+    return EMBEDDED.with(|pages| {
+        (pages.borrow().iter())
+            .filter_map(|page| {
+                let host = page.upgrade()?;
+                let id = (host.view.borrow().as_ref())?.view.renderer_client_id()?;
+                let profile = host.options.borrow().profile.clone();
+                Some((profile, id))
+            })
+            .collect()
+    });
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
 impl EmbeddedPage {
     pub(crate) fn new(profile: socode_cef::Profile) -> Self {
         let host = Host::with_shared(Rc::default());
@@ -4488,6 +4510,11 @@ impl EmbeddedPage {
             profile,
             clipboard: true,
         };
+        EMBEDDED.with(|pages| {
+            let mut pages = pages.borrow_mut();
+            pages.retain(|page| page.strong_count() > 0);
+            pages.push(Rc::downgrade(&host));
+        });
         Self { host }
     }
 

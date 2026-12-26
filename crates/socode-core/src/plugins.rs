@@ -157,6 +157,9 @@ pub struct Plugin {
     /// Why it stays off although the user turned it on: a plugin its
     /// manifest `requires` is not running ("Needs Base; turn it on first.").
     pub waiting: Option<String>,
+    /// Kept off for this run only, by a safe start or the search for a
+    /// culprit (`plugin_hold`).
+    pub held: bool,
     /// The user approved exactly this access, also when it is off now: it
     /// can be turned on again without another review.
     pub reviewed: bool,
@@ -192,7 +195,10 @@ impl Plugin {
     /// Approved, enabled and loaded, with every plugin it requires active:
     /// its contributions are live.
     pub fn active(&self) -> bool {
-        self.state == State::Approved && self.discovered.loaded.is_ok() && self.waiting.is_none()
+        self.state == State::Approved
+            && self.discovered.loaded.is_ok()
+            && self.waiting.is_none()
+            && !self.held
     }
 }
 
@@ -206,6 +212,8 @@ pub struct Stored {
     /// What is off in one project only.
     pub off_in: crate::plugin_scope::ByProject,
     pub consents: std::collections::BTreeMap<String, String>,
+    /// What this process keeps off for now; not stored.
+    pub hold: crate::plugin_hold::Hold,
 }
 
 pub fn stored(store: &Store) -> Option<Stored> {
@@ -226,6 +234,7 @@ pub fn stored(store: &Store) -> Option<Stored> {
         dev_folders: dev_folders(store),
         off_in: crate::plugin_scope::stored(store),
         consents,
+        hold: crate::plugin_hold::current(),
     })
 }
 
@@ -259,6 +268,7 @@ pub fn load_stored(stored: &Stored, verify: Verify) -> Vec<Plugin> {
                 discovered,
                 state,
                 waiting: None,
+                held: false,
             }
         })
         .collect();
@@ -267,6 +277,7 @@ pub fn load_stored(stored: &Stored, verify: Verify) -> Vec<Plugin> {
         &crate::plugin_catalog::cached_kills(&stored.data_dir),
     );
     apply_requires(&mut plugins);
+    crate::plugin_hold::apply(&mut plugins, &stored.hold);
     plugins
 }
 

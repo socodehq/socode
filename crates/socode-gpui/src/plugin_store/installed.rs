@@ -100,13 +100,13 @@ fn heading(text: &'static str) -> gpui::Div {
         .child(text)
 }
 
-fn big_section(title: &'static str, note: String, ink: &Ink) -> gpui::Div {
+pub(super) fn big_section(title: &'static str, note: String, ink: &Ink) -> gpui::Div {
     section(title, note, ink).mt(px(38.)).mb_0()
 }
 
 impl PluginsView {
     /// A screen of lists under a quieter backdrop.
-    fn list_page(&self, content: gpui::Div, ink: &Ink) -> AnyElement {
+    pub(super) fn list_page(&self, content: gpui::Div, ink: &Ink) -> AnyElement {
         div()
             .relative()
             .w_full()
@@ -142,6 +142,12 @@ impl PluginsView {
         let mut content = div().w(px(width)).pb(px(72.)).flex().flex_col().child(
             big_section("Installed", count, ink)
                 .child(
+                    button("plugins-monitor", "Monitor", Look::Plain, false, true, ink)
+                        .debug_selector(|| "plugins-monitor".into())
+                        .tooltip(crate::theme::tip("What each plugin uses, and problems"))
+                        .on_click(cx.listener(|this, _, _, cx| this.go(Place::Monitor, cx))),
+                )
+                .child(
                     square(
                         "plugins-reload",
                         "Reload plugins",
@@ -175,6 +181,9 @@ impl PluginsView {
                     .on_click(|_, _, cx| pick_folder(true, cx)),
                 ),
         );
+        if let Some(note) = self.held_note(ink, cx) {
+            content = content.child(note);
+        }
         for error in errors {
             content = content.child(div().mt(px(16.)).child(callout(
                 ink.red,
@@ -354,6 +363,8 @@ impl PluginsView {
         let mut facts = Vec::new();
         if !on {
             facts.push("Off".to_owned());
+        } else if plugin.held {
+            facts.push("Off for now".to_owned());
         } else if let Some((_, project)) = off_in_project(&key) {
             facts.push(format!("Off in {project}"));
         }

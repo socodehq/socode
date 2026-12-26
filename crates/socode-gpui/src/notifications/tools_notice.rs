@@ -98,7 +98,12 @@ impl ToolsNotice {
     }
 }
 
-fn action(id: &'static str, label: &'static str, strong: bool) -> gpui::Stateful<gpui::Div> {
+/// A text button of a card in the notice stack.
+pub(crate) fn action(
+    id: &'static str,
+    label: &'static str,
+    strong: bool,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())

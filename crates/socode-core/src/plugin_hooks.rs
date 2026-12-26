@@ -45,8 +45,9 @@ static SUBSCRIBERS: LazyLock<RwLock<HashMap<String, Vec<Subscriber>>>> =
     LazyLock::new(Default::default);
 /// Whether any hook has a subscriber: the fast path for everyone.
 static ANY: AtomicBool = AtomicBool::new(false);
-/// Deadlines each plugin missed since the app started.
-static MISSED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+/// Hears of each missed deadline, with the plugin's key.
+type OnMissed = Box<dyn Fn(&str) + Send>;
+static ON_MISSED: Mutex<Option<OnMissed>> = Mutex::new(None);
 /// SOCode's conversation id for each agent session id the app has seen.
 static SESSIONS: LazyLock<RwLock<HashMap<String, i64>>> = LazyLock::new(Default::default);
 
@@ -136,13 +137,18 @@ pub fn subscribed(hook: &str) -> bool {
             .is_ok_and(|s| s.get(hook).is_some_and(|l| !l.is_empty()))
 }
 
-/// How many hook deadlines `key` missed since the app started.
-pub fn missed(key: &str) -> u64 {
-    MISSED
-        .lock()
-        .ok()
-        .and_then(|m| m.get(key).copied())
-        .unwrap_or(0)
+/// Calls `listener` whenever a plugin misses a hook's deadline.
+pub fn on_missed(listener: impl Fn(&str) + Send + 'static) {
+    if let Ok(mut current) = ON_MISSED.lock() {
+        *current = Some(Box::new(listener));
+    }
+}
+
+fn missed(key: &str) {
+    crate::plugin_stats::missed_deadline(key, std::time::Instant::now());
+    if let Some(listener) = ON_MISSED.lock().ok().as_deref().and_then(Option::as_ref) {
+        listener(key);
+    }
 }
 
 /// Runs `hook`'s chain on `payload`, without the plugins that are off in the
@@ -201,9 +207,7 @@ pub fn run_for(
                 Ok(answer) => Outcome::Answered(answer),
                 Err(error) => {
                     if error.code == ErrorCode::Timeout {
-                        if let Ok(mut missed) = MISSED.lock() {
-                            *missed.entry(key.to_owned()).or_default() += 1;
-                        }
+                        missed(key);
                         Outcome::Failed(format!("no answer within {} ms", deadline.as_millis()))
                     } else {
                         Outcome::Failed(error.message)

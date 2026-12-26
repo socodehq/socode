@@ -115,7 +115,7 @@ impl Shared {
 /// marks the runtime out of memory.
 struct Heap {
     limit: usize,
-    used: usize,
+    used: Rc<Cell<usize>>,
     exhausted: Rc<Cell<bool>>,
 }
 
@@ -124,49 +124,52 @@ impl Heap {
         self.exhausted.set(true);
         std::ptr::null_mut()
     }
+
+    fn count(&self, size: usize) {
+        self.used.set(self.used.get() + size);
+    }
 }
 
 // SAFETY: every allocation goes to `RustAllocator`, which upholds the
 // trait's contract; this only refuses some and counts sizes.
 unsafe impl Allocator for Heap {
     fn alloc(&mut self, size: usize) -> *mut u8 {
-        if self.used.saturating_add(size) > self.limit {
+        if self.used.get().saturating_add(size) > self.limit {
             return self.refuse();
         }
         let ptr = RustAllocator.alloc(size);
         if !ptr.is_null() {
-            self.used += unsafe { RustAllocator::usable_size(ptr) };
+            self.count(unsafe { RustAllocator::usable_size(ptr) });
         }
         ptr
     }
 
     fn calloc(&mut self, count: usize, size: usize) -> *mut u8 {
-        if self.used.saturating_add(count.saturating_mul(size)) > self.limit {
+        if self.used.get().saturating_add(count.saturating_mul(size)) > self.limit {
             return self.refuse();
         }
         let ptr = RustAllocator.calloc(count, size);
         if !ptr.is_null() {
-            self.used += unsafe { RustAllocator::usable_size(ptr) };
+            self.count(unsafe { RustAllocator::usable_size(ptr) });
         }
         ptr
     }
 
     unsafe fn dealloc(&mut self, ptr: *mut u8) {
-        self.used = self
-            .used
-            .saturating_sub(unsafe { RustAllocator::usable_size(ptr) });
+        let size = unsafe { RustAllocator::usable_size(ptr) };
+        self.used.set(self.used.get().saturating_sub(size));
         unsafe { RustAllocator.dealloc(ptr) }
     }
 
     unsafe fn realloc(&mut self, ptr: *mut u8, new_size: usize) -> *mut u8 {
         let old = unsafe { RustAllocator::usable_size(ptr) };
-        if self.used.saturating_sub(old).saturating_add(new_size) > self.limit {
+        if self.used.get().saturating_sub(old).saturating_add(new_size) > self.limit {
             return self.refuse();
         }
         let moved = unsafe { RustAllocator.realloc(ptr, new_size) };
         if !moved.is_null() {
-            self.used =
-                self.used.saturating_sub(old) + unsafe { RustAllocator::usable_size(moved) };
+            self.used.set(self.used.get().saturating_sub(old));
+            self.count(unsafe { RustAllocator::usable_size(moved) });
         }
         moved
     }
@@ -199,14 +202,17 @@ struct Engine {
     memory_mib: u32,
     /// The heap refused an allocation.
     exhausted: Rc<Cell<bool>>,
+    /// Bytes on the heap now.
+    used: Rc<Cell<usize>>,
 }
 
 impl Engine {
     fn new(load: &Load, out: Arc<Output>) -> Result<Self, String> {
         let exhausted = Rc::new(Cell::new(false));
+        let used = Rc::new(Cell::new(0));
         let runtime = Runtime::new_with_alloc(Heap {
             limit: load.memory_mib as usize * 1024 * 1024,
-            used: 0,
+            used: used.clone(),
             exhausted: exhausted.clone(),
         })
         .map_err(|e| e.to_string())?;
@@ -237,6 +243,7 @@ impl Engine {
             interrupts: VecDeque::new(),
             memory_mib: load.memory_mib,
             exhausted,
+            used,
         })
     }
 
@@ -490,6 +497,22 @@ pub fn read_main(root: &Path, main: &Path) -> Result<String, String> {
     std::fs::read_to_string(&main).map_err(|e| format!("main.js: {e}"))
 }
 
+/// CPU time this thread has used.
+fn thread_cpu_ns() -> u64 {
+    #[cfg(unix)]
+    {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the clock id is valid and `time` outlives the call.
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) } == 0 {
+            return time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64;
+        }
+    }
+    0
+}
+
 /// Runs one plugin until it answers `shutdown`, its channel closes, or it
 /// fails. `init` is the frame that started it (answered by the prelude).
 /// Returns why it ended when that was not asked for.
@@ -524,7 +547,16 @@ pub fn run(
             if head["kind"] == "req" && head["method"] == "shutdown" {
                 shutdown_by = Some(Instant::now() + SHUTDOWN_GRACE);
             }
-            if let Err(fault) = engine.call_global("__socode_deliver", CallArg::Text(frame)) {
+            if head["kind"] == "req" && head["method"] == super::USAGE {
+                let usage = super::ScriptUsage {
+                    memory_bytes: engine.used.get() as u64,
+                    cpu_ns: thread_cpu_ns(),
+                };
+                let usage = serde_json::to_value(usage).unwrap_or_default();
+                let id = head["id"].as_u64().unwrap_or_default();
+                engine.shared.post_message(Message::ok(id, usage));
+            } else if let Err(fault) = engine.call_global("__socode_deliver", CallArg::Text(frame))
+            {
                 let interrupted = matches!(fault, Fault::Interrupted);
                 // A request whose handler was stopped fails now rather than
                 // at the app's deadline.

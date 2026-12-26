@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use socode_core::plugin_hooks;
 use socode_core::plugin_host::{self, Granted, HostApi};
 use socode_core::plugin_scope;
+use socode_core::plugin_stats;
 use socode_core::plugin_worker::{self, Spec, Worker};
 use socode_core::plugins::socode_plugins::host_api::may_receive;
 use socode_core::plugins::socode_plugins::protocol::{ErrorCode, WireError};
@@ -61,6 +62,8 @@ enum Ask {
         update: Value,
     },
     Exited(String),
+    /// The plugin missed a hook's deadline.
+    Missed(String),
     /// A host method the UI side serves (`plugin_api`).
     Call(crate::plugin_api::Request),
     /// An event a worker sent (views, streams).
@@ -231,6 +234,9 @@ pub(crate) struct Workers {
     /// Being stopped on purpose: their exit is not a crash.
     stopping: HashSet<String>,
     crashes: HashMap<String, usize>,
+    /// Stopped by the user in the plugin monitor: only the user's own use
+    /// starts them again, not an event.
+    halted: HashSet<String>,
     /// Why a plugin's worker is not running, for its card.
     pub failures: HashMap<String, String>,
     statuses: HashMap<(String, String), Status>,
@@ -254,6 +260,10 @@ impl Global for Workers {}
 /// Starts the service: workers' asks reach the main thread from here on.
 pub(crate) fn init(data_dir: std::path::PathBuf, cx: &mut App) {
     let (asks, receive) = async_channel::unbounded();
+    let missed = asks.clone();
+    plugin_hooks::on_missed(move |key| {
+        let _ = missed.try_send(Ask::Missed(key.to_owned()));
+    });
     let host = Arc::new(HostApi::new(data_dir, Arc::new(AppSide { asks })));
     cx.set_global(Workers {
         host,
@@ -261,6 +271,7 @@ pub(crate) fn init(data_dir: std::path::PathBuf, cx: &mut App) {
         starting: HashMap::new(),
         stopping: HashSet::new(),
         crashes: HashMap::new(),
+        halted: HashSet::new(),
         failures: HashMap::new(),
         statuses: HashMap::new(),
         specs: HashMap::new(),
@@ -358,6 +369,12 @@ fn handle(ask: Ask, cx: &mut App) {
         Ask::Exited(key) => {
             crate::plugin_views::worker_stopped(&key, cx);
             exited(key, cx)
+        }
+        Ask::Missed(key) => {
+            if plugin_stats::holds_things_up(&key, Instant::now()) {
+                let text = "It keeps answering too late, so SOCode waits for it before it goes on.";
+                crate::plugin_control::trouble(key, text.into(), cx);
+            }
         }
         Ask::Event {
             key,
@@ -586,6 +603,9 @@ pub(crate) fn reconcile(specs: Vec<Spec>, cx: &mut App) {
             .granted_settings
             .insert(spec.key.clone(), granted.clone())
             .unwrap_or(Value::Null);
+        if changed {
+            workers.halted.remove(&spec.key);
+        }
         if changed && let Some(worker) = workers.running.remove(&spec.key) {
             workers.stopping.insert(spec.key.clone());
             std::thread::spawn(move || worker.stop());
@@ -593,12 +613,13 @@ pub(crate) fn reconcile(specs: Vec<Spec>, cx: &mut App) {
             // Settings changed elsewhere (the `plugin` command line).
             announce_settings(worker, &before, &granted);
         }
-        if is_resident(&spec) {
+        if is_resident(&spec) && !workers.halted.contains(&spec.key) {
             resident.push(spec.key.clone());
         }
         workers.specs.insert(spec.key.clone(), spec);
     }
     workers.specs.retain(|key, _| wanted.contains(key));
+    workers.halted.retain(|key| wanted.contains(key));
     workers
         .granted_settings
         .retain(|key, _| wanted.contains(key));
@@ -652,6 +673,10 @@ fn publish_hooks(cx: &App) {
     };
     let mut subscribers: HashMap<String, Vec<plugin_hooks::Subscriber>> = HashMap::new();
     for (key, spec) in &workers.specs {
+        // Stopped by the user: it guards nothing until it runs again.
+        if workers.halted.contains(key) {
+            continue;
+        }
         let Some(worker) = workers
             .running
             .get(key)
@@ -787,6 +812,7 @@ pub(crate) fn ensure(
             let started = result.is_ok();
             match &result {
                 Ok(worker) => {
+                    workers.halted.remove(&key);
                     workers.failures.remove(&key);
                     workers.failed_at.remove(&key);
                     workers.running.insert(key.clone(), worker.clone());
@@ -832,14 +858,19 @@ fn exited(key: String, cx: &mut App) {
     let on_purpose = workers.stopping.remove(&key);
     // Stopped for its CPU or memory limit: its card says so, and events
     // do not start it again at once.
-    if let Some(reason) = socode_core::plugin_limits::take_stop_reason(&key) {
-        workers.failures.insert(key.clone(), reason);
+    let limit = socode_core::plugin_limits::take_stop_reason(&key);
+    if let Some(reason) = &limit {
+        workers.failures.insert(key.clone(), reason.clone());
         workers.failed_at.insert(key.clone(), Instant::now());
         cx.refresh_windows();
     }
     publish_hooks(cx);
     if on_purpose {
         return;
+    }
+    plugin_stats::crashed(&key, Instant::now());
+    if let Some(reason) = limit {
+        crate::plugin_control::trouble(key.clone(), reason, cx);
     }
     let workers = cx.global_mut::<Workers>();
     let resident = workers.specs.get(&key).is_some_and(is_resident);
@@ -854,12 +885,17 @@ fn exited(key: String, cx: &mut App) {
             key.clone(),
             "It kept stopping; turn it off and on to try again.".into(),
         );
-        cx.refresh_windows();
+        let text = "It kept stopping, so SOCode no longer starts it by itself.";
+        crate::plugin_control::trouble(key, text.into(), cx);
         return;
     };
     cx.spawn(async move |cx| {
         cx.background_executor().timer(wait).await;
-        cx.update(|cx| ensure(key, cx, |_, _| {}));
+        cx.update(|cx| {
+            if !cx.global::<Workers>().halted.contains(&key) {
+                ensure(key, cx, |_, _| {})
+            }
+        });
     })
     .detach();
 }
@@ -1056,7 +1092,7 @@ pub(crate) fn send_event(key: &str, event: &'static str, payload: Value, cx: &mu
         .get(key)
         .is_some_and(|at| at.elapsed() < RETRY_AFTER_FAILURE);
     if !running {
-        if failed_lately {
+        if failed_lately || workers.halted.contains(key) {
             return;
         }
         // Starting a worker already tells it where the user is.
@@ -1152,7 +1188,7 @@ pub(crate) fn latest(key: &str, cx: &App) -> Option<(u64, Worker)> {
 }
 
 /// What a plugin's worker is doing, for `plugin dev watch`: `running`,
-/// `starting`, `errored` (with why), or `stopped`.
+/// `starting`, `halted` (by the user), `errored` (with why), or `stopped`.
 pub(crate) fn state(key: &str, cx: &App) -> (&'static str, Option<String>) {
     let Some(workers) = cx.try_global::<Workers>() else {
         return ("stopped", None);
@@ -1161,6 +1197,8 @@ pub(crate) fn state(key: &str, cx: &App) -> (&'static str, Option<String>) {
         ("running", None)
     } else if workers.starting.contains_key(key) {
         ("starting", None)
+    } else if workers.halted.contains(key) {
+        ("halted", None)
     } else if let Some(failure) = workers.failures.get(key) {
         ("errored", Some(failure.clone()))
     } else {
@@ -1186,6 +1224,24 @@ pub(crate) fn refuses_event(key: &str, event: &str, cx: &App) -> Option<String> 
         return Some(format!("{key} lacks the capability {event} needs"));
     }
     None
+}
+
+/// The user stopped `key`'s program. A command, a view or "Restart" starts
+/// it again.
+pub(crate) fn halt(key: &str, cx: &mut App) {
+    if !cx.has_global::<Workers>() {
+        return;
+    }
+    let workers = cx.global_mut::<Workers>();
+    let Some(worker) = workers.running.remove(key) else {
+        return;
+    };
+    workers.stopping.insert(key.to_owned());
+    workers.halted.insert(key.to_owned());
+    std::thread::spawn(move || worker.stop());
+    crate::plugin_views::worker_stopped(key, cx);
+    publish_hooks(cx);
+    cx.refresh_windows();
 }
 
 /// Stops `key`'s worker (reason `restart`) and starts it again; `then`

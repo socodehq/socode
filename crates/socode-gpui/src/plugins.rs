@@ -526,6 +526,7 @@ pub(crate) fn init(store: Database, cx: &mut App) {
     reload_with(Verify::Lockfile, cx);
     reload_with(Verify::Rehash, cx);
     crate::plugin_store::init(cx);
+    crate::plugin_control::init(cx);
 }
 
 pub(crate) fn reload(cx: &mut App) {

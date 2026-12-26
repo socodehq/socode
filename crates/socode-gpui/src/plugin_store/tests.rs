@@ -773,3 +773,120 @@ fn a_report_opens_the_form_on_the_plugins_page() {
     );
     assert!(super::state::report_url("local.tool", "1.2.0", false).contains("/issues/new"));
 }
+
+#[gpui::test]
+fn plugins_can_be_off_for_one_run_while_a_culprit_is_found(cx: &mut TestAppContext) {
+    use crate::plugin_control::{self as control, Card};
+    use socode_core::plugin_hold::{self, Hold};
+
+    let dir = tempfile::tempdir().unwrap();
+    let database = Database::open_monocode(&dir.path().join("monocode.db")).unwrap();
+    let folders: Vec<_> = ["one", "two", "three"]
+        .map(|id| {
+            let folder = tempfile::tempdir().unwrap();
+            // "one" cannot run without "two".
+            let requires = if id == "one" { r#""requires":["local.two"],"# } else { "" };
+            std::fs::write(
+                folder.path().join("socode-plugin.json"),
+                format!(
+                    r#"{{"manifestVersion":1,"id":"{id}","name":"{id}","version":"1.0.0",
+                        "engines":{{"socode":">=0.1.0"}},"execution":"data",{requires}
+                        "contributes":{{"commands":[{{"id":"s","title":"{id}","action":"App: Command Palette"}}]}}}}"#
+                ),
+            )
+            .unwrap();
+            socode_core::plugins::add_dev_folder(&database, folder.path()).unwrap();
+            folder
+        })
+        .into();
+    let lockfile = socode_core::plugins::socode_plugins::discovery::Verify::Lockfile;
+    for found in socode_core::plugins::load(&database, lockfile) {
+        let fingerprint = found.fingerprint().expect("a valid manifest");
+        socode_core::plugins::approve(&database, found.key(), fingerprint).unwrap();
+    }
+    plugin_hold::set(Hold::All);
+    let database = Arc::new(Mutex::new(database));
+    let window = window(database.clone(), cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let on = |visual: &mut VisualTestContext| -> Vec<String> {
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            let plugins = cx.global::<crate::plugins::Plugins>();
+            let mut on: Vec<_> = plugins.active().map(|(key, _)| key.to_owned()).collect();
+            on.sort();
+            on
+        })
+    };
+    // A safe start: all off, none of it stored, and nothing asks for review.
+    assert!(on(visual).is_empty());
+    assert_eq!(visual.update(|_, cx| control::cards(cx)), [Card::SafeStart]);
+    click(visual, "plugins-section-installed");
+    visual.update(|_, cx| {
+        for plugin in &cx.global::<crate::plugins::Plugins>().list {
+            assert_eq!(super::installed::attention(plugin), None);
+        }
+    });
+    assert!(socode_core::plugins::disabled(&database.lock().unwrap()).is_empty());
+
+    // The search finds "two" and never runs "one" without it.
+    visual.update(|_, cx| control::start_search(cx));
+    let mut asked = 0;
+    while visual.update(|_, cx| control::searching(cx)) {
+        let running = on(visual);
+        let has = |key: &str| running.iter().any(|k| k == key);
+        assert!(has("local.two") || !has("local.one"), "{running:?}");
+        let gone = !has("local.two");
+        visual.update(|_, cx| control::answer(gone, cx));
+        asked += 1;
+        assert!(asked <= 3);
+    }
+    assert_eq!(
+        visual.update(|_, cx| control::cards(cx)),
+        [Card::Found("local.two".into())]
+    );
+    assert_eq!(
+        on(visual),
+        ["local.three"],
+        "it waits for the user's choice"
+    );
+
+    // The page says so too, and gives everything back.
+    click(visual, "plugins-monitor");
+    assert!(
+        visual
+            .debug_bounds("plugin-monitor-row-local.three")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("plugin-monitor-row-local.two")
+            .is_none()
+    );
+    click(visual, "plugins-held-release");
+    assert_eq!(on(visual).len(), 3);
+    assert!(visual.update(|_, cx| control::cards(cx)).is_empty());
+    assert!(
+        visual
+            .debug_bounds("plugin-monitor-row-local.two")
+            .is_some()
+    );
+    click(visual, "plugin-monitor-plugin");
+    click(visual, "plugins-back");
+    assert!(visual.debug_bounds("plugins-monitor").is_some());
+    drop(folders);
+}
+
+#[gpui::test]
+fn a_misbehaving_plugin_is_named_once(cx: &mut TestAppContext) {
+    use crate::plugin_control::{self as control, Card};
+    cx.update(|cx| {
+        for (key, text) in [("a.b", "Slow."), ("a.c", "Stops."), ("a.b", "Stops.")] {
+            control::trouble(key.into(), text.into(), cx);
+        }
+        let trouble = |key: &str| Card::Trouble {
+            key: key.into(),
+            text: "Stops.".into(),
+        };
+        assert_eq!(control::cards(cx), [trouble("a.c"), trouble("a.b")]);
+    });
+}

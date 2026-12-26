@@ -99,6 +99,7 @@ mod phase_tile;
 mod pickers;
 mod plugin_api;
 mod plugin_buttons;
+mod plugin_control;
 mod plugin_dev;
 mod plugin_editors;
 mod plugin_providers;
@@ -526,6 +527,7 @@ fn main() {
     let mut monocode_db = socode_core::store::monocode_database();
     let mut check_data = false;
     let mut explicit_cwd = false;
+    let mut no_plugins = false;
     let mut cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -540,13 +542,14 @@ fn main() {
                 monocode_db = PathBuf::from(args.next().expect("--db needs a path"));
             }
             "--check-data" => check_data = true,
+            "--no-plugins" => no_plugins = true,
             "--cwd" => {
                 explicit_cwd = true;
                 cwd = PathBuf::from(args.next().expect("--cwd needs a path"));
             }
             "--help" | "-h" => {
                 println!(
-                    "SOCode [--cwd PATH] [--dev-data | --installed-data | --db PATH]\nDevelopment builds use a separate database; release builds use the installed SOCode database.\n--dev-data opens an isolated development database using SOCode's existing schema.\n--installed-data opens the installed SOCode database directly.\n--db PATH opens a specific SOCode database.\n--fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nvisual-mcp runs the session visual tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
+                    "SOCode [--cwd PATH] [--no-plugins] [--dev-data | --installed-data | --db PATH]\nDevelopment builds use a separate database; release builds use the installed SOCode database.\n--dev-data opens an isolated development database using SOCode's existing schema.\n--installed-data opens the installed SOCode database directly.\n--db PATH opens a specific SOCode database.\n--fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nvisual-mcp runs the session visual tool server over standard input/output.\n--no-plugins starts with every plugin off for this run (as does holding Option and Shift while SOCode opens); settings do not change.\n--check-data validates and lists the selected store read-only, then exits."
                 );
                 return;
             }
@@ -565,6 +568,9 @@ fn main() {
         .unwrap_or(cwd)
         .to_string_lossy()
         .to_string();
+    if no_plugins || (!check_data && plugin_control::safe_start_keys()) {
+        socode_core::plugin_hold::set(socode_core::plugin_hold::Hold::All);
+    }
     // `--check-data` changes nothing: it reads a folder not moved yet where it is.
     let custom_db = monocode_db != socode_core::store::monocode_database();
     if !check_data {
