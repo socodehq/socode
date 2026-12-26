@@ -4,6 +4,7 @@ use socode_core::db::{ResultColumn, edit::EditTarget};
 
 mod definition;
 mod edit;
+mod lookup;
 
 fn open(cx: &mut TestAppContext, dir: &std::path::Path) -> WindowHandle<DatabaseView> {
     cx.update(input::bind);
@@ -1811,6 +1812,30 @@ fn the_new_source_dialog_floats_and_saves_the_password_by_default(cx: &mut TestA
     assert!(saves, "a new source keeps its password across restarts");
 }
 
+#[gpui::test]
+fn the_source_dialog_fits_a_small_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(gpui::size(px(640.), px(420.)));
+    window
+        .update(visual, |view, window, cx| {
+            view.set_scope(None, vec!["/a".into(), "/b".into()], cx);
+            view.open_dialog(None, window, cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.run_until_parked();
+    let card = visual.debug_bounds("database-dialog-body").expect("dialog");
+    assert!(
+        card.top() >= px(0.) && card.bottom() <= px(420.),
+        "{card:?}"
+    );
+    let save = visual.debug_bounds("database-dialog-save").expect("save");
+    assert!(save.bottom() <= card.bottom(), "{save:?} in {card:?}");
+}
+
 fn mongo_source(name: &str, read_only: bool) -> DataSource {
     let mut source = DataSource::new_of(DbKind::MongoDb, name);
     source.database = "shop".into();
@@ -2365,4 +2390,38 @@ fn escape_closes_a_read_only_preview_before_the_view(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(closed.get(), 1);
+}
+
+#[gpui::test]
+fn results_keep_room_in_a_window_smaller_than_the_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    window
+        .update(cx, |view, _, cx| {
+            view.save_source(local_source("a"), None, cx);
+            // As a large window left it.
+            view.editor_height = 690.;
+            let mut result = sample();
+            result.rows = vec![result.rows[0].clone(); 200];
+            let console = &mut view.consoles[0];
+            console.all = vec![Arc::new(result)];
+            console.forget_tabs();
+            console.select_result(0);
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    // Every height a window can be dragged through draws.
+    for height in (300..=1000).rev().step_by(10) {
+        visual.simulate_resize(gpui::size(px(700.), px(height as f32)));
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                let (_, shown) = view.grid_viewport.get();
+                if height >= 480 {
+                    assert!(shown >= 100., "{shown} of {height} left for the rows");
+                }
+                assert_eq!(view.editor_height, 690., "a larger window gets it back");
+            })
+            .unwrap();
+    }
 }

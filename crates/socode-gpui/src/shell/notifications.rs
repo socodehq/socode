@@ -398,8 +398,12 @@ impl Shell {
         }
     }
 
-    /// True when the user can actually see this session's chat right now.
+    /// True when the user can actually see this session's chat right now, in
+    /// the window they are in: another one may be covered or minimized.
     pub(super) fn notice_session_visible(&self, id: i64, cx: &App) -> bool {
+        if let Some(window) = self.detached.active {
+            return (self.workspace.detached(window)).is_some_and(|window| window.visible == id);
+        }
         if self.settings_in_front() {
             return false;
         }
@@ -465,7 +469,7 @@ impl Shell {
             let chat = view.read(cx);
             let id = chat.summary.id;
             live_ids.insert(id);
-            let visible = self.window_active && self.notice_session_visible(id, cx);
+            let visible = self.in_tab_window() && self.notice_session_visible(id, cx);
             if chat.responding() {
                 self.notification_state.responding.insert(id);
             } else if self.notification_state.responding.remove(&id) && !chat.busy {
@@ -500,7 +504,7 @@ impl Shell {
                 pending: chat.pending_notification_inputs(cx),
                 inbox_ask: false,
                 orchestration_worker: self.orchestration_worker(id),
-                conversation_focused: self.window_active
+                conversation_focused: self.in_tab_window()
                     && (focused || mono_visible)
                     && visible
                     && chat.composer_focused(window, cx),
@@ -592,7 +596,7 @@ impl Shell {
                         .monos
                         .as_ref()
                         .is_some_and(|monos| monos.read(cx).floating_shows_session(id, cx))
-                    || (self.window_active && self.notice_session_visible(id, cx));
+                    || (self.in_tab_window() && self.notice_session_visible(id, cx));
                 (id, seen, chat.has_pending_notification_inputs())
             })
             .collect();
@@ -676,7 +680,7 @@ impl Shell {
         let notify = delivery::should_notify(
             prefs.notifications,
             self.notification_state.permission,
-            self.window_active,
+            self.in_tab_window(),
             category != "reminders" && self.notice_session_visible(summary.id, cx),
         );
         if !notify {

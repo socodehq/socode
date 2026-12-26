@@ -275,6 +275,31 @@ fn find_helper(frameworks: &Path) -> Option<PathBuf> {
     })
 }
 
+/// The file in the profiles folder that says which key Chromium encrypts
+/// cookies with there: `fixed` or `keychain`.
+const STORAGE_KEY_FILE: &str = "socode-storage-key";
+
+/// Whether Chromium encrypts the cookies in `profiles` with its fixed key
+/// rather than the keychain's. A folder keeps the key it began with: under
+/// the other one Chromium cannot read its cookies and drops them, which signs
+/// the user out of every site. Releases before the Developer ID signature had
+/// no team identity and used the fixed key, so a folder that Chromium already
+/// used and that has no file is one of theirs.
+fn fixed_storage_key(profiles: &Path, keychain_usable: bool) -> bool {
+    let file = profiles.join(STORAGE_KEY_FILE);
+    match std::fs::read_to_string(&file).as_deref().map(str::trim) {
+        Ok("keychain") => return false,
+        Ok("fixed") => return true,
+        _ => {}
+    }
+    let used = profiles.join("Local State").exists();
+    let fixed = used || !keychain_usable;
+    let _ = std::fs::create_dir_all(profiles);
+    let written = std::fs::write(&file, if fixed { "fixed\n" } else { "keychain\n" });
+    // Unrecorded, the next start would take the folder for an old one.
+    fixed || written.is_err()
+}
+
 fn start(profiles: &Path) -> Result<(), String> {
     if socode_cef::runtime::is_started() {
         return Ok(());
@@ -292,7 +317,8 @@ fn start(profiles: &Path) -> Result<(), String> {
         // A development or ad-hoc signed build's signature changes with
         // every build, which would ask for the keychain password each time
         // (and hold the page up until it is answered).
-        mock_keychain: cfg!(debug_assertions) || !socode_cef::runtime::keychain_usable(),
+        mock_keychain: cfg!(debug_assertions)
+            || fixed_storage_key(profiles, socode_cef::runtime::keychain_usable()),
         locale: String::new(),
         log_file: Some(profiles.join("chromium.log")),
     };
@@ -513,7 +539,19 @@ struct FindBar {
     /// Matches, and the selected one counting from 1; `None` until the page
     /// answers.
     result: Option<(i32, i32)>,
+    _keyboard: Subscription,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A click into the find field after the page had the keyboard.
+fn find_keyboard(
+    field: &Entity<Input>,
+    window: &mut Window,
+    cx: &mut Context<BrowserPage>,
+) -> Subscription {
+    cx.on_focus_in(&field.focus_handle(cx), window, |this, window, _| {
+        this.take_keyboard(window)
+    })
 }
 
 /// "3 of 12", or nothing to say yet.
@@ -610,6 +648,8 @@ pub(crate) struct BrowserPage {
     /// field elsewhere, such as a chat's input; made with
     /// [`Self::address_keyboard`].
     keyboard_out: Option<Subscription>,
+    /// The window [`Self::address_keyboard`] and the others were made in.
+    listens_in: Option<WindowId>,
     /// Where the page last drew, to take GPUI focus when Chromium gets it.
     window: Option<AnyWindowHandle>,
     engine: Entity<Engine>,
@@ -771,6 +811,7 @@ impl BrowserPage {
             find: None,
             address_keyboard: None,
             keyboard_out: None,
+            listens_in: None,
             window: None,
             engine,
             profiles,
@@ -1236,10 +1277,6 @@ impl BrowserPage {
         if self.find.is_none() {
             let field = cx.new(|cx| Input::field("Find in page", "Find", content(0.35), cx));
             let subscriptions = vec![
-                // A click into the field after the page had the keyboard.
-                cx.on_focus_in(&field.focus_handle(cx), window, |this, window, _| {
-                    this.take_keyboard(window)
-                }),
                 cx.subscribe(&field, |this, _, _: &input::Changed, cx| {
                     this.search(true, false, cx)
                 }),
@@ -1248,6 +1285,7 @@ impl BrowserPage {
                 }),
             ];
             self.find = Some(FindBar {
+                _keyboard: find_keyboard(&field, window, cx),
                 field,
                 result: None,
                 _subscriptions: subscriptions,
@@ -2299,10 +2337,24 @@ impl BrowserPage {
     }
 }
 
+#[cfg(test)]
+impl BrowserPage {
+    pub(crate) fn address_focus_for_test(&self, cx: &App) -> gpui::FocusHandle {
+        self.address.focus_handle(cx)
+    }
+
+    pub(crate) fn address_has_keyboard_for_test(&self) -> bool {
+        self.suggest.focused
+    }
+}
+
 impl Render for BrowserPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window = Some(window.window_handle());
-        if self.address_keyboard.is_none() {
+        // GPUI hears of focus per window: a tab that moved to another one
+        // listens there.
+        let id = window.window_handle().window_id();
+        if self.listens_in.replace(id) != Some(id) {
             let address = self.address.focus_handle(cx);
             self.address_keyboard = Some(cx.on_focus_in(&address, window, |this, window, _| {
                 this.suggest.focused = true;
@@ -2312,8 +2364,10 @@ impl Render for BrowserPage {
                 this.suggest.focused = false;
                 this.close_suggestions(cx);
             }));
-        }
-        if self.keyboard_out.is_none() {
+            self.suggest.focused = address.is_focused(window);
+            if let Some(find) = &mut self.find {
+                find._keyboard = find_keyboard(&find.field, window, cx);
+            }
             self.keyboard_out = Some(cx.on_focus_out(&self.focus, window, |this, _, window, _| {
                 // A window going to the back keeps its page's keyboard.
                 if window.is_window_active() {
@@ -2699,6 +2753,16 @@ impl BrowserPage {
             self.host.keep(true);
         }
         Ok(())
+    }
+
+    /// The window that drew the page closes while its tab goes to `window`,
+    /// in the background: no sweep would settle the page there.
+    pub(crate) fn leave_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window = Some(window.window_handle());
+        self.host.leave_window(window, cx);
+        if let Some(webkit) = &self.webkit {
+            webkit.leave_window(window, cx);
+        }
     }
 
     /// While the lease lives, the page keeps drawing when its tab is not
@@ -3994,6 +4058,27 @@ impl<V: NativeView> Swept for Host<V> {
 }
 
 impl<V: NativeView> Host<V> {
+    /// Out of sight in `window`, as if its tab had been left there.
+    fn leave_window(&self, window: &mut Window, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        if let Some(hosted) = self.view.borrow().as_ref()
+            && let Some(parent) = mac::content_view(window)
+        {
+            parent.addSubview_positioned_relativeTo(
+                &hosted.clip,
+                objc2_app_kit::NSWindowOrderingMode::Above,
+                None,
+            );
+        }
+        self.painted.set(None);
+        let kept = self.shared.leases.get() > 0;
+        let next = shown(false, Bounds::default(), &[], kept);
+        let prev = self.shown.replace(next);
+        self.apply(prev, next);
+        self.follow_playback(prev, next, cx);
+        self.set_snapshot(None, Some(window), cx);
+    }
+
     /// At a tab switch: the view stays as it is for [`SWITCH_HOLD`], over
     /// the page coming in, then hides, unless it was shown again meanwhile.
     fn hold_then_hide(self: &Rc<Self>, cx: &mut App) {
@@ -4541,19 +4626,23 @@ mod mac {
     use objc2::{MainThreadOnly, define_class, runtime::NSObjectProtocol};
     use objc2_app_kit::NSView;
 
+    /// The AppKit view GPUI draws `window` in.
+    pub(super) fn content_view(window: &gpui::Window) -> Option<&NSView> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            return None;
+        };
+        // SAFETY: GPUI keeps its content view alive with the window.
+        Some(unsafe { &*handle.ns_view.as_ptr().cast::<NSView>() })
+    }
+
     /// Makes GPUI's own view AppKit's first responder, so typed keys reach a
     /// GPUI field instead of the Chromium page that had them.
     pub(super) fn make_gpui_first_responder(window: &gpui::Window) {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let Ok(handle) = HasWindowHandle::window_handle(window) else {
-            return;
-        };
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-            return;
-        };
-        // SAFETY: GPUI keeps its content view alive with the window.
-        let view = unsafe { &*handle.ns_view.as_ptr().cast::<NSView>() };
-        if let Some(native) = view.window() {
+        if let Some(view) = content_view(window)
+            && let Some(native) = view.window()
+        {
             native.makeFirstResponder(Some(view));
         }
     }
@@ -4896,6 +4985,27 @@ mod overlay_tests;
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_profiles_folder_keeps_the_key_its_cookies_have() {
+        let root = tempfile::tempdir().unwrap();
+        // New, under a team's signature: the keychain, also for later builds.
+        let new = root.path().join("new");
+        assert!(!fixed_storage_key(&new, true));
+        std::fs::write(new.join("Local State"), "{}").unwrap();
+        assert!(!fixed_storage_key(&new, true));
+        assert!(!fixed_storage_key(&new, false));
+        // Used by a release without a team: the fixed key, also once signed.
+        let old = root.path().join("old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("Local State"), "{}").unwrap();
+        assert!(fixed_storage_key(&old, true));
+        assert!(fixed_storage_key(&old, true));
+        // New, without a team.
+        let local = root.path().join("local");
+        assert!(fixed_storage_key(&local, false));
+        assert!(fixed_storage_key(&local, true));
+    }
+
     /// The startup migration moves the item Chromium will look for.
     #[cfg(target_os = "macos")]
     #[test]
@@ -5141,6 +5251,25 @@ mod tests {
         let host = Host::<NoView>::with_shared(Rc::default());
         host.keep(true);
         assert_eq!(host.shown.get(), Hidden);
+    }
+
+    #[gpui::test]
+    fn a_page_whose_window_closes_is_out_of_sight(cx: &mut gpui::TestAppContext) {
+        let host = Host::<NoView>::with_shared(Rc::default());
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let id = window.window_handle().window_id();
+            host.painted.set(Some((id, 0, Bounds::default())));
+            host.shown.set(Placement::Shown);
+            host.leave_window(window, cx);
+            assert_eq!(host.shown.get(), Placement::Hidden);
+            assert_eq!(host.painted.get(), None, "no window settles it again");
+            // One an agent keeps drawing goes on, off screen.
+            host.shared.leases.set(1);
+            host.shown.set(Placement::Shown);
+            host.leave_window(window, cx);
+            assert_eq!(host.shown.get(), Placement::Away);
+        });
     }
 
     #[gpui::test]

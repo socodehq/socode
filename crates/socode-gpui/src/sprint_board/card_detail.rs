@@ -1,5 +1,5 @@
 //! A monday card's detail (docs/native/sprint-board.md): the item's fields,
-//! editable in place (status, priority, assignees, points, due date), its
+//! editable in place (status, priority, assignees, points, hours, due date), its
 //! description, subitems, files and updates with a composer, the copy and
 //! open actions, and the Start button that hands the card to the shell's
 //! Start flow.
@@ -69,8 +69,66 @@ pub(crate) enum Edit {
         id: String,
         name: String,
     },
-    Points(Option<f64>),
+    Number(Number, Option<f64>),
     Due(Option<NaiveDate>),
+}
+
+/// A number the drawer edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Number {
+    Points,
+    TimeEstimate,
+    TimeSpent,
+}
+
+impl Number {
+    const ALL: [Number; 3] = [Number::Points, Number::TimeEstimate, Number::TimeSpent];
+
+    pub(super) fn role(self) -> ColumnRole {
+        match self {
+            Number::Points => ColumnRole::Points,
+            Number::TimeEstimate => ColumnRole::TimeEstimate,
+            Number::TimeSpent => ColumnRole::TimeSpent,
+        }
+    }
+
+    pub(super) fn noun(self) -> &'static str {
+        match self {
+            Number::Points => "points",
+            Number::TimeEstimate => "time estimate",
+            Number::TimeSpent => "time spent",
+        }
+    }
+
+    pub(super) fn changing(self) -> &'static str {
+        match self {
+            Number::Points => "Changing the points",
+            Number::TimeEstimate => "Changing the time estimate",
+            Number::TimeSpent => "Changing the time spent",
+        }
+    }
+
+    pub(super) fn of(self, card: &Card) -> Option<f64> {
+        match self {
+            Number::Points => card.points,
+            Number::TimeEstimate => card.time_estimate,
+            Number::TimeSpent => card.time_spent,
+        }
+    }
+
+    pub(super) fn set(self, card: &mut Card, value: Option<f64>) {
+        match self {
+            Number::Points => card.points = value,
+            Number::TimeEstimate => card.time_estimate = value,
+            Number::TimeSpent => card.time_spent = value,
+        }
+    }
+}
+
+/// A number as its field shows it: exact, since the field's text is what
+/// gets saved.
+fn number_text(value: Option<f64>) -> String {
+    value.map(|v| v.to_string()).unwrap_or_default()
 }
 
 /// A status the card can take.
@@ -121,7 +179,8 @@ struct Anchors {
 }
 
 struct Inputs {
-    points: Entity<Input>,
+    /// One per [`Number::ALL`].
+    numbers: [Entity<Input>; 3],
     due: Entity<Input>,
     comment: Entity<Input>,
     title: Entity<Input>,
@@ -169,6 +228,8 @@ pub(crate) struct CardDetail {
     menu: Option<Menu>,
     anchors: Anchors,
     inputs: Inputs,
+    /// The card's numbers and due date as last put in their fields.
+    filled: [String; 4],
     focus: FocusHandle,
     /// The sheet fills its host (the My sprint panel) instead of floating
     /// at its right.
@@ -202,7 +263,7 @@ impl CardDetail {
         cx: &mut Context<Self>,
     ) -> Self {
         let inputs = Inputs {
-            points: field("Points", "–", cx),
+            numbers: Number::ALL.map(|n| field(n.role().label(), "–", cx)),
             due: field("Due date", "YYYY-MM-DD", cx),
             comment: cx.new(|cx| {
                 let mut input = Input::inbox_comment(cx);
@@ -216,11 +277,7 @@ impl CardDetail {
                 input
             }),
         };
-        let subscriptions = vec![
-            cx.subscribe(&inputs.points, |this, input, _: &input::Submitted, cx| {
-                let text = input.read(cx).content.to_string();
-                this.submit_points(&text, cx);
-            }),
+        let mut subscriptions = vec![
             cx.subscribe(&inputs.due, |this, input, _: &input::Submitted, cx| {
                 let text = input.read(cx).content.to_string();
                 this.submit_due(&text, cx);
@@ -235,6 +292,15 @@ impl CardDetail {
                 this.save_description(cx)
             }),
         ];
+        for number in Number::ALL {
+            subscriptions.push(cx.subscribe(
+                &inputs.numbers[number as usize],
+                move |this, input, _: &input::Submitted, cx| {
+                    let text = input.read(cx).content.to_string();
+                    this.submit_number(number, &text, cx);
+                },
+            ));
+        }
         let mut this = Self {
             provider,
             editing: None,
@@ -260,6 +326,7 @@ impl CardDetail {
             menu: None,
             anchors: Anchors::default(),
             inputs,
+            filled: Default::default(),
             focus: cx.focus_handle(),
             fill: false,
             _subscriptions: subscriptions,
@@ -314,30 +381,40 @@ impl CardDetail {
     }
 
     #[cfg(test)]
+    pub(crate) fn number_texts(&self, cx: &App) -> [String; 3] {
+        (self.inputs.numbers.each_ref()).map(|input| input.read(cx).content.to_string())
+    }
+
+    #[cfg(test)]
     pub(crate) fn card(&self) -> Option<&Card> {
         self.card.as_ref()
     }
 
     /// The board's latest copy of the card and what it knows; drawn on the
     /// next frame (the board calls it while drawing).
-    pub(crate) fn set_facts(&mut self, card: Card, facts: Facts) {
-        self.card = Some(card);
+    pub(crate) fn set_facts(&mut self, card: Card, facts: Facts, cx: &mut Context<Self>) {
+        self.set_card(card, cx);
         self.facts = facts;
     }
 
-    /// The card, first seen: its points and due date fill their fields.
+    /// The card as it is now: its numbers and due date fill their fields,
+    /// except one that holds something typed and not saved.
     fn set_card(&mut self, card: Card, cx: &mut Context<Self>) {
-        let points = card.points.map(model::points_label).unwrap_or_default();
+        let [points, estimate, spent] = Number::ALL.map(|n| number_text(n.of(&card)));
         let due = card
             .due
             .map(|d| d.format("%Y-%m-%d").to_string())
             .unwrap_or_default();
-        self.inputs
-            .points
-            .update(cx, |input, cx| input.set_text(points, cx));
-        self.inputs
-            .due
-            .update(cx, |input, cx| input.set_text(due, cx));
+        let inputs = self.inputs.numbers.iter().chain([&self.inputs.due]);
+        let texts = [points, estimate, spent, due];
+        for ((input, filled), text) in inputs.zip(&mut self.filled).zip(texts) {
+            if *filled != text {
+                if input.read(cx).content == *filled {
+                    input.update(cx, |input, cx| input.set_text(text.clone(), cx));
+                }
+                *filled = text;
+            }
+        }
         self.card = Some(card);
     }
 
@@ -590,20 +667,25 @@ impl CardDetail {
         });
     }
 
-    fn submit_points(&mut self, text: &str, cx: &mut Context<Self>) {
+    fn submit_number(&mut self, number: Number, text: &str, cx: &mut Context<Self>) {
         let text = text.trim().replace(',', ".");
-        let points = match text.as_str() {
+        let value = match text.as_str() {
             "" | "-" | "–" => None,
             text => match text.parse::<f64>() {
-                Ok(points) if points >= 0. => Some(points),
+                Ok(value) if value.is_finite() && value >= 0. => Some(value),
                 _ => {
-                    self.notice("Points must be a number, such as 3 or 0.5.".into(), cx);
+                    let label = number.role().label();
+                    self.notice(format!("{label} must be a number, such as 3 or 0.5."), cx);
                     return;
                 }
             },
         };
-        if self.card.as_ref().is_some_and(|c| c.points != points) {
-            self.edit(Edit::Points(points), cx);
+        // As saved, so the field follows the card again (back, if refused).
+        let text = number_text(value);
+        self.filled[number as usize] = text.clone();
+        self.inputs.numbers[number as usize].update(cx, |input, cx| input.set_text(text, cx));
+        if self.card.as_ref().is_some_and(|c| number.of(c) != value) {
+            self.edit(Edit::Number(number, value), cx);
         }
     }
 
@@ -641,7 +723,7 @@ impl CardDetail {
             Edit::Status(_) => ("Changing the status", ColumnRole::Status, "status"),
             Edit::Priority(_) => ("Changing the priority", ColumnRole::Priority, "priority"),
             Edit::Person { .. } => ("Changing the assignees", ColumnRole::People, "people"),
-            Edit::Points(_) => ("Changing the points", ColumnRole::Points, "points"),
+            Edit::Number(number, _) => (number.changing(), number.role(), number.noun()),
             Edit::Due(_) => ("Changing the due date", ColumnRole::Due, "due date"),
         };
         let Some(column) = roles.get(role).map(str::to_owned) else {
@@ -650,7 +732,7 @@ impl CardDetail {
         };
         let mut new = old.clone();
         apply(&mut new, &edit, &column, &self.facts);
-        self.card = Some(new.clone());
+        self.set_card(new.clone(), cx);
         let status = self.facts.priority_is_status;
         let written = new.clone();
         let provider = self.provider;
@@ -664,7 +746,7 @@ impl CardDetail {
                 Edit::Priority(label) if status => client.set_status(board, item, &column, &label),
                 Edit::Priority(label) => client.set_value(board, item, &column, &label),
                 Edit::Person { .. } => client.set_people(board, item, &column, &written.people_ids),
-                Edit::Points(points) => client.set_number(board, item, &column, points),
+                Edit::Number(_, value) => client.set_number(board, item, &column, value),
                 Edit::Due(due) => client.set_date(board, item, &column, due),
             }
         });
@@ -678,7 +760,7 @@ impl CardDetail {
                     }),
                     Err(error) => {
                         if this.card.as_ref() == Some(&new) {
-                            this.card = Some(old);
+                            this.set_card(old, cx);
                         }
                         this.notice(format!("{what} failed. {error}"), cx);
                     }
@@ -872,7 +954,7 @@ fn apply(card: &mut Card, edit: &Edit, column: &str, facts: &Facts) {
             )
         }
         Edit::Person { id, name } => card.toggle_person(id, name),
-        Edit::Points(points) => card.points = *points,
+        Edit::Number(number, value) => number.set(card, *value),
         Edit::Due(due) => card.due = *due,
     }
 }
@@ -1523,17 +1605,29 @@ fn properties(view: &CardDetail, card: &Card, cx: &mut Context<CardDetail>) -> A
         .when(view.facts.roles.people.is_some(), |d| {
             d.child(property("Assignees", assignees))
         })
-        .when(view.facts.roles.points.is_some(), |d| {
-            d.child(property(
-                "Points",
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(field_frame(&view.inputs.points, 72.))
-                    .child(caption("↩ to save")),
-            ))
-        })
+        .children(
+            (Number::ALL.into_iter())
+                .filter(|n| view.facts.roles.get(n.role()).is_some())
+                .map(|number| {
+                    let selector = format!("sprint-detail-{}", number.noun().replace(' ', "-"));
+                    let hint = match number {
+                        Number::Points => "↩ to save",
+                        Number::TimeEstimate | Number::TimeSpent => "hours, ↩ to save",
+                    };
+                    property(
+                        number.role().label(),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                field_frame(&view.inputs.numbers[number as usize], 72.)
+                                    .debug_selector(move || selector),
+                            )
+                            .child(caption(hint)),
+                    )
+                }),
+        )
         .when(view.facts.roles.due.is_some(), |d| {
             d.child(property(
                 "Due",

@@ -534,6 +534,107 @@ fn a_status_picked_in_the_drawer_moves_the_card_and_comes_back_when_monday_refus
     assert!(visual.debug_bounds("sprint-detail").is_some());
 }
 
+/// Board 201 with hour columns: card 1 is estimated at a quarter of an hour.
+fn seed_hours(seeded: &Seeded) {
+    let cache = Cache::new(&seeded.data_dir(), Provider::Monday);
+    let mut snapshot = cache.board("201").unwrap();
+    snapshot.schema.columns.extend([
+        column("est", "Time Estimate (h)", "numbers"),
+        column("spent", "Time Spent (h)", "numbers"),
+    ]);
+    snapshot.items[0].cells.push(Cell {
+        column: "est".into(),
+        kind: "numbers".into(),
+        text: "0.25".into(),
+        ids: vec![],
+    });
+    cache.save_board(&snapshot).unwrap();
+}
+
+/// What the open drawer's number fields say: points, estimate, spent.
+fn drawer_numbers(
+    window: WindowHandle<SprintBoardView>,
+    visual: &mut VisualTestContext,
+) -> [String; 3] {
+    visual.refresh().unwrap();
+    window
+        .update(visual, |board, _, cx| {
+            let view = board.detail.as_ref().expect("the drawer").view.clone();
+            view.read(cx).number_texts(cx)
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn the_drawer_edits_hours_on_boards_with_hour_columns(cx: &mut TestAppContext) {
+    let seeded = seed();
+    seed_hours(&seeded);
+    let (window, mut visual) = open(cx);
+    show(window, &mut visual, &seeded, Some(seeded.project_dir()));
+    click(&mut visual, "sprint-card-1");
+    assert!(visual.debug_bounds("sprint-detail-time-estimate").is_some());
+    assert_eq!(drawer_numbers(window, &mut visual), ["3", "0.25", ""]);
+
+    // Text that is no number of hours stays, with a note.
+    click(&mut visual, "sprint-detail-time-spent");
+    visual.simulate_input("soon");
+    visual.simulate_keystrokes("enter");
+    assert_eq!(drawer_numbers(window, &mut visual), ["3", "0.25", "soon"]);
+    window
+        .update(&mut visual, |board, _, _| {
+            let toast = board.toast.take().expect("a note");
+            assert!(toast.text.starts_with("Time spent must be a number"));
+        })
+        .unwrap();
+
+    // No token in tests: the write fails and the field goes back.
+    visual.simulate_keystrokes("cmd-a");
+    visual.simulate_input("1,5");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert_eq!(drawer_numbers(window, &mut visual), ["3", "0.25", ""]);
+    window
+        .update(&mut visual, |board, _, _| {
+            let toast = board.toast.as_ref().expect("a note");
+            assert!(toast.text.starts_with("Changing the time spent failed"));
+            assert_eq!(board.card("1").unwrap().time_spent, None);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_drawers_numbers_follow_the_card_but_keep_what_is_being_typed(cx: &mut TestAppContext) {
+    let seeded = seed();
+    seed_hours(&seeded);
+    let (window, mut visual) = open(cx);
+    show(window, &mut visual, &seeded, Some(seeded.project_dir()));
+    click(&mut visual, "sprint-card-1");
+    click(&mut visual, "sprint-detail-time-spent");
+    visual.simulate_input("4");
+    // A refresh brings what others changed on monday.com.
+    window
+        .update(&mut visual, |board, _, cx| {
+            let mut card = board.card("1").unwrap().clone();
+            card.time_estimate = Some(6.);
+            card.time_spent = Some(2.);
+            board.patch_card(card);
+            cx.notify();
+        })
+        .unwrap();
+    assert_eq!(drawer_numbers(window, &mut visual), ["3", "6", "4"]);
+}
+
+#[gpui::test]
+fn the_drawer_has_no_hours_on_boards_without_them(cx: &mut TestAppContext) {
+    let seeded = seed();
+    let (window, mut visual) = open(cx);
+    show(window, &mut visual, &seeded, Some(seeded.project_dir()));
+    click(&mut visual, "sprint-card-1");
+    assert!(visual.debug_bounds("sprint-detail-points").is_some());
+    assert!(visual.debug_bounds("sprint-detail-time-estimate").is_none());
+    assert!(visual.debug_bounds("sprint-detail-time-spent").is_none());
+}
+
 #[gpui::test]
 fn a_project_without_a_binding_picks_a_board_and_keeps_it(cx: &mut TestAppContext) {
     let seeded = seed();

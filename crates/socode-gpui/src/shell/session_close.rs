@@ -366,7 +366,7 @@ impl Shell {
     /// is still open, because a running terminal kept its tab, stays put.
     pub(super) fn archive_closed_sessions(&mut self, ids: &[i64], cx: &mut Context<Self>) {
         for &id in ids {
-            if self.workspace.tab_of(id).is_none()
+            if !self.workspace.is_open(id)
                 && self
                     .session_summaries
                     .get(&id)

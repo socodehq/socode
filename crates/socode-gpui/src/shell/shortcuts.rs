@@ -165,7 +165,46 @@ fn keys_in(stack: &[KeyContext]) -> Keys {
 const BROWSER_CONTEXT: &str = crate::browser::KEY_CONTEXT;
 const DEVTOOLS_CONTEXT: &str = crate::browser::DEVTOOLS_KEY_CONTEXT;
 
-pub(super) fn install(owner: WeakEntity<Shell>, window: &Window, cx: &mut App) -> Shortcuts {
+/// A window root whose shortcuts reach it while a native view, or nothing,
+/// has the keyboard.
+pub(super) trait KeyHost: Sized + 'static {
+    /// The root's own focus, under which its actions are handled.
+    fn root_focus(&self) -> FocusHandle;
+    fn repair_focus(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    fn browser_keys(&self) -> bool {
+        false
+    }
+    /// What gets the actions instead of the root, such as an open dialog.
+    fn action_focus(&self, _: &App) -> Option<FocusHandle> {
+        None
+    }
+    fn set_native_shortcut(&mut self, _: bool) {}
+}
+
+impl KeyHost for Shell {
+    fn root_focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+    fn repair_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_workspace(window, cx);
+    }
+    fn browser_keys(&self) -> bool {
+        self.browser_mode()
+    }
+    /// The Settings dialog keeps the workspace's shortcuts to itself.
+    fn action_focus(&self, cx: &App) -> Option<FocusHandle> {
+        self.settings_dialog_focus(cx)
+    }
+    fn set_native_shortcut(&mut self, native: bool) {
+        self.native_shortcut = native;
+    }
+}
+
+pub(super) fn install<T: KeyHost>(
+    owner: WeakEntity<T>,
+    window: &Window,
+    cx: &mut App,
+) -> Shortcuts {
     let window_id = window.window_handle().window_id();
     let forwarding = Rc::new(Forwarding::default());
     #[cfg(target_os = "macos")]
@@ -178,7 +217,7 @@ pub(super) fn install(owner: WeakEntity<Shell>, window: &Window, cx: &mut App) -
         let Some(owner) = owner.upgrade() else {
             return;
         };
-        let root = owner.read(cx).focus.clone();
+        let root = owner.read(cx).root_focus();
         let native = forwarding.native.get();
         let now = Instant::now();
         if forwarding
@@ -212,7 +251,7 @@ pub(super) fn install(owner: WeakEntity<Shell>, window: &Window, cx: &mut App) -
         // Chromium has the keys.
         let stack = window.context_stack();
         let focus = keys_in(&stack);
-        let browser_mode = owner.read(cx).browser_mode()
+        let browser_mode = owner.read(cx).browser_keys()
             || stack
                 .iter()
                 .any(|c| c.contains(super::modes::BROWSER_MODE_CONTEXT));
@@ -249,13 +288,12 @@ pub(super) fn install(owner: WeakEntity<Shell>, window: &Window, cx: &mut App) -
             if !native && !root.contains_focused(window, cx) {
                 // Repair lost GPUI focus without disturbing an embedded native
                 // view's selection or its first-responder ownership.
-                owner.update(cx, |shell, cx| shell.focus_workspace(window, cx));
+                owner.update(cx, |host, cx| host.repair_focus(window, cx));
             }
-            owner.update(cx, |shell, _| shell.native_shortcut = native);
-            // The Settings dialog keeps the workspace's shortcuts to itself.
-            let target = (owner.read(cx).settings_dialog_focus(cx)).unwrap_or_else(|| root.clone());
+            owner.update(cx, |host, _| host.set_native_shortcut(native));
+            let target = (owner.read(cx).action_focus(cx)).unwrap_or_else(|| root.clone());
             target.dispatch_action(action.as_ref(), window, cx);
-            owner.update(cx, |shell, _| shell.native_shortcut = false);
+            owner.update(cx, |host, _| host.set_native_shortcut(false));
             forwarding.handled.set(true);
             cx.stop_propagation();
         } else if partial {

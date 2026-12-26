@@ -6,6 +6,3 @@ contact_links:
   - name: Security report
     url: https://github.com/socodehq/socode/security/advisories/new
     about: Report a vulnerability privately. Do not open a public issue.
-  - name: macOS says SOCode cannot be opened
-    url: https://socode.dev/#open-anyway
-    about: Expected on first launch until releases are notarized. Here is how to open it.

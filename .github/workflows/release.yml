@@ -1,12 +1,15 @@
 # Publishes a SOCode release when a v<version> tag is pushed
 # (docs/native/release.md, "Release CI"): builds and signs the app with the
-# release certificate, makes the disk image and signs it for Sparkle, opens
+# Developer ID certificate, has Apple notarize it and its disk image, signs
+# the image for Sparkle, opens
 # the GitHub release with the image and its SHA-256, and adds the release to
 # the appcast on updates.socode.dev.
 #
 # Repository secrets:
-#   SOCODE_RELEASE_P12_BASE64    base64 of the release certificate's .p12
+#   SOCODE_RELEASE_P12_BASE64    base64 of the Developer ID certificate's .p12
 #   SOCODE_RELEASE_P12_PASSWORD  its password
+#   SOCODE_NOTARY_APPLE_ID       the Apple Account that notarizes
+#   SOCODE_NOTARY_PASSWORD       an app-specific password of it
 #   SOCODE_SPARKLE_PRIVATE_KEY   the exported Sparkle EdDSA private key
 #   SOCODE_APPCAST_TOKEN         the updates Worker's APPCAST_TOKEN
 name: Release
@@ -32,6 +35,8 @@ jobs:
       TAG: ${{ github.ref_name }}
       MANIFEST: crates/socode-gpui/Cargo.toml
       GH_TOKEN: ${{ github.token }}
+      # The same team as release_team in scripts/release-macos.sh.
+      RELEASE_TEAM: B7PVLJDAP9
     steps:
       - uses: actions/checkout@v4
         with:
@@ -107,13 +112,25 @@ jobs:
           rm -f "$RUNNER_TEMP/release.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          # A self-signed certificate signs only once it is trusted for code
-          # signing; the runner's admin trust settings take it without a prompt.
-          security find-certificate -c "SOCode Release Signing" -p "$keychain" > "$RUNNER_TEMP/release.pem"
-          sudo security add-trusted-cert -d -r trustRoot -p codeSign \
-            -k /Library/Keychains/System.keychain "$RUNNER_TEMP/release.pem"
-          security find-identity -v -p codesigning | grep -F '"SOCode Release Signing"'
+          # Apple's intermediate certificate, in case the runner lacks it.
+          curl -fsSL --retry 3 https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain" || true
           echo "RELEASE_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          security find-identity -v -p codesigning "$keychain" \
+            | grep -E "\"Developer ID Application: .* \($RELEASE_TEAM\)\""
+
+      - name: Store the notarization credentials
+        env:
+          NOTARY_APPLE_ID: ${{ secrets.SOCODE_NOTARY_APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.SOCODE_NOTARY_PASSWORD }}
+        run: |
+          if [ -z "$NOTARY_APPLE_ID" ] || [ -z "$NOTARY_PASSWORD" ]; then
+            echo "::error::SOCODE_NOTARY_APPLE_ID and SOCODE_NOTARY_PASSWORD must be set."
+            exit 1
+          fi
+          xcrun notarytool store-credentials socode --keychain "$RELEASE_KEYCHAIN" \
+            --apple-id "$NOTARY_APPLE_ID" --password "$NOTARY_PASSWORD" --team-id "$RELEASE_TEAM"
+          echo "SOCODE_NOTARY_KEYCHAIN=$RELEASE_KEYCHAIN" >> "$GITHUB_ENV"
 
       - name: Write the Sparkle key
         env:
@@ -127,7 +144,7 @@ jobs:
           printf '%s\n' "$SPARKLE_KEY" > "$RUNNER_TEMP/sparkle-private-key"
           echo "SOCODE_SPARKLE_PRIVATE_KEY_FILE=$RUNNER_TEMP/sparkle-private-key" >> "$GITHUB_ENV"
 
-      - name: Build, sign and package
+      - name: Build, sign, notarize and package
         env:
           CEF_PATH: ${{ runner.temp }}/cef-sdk
         run: bash scripts/release-macos.sh
@@ -148,7 +165,11 @@ jobs:
           hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" > /dev/null
           app="$mount/SOCode.app"
           codesign --verify --deep --strict "$app"
-          codesign -dvv "$app" 2>&1 | grep -F 'Authority=SOCode Release Signing'
+          codesign -dvv "$app" 2>&1 | grep -Fx "TeamIdentifier=$RELEASE_TEAM"
+          # Notarized, with the ticket stapled to both.
+          xcrun stapler validate "$dmg"
+          xcrun stapler validate "$app"
+          codesign --verify --check-notarization -R=notarized "$app"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" | grep -Fx "$VERSION"
           /usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app/Contents/Info.plist" \
             | grep -Fx "$(cat crates/socode-gpui/macos/sparkle-public-key)"
@@ -178,7 +199,6 @@ jobs:
             echo '## Install'
             echo
             echo "Download \`SOCode-$VERSION-arm64.dmg\` (Apple Silicon, macOS 14 or later), open it and drag SOCode into Applications."
-            echo 'SOCode is not notarized yet: the first launch needs System Settings → Privacy & Security → **Open Anyway**.'
             echo 'Installed copies update themselves.'
           } > "$out"
           cat "$out"
@@ -229,7 +249,6 @@ jobs:
         timeout-minutes: 2
         run: |
           # The runner is discarded after the job; this only keeps the keys
-          # off its disk meanwhile. Removing the certificate's trust setting
-          # waits for an authorization prompt, so it is left to the VM's end.
+          # off its disk meanwhile.
           if [ -n "${RELEASE_KEYCHAIN:-}" ]; then security delete-keychain "$RELEASE_KEYCHAIN" || true; fi
-          rm -f "$RUNNER_TEMP/sparkle-private-key" "$RUNNER_TEMP/release.p12" "$RUNNER_TEMP/release.pem"
+          rm -f "$RUNNER_TEMP/sparkle-private-key" "$RUNNER_TEMP/release.p12"

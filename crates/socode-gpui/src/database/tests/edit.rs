@@ -301,12 +301,14 @@ fn a_cell_takes_its_default_and_goes_back_to_what_was_loaded(cx: &mut TestAppCon
             assert!(ids.contains(&"revert-cell") && ids.contains(&"revert-row"));
             let untouched = view.grid_menu_ids(0, 1, 3);
             assert!(!untouched.contains(&"revert-cell") && !untouched.contains(&"revert-row"));
-            assert!(untouched.contains(&"delete") && untouched.contains(&"copy-insert"));
+            assert!(untouched.contains(&"delete") && untouched.contains(&"copy-as"));
             assert!(view.grid_menu_ids(0, 0, 4).contains(&"go"));
             assert!(
                 !view.grid_menu_ids(0, 1, 4).contains(&"go"),
                 "NULL leads nowhere"
             );
+            assert!(view.grid_menu_ids(0, 0, 1).contains(&"go-table"));
+            assert!(!view.grid_menu_ids(0, 1, 4).contains(&"go-table"));
 
             view.revert_cells(0, cx);
             assert_eq!(view.consoles[0].pending(), 0);
@@ -331,7 +333,8 @@ fn a_cell_takes_its_default_and_goes_back_to_what_was_loaded(cx: &mut TestAppCon
             for id in ["edit", "null", "form", "add", "clone", "delete"] {
                 assert!(!ids.contains(&id), "{id} needs a source that can write");
             }
-            assert!(ids.contains(&"go") && ids.contains(&"copy-update"));
+            assert!(ids.contains(&"go") && ids.contains(&"copy-as"));
+            assert!(ids.contains(&"go-table"));
             view.grid_key(&cmd("n", false), window, cx);
             assert_eq!(shown_rows(view).len(), 3, "the key is not the grid's there");
             view.add_row(0, Vec::new(), cx);
@@ -672,6 +675,162 @@ fn rows_are_copied_as_statements(cx: &mut TestAppContext) {
                 cx.read_from_clipboard().and_then(|c| c.text()),
                 Some(items().row_update_sql(&rows[1]))
             );
+        })
+        .unwrap();
+}
+
+/// The formats **Copy row as** offers on `cell`, by id.
+fn copy_formats(
+    view: &mut DatabaseView,
+    cell: (usize, usize),
+    window: &mut Window,
+    cx: &mut Context<DatabaseView>,
+) -> Vec<String> {
+    view.open_grid_menu(0, cell.0, cell.1, gpui::Point::default(), window, cx);
+    let open = view.grid_menu.take().expect("the cell menu");
+    let menu = open.menu.read(cx);
+    let formats = menu.items().iter().find_map(|item| match item {
+        crate::popover::MenuItem::Action(action) if action.id.as_ref() == "copy-as" => {
+            Some(action.submenu.iter().map(|a| a.id.to_string()).collect())
+        }
+        _ => None,
+    });
+    formats.unwrap_or_default()
+}
+
+/// What picking `id` in the cell menu of `cell` puts on the clipboard.
+fn copied_as(
+    view: &mut DatabaseView,
+    id: &str,
+    cell: (usize, usize),
+    window: &mut Window,
+    cx: &mut Context<DatabaseView>,
+) -> String {
+    cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    view.open_grid_menu(0, cell.0, cell.1, gpui::Point::default(), window, cx);
+    let open = view.grid_menu.take().expect("the cell menu");
+    view.run_grid_action(id, &open, window, cx);
+    (cx.read_from_clipboard().and_then(|c| c.text())).expect("text on the clipboard")
+}
+
+#[gpui::test]
+fn the_cell_menu_copies_rows_in_every_format(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_items(cx, dir.path());
+    window
+        .update(cx, |view, window, cx| {
+            // Also on a source that cannot write.
+            view.sources[0].read_only = true;
+            assert_eq!(
+                copy_formats(view, (0, 0), window, cx),
+                [
+                    "copy-insert",
+                    "copy-update",
+                    "copy-json",
+                    "copy-csv",
+                    "copy-tsv",
+                    "copy-markdown"
+                ]
+            );
+
+            // One row is an object, with the types its columns have.
+            let one = copied_as(view, "copy-json", (1, 2), window, cx);
+            assert_eq!(
+                one,
+                r#"{"id": 2, "name": "nut", "qty": null, "active": false, "owner_id": null}"#
+            );
+            assert_eq!(view.notice.as_deref(), Some("Copied 1 row as JSON"));
+
+            // Several are an array, whatever columns the selection covers.
+            view.consoles[0].anchor = Some((0, 1));
+            view.consoles[0].selected = Some((1, 2));
+            let several = copied_as(view, "copy-json", (1, 2), window, cx);
+            let several: serde_json::Value = serde_json::from_str(&several).unwrap();
+            assert_eq!(several.as_array().map(Vec::len), Some(2));
+            assert_eq!(several[0]["owner_id"], 7);
+            assert_eq!(several[1]["name"], "nut");
+            assert_eq!(view.notice.as_deref(), Some("Copied 2 rows as JSON"));
+
+            assert_eq!(
+                copied_as(view, "copy-csv", (1, 2), window, cx),
+                "id,name,qty,active,owner_id\n1,bolt,5,true,7\n2,nut,,false,"
+            );
+            assert_eq!(view.notice.as_deref(), Some("Copied 2 rows as CSV"));
+            assert_eq!(
+                copied_as(view, "copy-tsv", (1, 2), window, cx),
+                "id\tname\tqty\tactive\towner_id\n1\tbolt\t5\ttrue\t7\n2\tnut\t\tfalse\t"
+            );
+            assert_eq!(
+                copied_as(view, "copy-markdown", (1, 2), window, cx),
+                "| id | name | qty | active | owner_id |\n\
+                 | --- | --- | --- | --- | --- |\n\
+                 | 1 | bolt | 5 | true | 7 |\n\
+                 | 2 | nut |  | false |  |"
+            );
+            assert_eq!(
+                copied_as(view, "copy-insert", (1, 2), window, cx)
+                    .lines()
+                    .count(),
+                2
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn rows_are_copied_as_the_grid_shows_them(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_items(cx, dir.path());
+    window
+        .update(cx, |view, window, cx| {
+            // A staged value is copied, and a text column's digits stay text.
+            view.consoles[0].selected = Some((0, 1));
+            type_in_cell(view, "42", window, cx);
+            let staged = copied_as(view, "copy-json", (0, 1), window, cx);
+            let staged: serde_json::Value = serde_json::from_str(&staged).unwrap();
+            assert_eq!(staged["name"], "42");
+            assert_eq!(staged["id"], 1);
+            view.revert_edits(cx);
+
+            // A join has no table to insert into, but its rows still copy.
+            view.consoles[0].targets = vec![Some(Err("Columns are from several tables"))];
+            assert_eq!(
+                copy_formats(view, (0, 0), window, cx),
+                ["copy-json", "copy-csv", "copy-tsv", "copy-markdown"]
+            );
+            let joined = copied_as(view, "copy-json", (0, 0), window, cx);
+            let joined: serde_json::Value = serde_json::from_str(&joined).unwrap();
+            assert_eq!(joined["active"], true, "a boolean of any result is one");
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_format_is_picked_from_the_drawn_submenu(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open_items(cx, dir.path());
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    window
+        .update(visual, |view, window, cx| {
+            let at = gpui::point(gpui::px(200.), gpui::px(120.));
+            view.open_grid_menu(0, 2, 1, at, window, cx);
+        })
+        .unwrap();
+    for selector in ["menu-action-copy-as", "menu-action-copy-json"] {
+        visual.run_until_parked();
+        let bounds = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+    }
+    visual.run_until_parked();
+    window
+        .update(visual, |view, _, cx| {
+            assert!(view.grid_menu.is_none());
+            let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+            let row: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(row["name"], "gear");
         })
         .unwrap();
 }

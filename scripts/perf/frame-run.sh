@@ -3,6 +3,8 @@
 #
 #   scripts/perf/frame-run.sh [path/to/socode-gpui] [seconds]
 #   MODE=scroll scripts/perf/frame-run.sh ...   # scroll a finished reply instead
+#   MODE=idle scripts/perf/frame-run.sh ...     # nothing happens after a short reply
+#   SOCODE_PERF_DETACH=1 scripts/perf/frame-run.sh ...  # the chat in a window of its own
 #
 # Like stream-profile.sh, but nobody has to click: SOCODE_PERF_PROMPT makes
 # the first chat send a message by itself, and SOCODE_FRAME_LOG records one
@@ -26,12 +28,18 @@ log="$work/frames.log"
 mode=${MODE:-stream}
 if [ "$mode" = scroll ]; then
     export REPLAY_SECONDS=${SCROLL_REPLY_SECONDS:-25} SOCODE_PERF_SCROLL=${SCROLL_SPEED:-1500}
+elif [ "$mode" = idle ]; then
+    export REPLAY_SECONDS=3
 else
     export REPLAY_SECONDS=$((seconds + 15))
 fi
 export REPLAY_MARK="$work/streaming"
+# A fresh data folder starts with the onboarding and no project, so no chat:
+# the development hook closes the one and opens the other.
+printf 'onboarded\nproject %s\n' "$work/project" >"$work/commands"
 SOCODE_NATIVE_DATA_DIR="$work/data" SOCODE_CLAUDE_BINARY="$replay" \
     SOCODE_PERF_PROMPT="stream" SOCODE_FRAME_LOG="$log" \
+    SOCODE_MODES_DEV="$work/commands" \
     "$app" --dev-data --cwd "$work/project" >"$work/app.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT INT TERM
@@ -46,6 +54,9 @@ done
 if [ "$mode" = scroll ]; then
     # Let the reply finish and the scroll get going.
     sleep $((REPLAY_SECONDS + 4))
+elif [ "$mode" = idle ]; then
+    # Past the reply, the launch work and the end of its animations.
+    sleep $((REPLAY_SECONDS + ${IDLE_SETTLE:-12}))
 else
     sleep "${PROFILE_DELAY:-3}"
 fi
@@ -61,13 +72,16 @@ fi
 cp "$log" "$work/window.log"
 
 cat "$work/window.log"
-awk '
+# A second without a frame writes no line, so an idle run's CPU is also
+# given over all of the seconds measured.
+awk -v all="$seconds" '
     { for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
       n++; fps += v["fps"]; layout += v["layout"]; paint += v["paint"]
       busy += v["busy"] + 0; main += v["main"] + 0
       split(v["draw"], d, "/"); draw += d[1] + 0 }
     END { if (n) printf "\nAVERAGE over %ds: fps=%.0f layout=%.0f paint=%.0f draw=%.2fms busy=%.1f%% main=%.1f%%\n", \
-        n, fps/n, layout/n, paint/n, draw/n, busy/n, main/n }
+        n, fps/n, layout/n, paint/n, draw/n, busy/n, main/n
+      printf "OVER ALL %ds: main=%.2f%%\n", all, main/all }
 ' "$work/window.log"
 echo "Log: $work/window.log"
 [ -d "$work/profile" ] && echo "Profile: $(ls -d "$work"/profile/profile-* 2>/dev/null)"

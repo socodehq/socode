@@ -35,21 +35,31 @@ const NOTICE: f32 = 44.;
 const CODE_SIZE: f32 = 12.5;
 const MAX_HIGHLIGHT_CHARS: usize = 250_000;
 
-actions!(diff_review, [PreviousHunk, NextHunk]);
+mod find;
+
+actions!(
+    diff_review,
+    [PreviousHunk, NextHunk, FindPrevious, CloseFind]
+);
 
 pub(crate) fn bind(cx: &mut App) {
+    let m = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
     cx.bind_keys([
         KeyBinding::new("alt-up", PreviousHunk, Some("DiffReview")),
         KeyBinding::new("alt-down", NextHunk, Some("DiffReview")),
+        KeyBinding::new(&format!("{m}-c"), crate::input::Copy, Some("DiffReview")),
         KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-c"
-            } else {
-                "ctrl-c"
-            },
-            crate::input::Copy,
+            &format!("{m}-f"),
+            crate::file_editor::Find,
             Some("DiffReview"),
         ),
+        // The find field is a Composer, whose Shift+Enter would add a newline.
+        KeyBinding::new("shift-enter", FindPrevious, Some("DiffFind > Composer")),
+        KeyBinding::new("escape", CloseFind, Some(find::FIND_CONTEXT)),
     ]);
 }
 
@@ -696,6 +706,7 @@ pub(crate) struct DiffView {
     wheel_axis: Option<(bool, std::time::Instant)>,
     comment: Option<Comment>,
     action_slots: HashMap<usize, AnchorSlot>,
+    find: find::Find,
     focus: FocusHandle,
 }
 impl EventEmitter<DiffEvent> for DiffView {}
@@ -755,6 +766,7 @@ impl DiffView {
             wheel_axis: None,
             comment: None,
             action_slots: HashMap::new(),
+            find: find::Find::new(cx),
             focus: cx.focus_handle(),
         }
     }
@@ -982,6 +994,7 @@ impl DiffView {
         marks: Option<(Hsla, Vec<(usize, usize)>)>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let found = self.found_in(ix, self.rows[ix].file, side);
         let width = self.char_width.get().unwrap_or(7.5);
         let selected = self.selected_columns(ix, side, text.chars().count());
         let lane_x = self.lane_x.clone();
@@ -1023,6 +1036,16 @@ impl DiffView {
                         .bg(color)
                 }))
             })
+            .children(found.into_iter().map(|(start, end, current)| {
+                div()
+                    .absolute()
+                    .top(px(1.))
+                    .bottom(px(1.))
+                    .left(px(12. - self.scroll_x + start as f32 * width))
+                    .w(px((end - start) as f32 * width))
+                    .rounded(px(2.))
+                    .bg(rgb(0xe2c08d).opacity(if current { 0.8 } else { 0.3 }))
+            }))
             .when_some(selected, |d, (start, end)| {
                 d.child(
                     div()
@@ -1216,6 +1239,7 @@ impl DiffView {
             }
         }
         self.clamp_scroll_x();
+        self.search(cx);
         cx.notify();
     }
     /// A jump holds until its file has loaded, then lets go.
@@ -1676,6 +1700,15 @@ impl DiffView {
                     .flex()
                     .items_center()
                     .gap(px(2.))
+                    .child(
+                        tool_button("find", "Find", "search", true)
+                            .debug_selector(|| "diff-find".into())
+                            .tooltip(tip("Find"))
+                            .when(self.find.open, |d| d.bg(content(0.1)))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_find(window, cx)),
+                            ),
+                    )
                     .child(
                         tool_button("previous-hunk", "Previous hunk", "chevron-up", can_prev)
                             .when(can_prev, |d| {
@@ -2557,6 +2590,11 @@ impl Render for DiffView {
             .on_action(cx.listener(|this, _: &PreviousHunk, _, cx| this.navigate(-1, cx)))
             .on_action(cx.listener(|this, _: &NextHunk, _, cx| this.navigate(1, cx)))
             .on_action(cx.listener(|this, _: &crate::input::Copy, _, cx| this.copy_selection(cx)))
+            .on_action(
+                cx.listener(|this, _: &crate::file_editor::Find, window, cx| {
+                    this.open_find(window, cx)
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -2619,6 +2657,7 @@ impl Render for DiffView {
                 }),
             )
             .child(self.toolbar(cx))
+            .children(self.find_bar(cx))
             .child(
                 div()
                     .id("unified-diff")
@@ -3348,5 +3387,102 @@ mod tests {
         visual.refresh().unwrap();
         visual.run_until_parked();
         assert!(visual.debug_bounds("diff-jump-0").is_none());
+    }
+
+    #[gpui::test]
+    fn find_counts_every_file_steps_around_and_opens_collapsed_files(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let m = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let window = cx.update(|cx| {
+            crate::input::bind(cx);
+            bind(cx);
+            cx.open_window(Default::default(), |_, cx| cx.new(DiffView::new))
+                .unwrap()
+        });
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(cx, |view, window, cx| {
+                view.set_files(
+                    vec![
+                        file("a.rs", "foo 1\nx\n", "foo 2\nx\n"),
+                        file("b.rs", "y\n", "Foo\n"),
+                        file("c.rs", "z\n", "FOO z\n"),
+                    ],
+                    cx,
+                );
+                view.toggle(2, cx);
+                window.focus(&view.focus, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(&format!("{m}-f"));
+        cx.simulate_input("foo");
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            window
+                .update(cx, |view, _, _| {
+                    let current = view.find.matches.get(view.find.current).map(|m| m.file);
+                    (view.find.matches.len(), current, view.open.contains("c.rs"))
+                })
+                .unwrap()
+        };
+        window
+            .update(cx, |view, window, cx| {
+                assert!(view.find.open);
+                assert!(view.find.field.focus_handle(cx).is_focused(window));
+            })
+            .unwrap();
+        assert!(cx.debug_bounds("diff-find-bar").is_some());
+        assert_eq!(state(cx), (4, Some(0), false));
+        cx.simulate_keystrokes("enter enter");
+        assert_eq!(state(cx), (4, Some(1), false));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(cx), (4, Some(2), true), "the collapsed file opens");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(cx), (4, Some(0), true), "next wraps to the first");
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(state(cx), (4, Some(2), true), "previous wraps to the last");
+        window
+            .update(cx, |view, _, cx| {
+                let row = view.file_rows[2] + 1 + view.find.matches[3].row;
+                assert_eq!(view.found_in(row, 2, 0), vec![(0, 3, true)]);
+                let line = |view: &DiffView| {
+                    let m = view.find.matches[view.find.current];
+                    (m.file, m.block, m.line, m.start)
+                };
+                let before = line(view);
+                view.set_split(true, cx);
+                assert_eq!(view.find.matches.len(), 4);
+                assert_eq!(line(view), before, "the current match stays on its line");
+                view.set_files(vec![file("a.rs", "foo\n", "foo foo\n")], cx);
+                assert_eq!(view.find.matches.len(), 3, "new content is searched");
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        window
+            .update(cx, |view, window, cx| {
+                assert!(!view.find.open);
+                assert!(view.find.matches.is_empty());
+                assert!(view.focus.is_focused(window));
+                assert!(view.found_in(view.file_rows[0] + 1, 0, 0).is_empty());
+                let _ = cx;
+            })
+            .unwrap();
+        assert!(cx.debug_bounds("diff-find-bar").is_none());
+        cx.simulate_keystrokes(&format!("{m}-f"));
+        window
+            .update(cx, |view, _, cx| {
+                let field = view.find.field.read(cx);
+                assert_eq!(field.content.as_ref(), "foo");
+                assert_eq!(field.selection_range(), 0..3);
+                assert_eq!(view.find.matches.len(), 3);
+            })
+            .unwrap();
     }
 }

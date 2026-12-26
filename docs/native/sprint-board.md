@@ -144,10 +144,11 @@ override it in the binding.
 `BoardRoles` maps a board's columns to meanings by type and English title
 (case-insensitive): status, priority (status/dropdown titled priority),
 people (assignee/owner/person), points (numbers titled points/story
-points/sp/estimation), due, start, sprint (board_relation titled sprint),
-type, epic, description (long_text), product module. Titles in other
-languages are mapped with the binding's per-board role overrides
-(`roles`, keyed by board id or `*`).
+points/sp/estimation), time estimate and time spent (numbers titled so, in
+hours; a title in minutes or days is left out), due, start, sprint
+(board_relation titled sprint), type, epic, description (long_text),
+product module. Titles in other languages are mapped with the binding's
+per-board role overrides (`roles`, keyed by board id or `*`).
 
 ## Where it opens
 
@@ -285,8 +286,9 @@ Dev tab (docs/native/modes.md).
 - **Edit in place, delete.** In the drawer the title and description are
   edited in place (a click, then ↩ or Save; Escape leaves them), through
   `Tracker::set_title` and `set_description` (a GitHub draft, issue or
-  pull request alike; monday.com renames only). Priority, Points and Due
-  show only on boards with such a field. "Delete card…" (the card's menu,
+  pull request alike; monday.com renames only). Priority, Points, Time
+  estimate, Time spent and Due show only on boards with such a field. Their
+  fields follow the card, except one that holds something not saved yet. "Delete card…" (the card's menu,
   or the drawer's trash button) asks first, then takes the card off the
   board and deletes it (`Tracker::delete_item`; GitHub takes the item off
   the project, Linear keeps it in its trash a while); a refusal puts it
@@ -302,7 +304,8 @@ Dev tab (docs/native/modes.md).
   (`SprintTracker::move_to_sprint`). The board changes first and goes back,
   with a note, when the tracker refuses; a success refetches the board.
 - **Drawer.** A click opens the card's drawer: status, priority, assignees
-  (Assign me, people on the board), points, due date, description,
+  (Assign me, people on the board), points, time estimate and time spent
+  (hours), due date, description,
   subitems, files, updates with a composer and replies, Copy ID, Copy
   link, Open in monday.com, and **Start** (**Continue** when the card-link
   store has a chat on the card). The drawer is a reusable entity,

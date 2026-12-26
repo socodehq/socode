@@ -200,16 +200,13 @@ impl Shell {
                             Target::File { path, location } => {
                                 // A file from another open project opens in that project.
                                 let cwd = this.switch_to_file_project(path, window, cx);
-                                this.open_review(
-                                    crate::review::ReviewTab::File {
-                                        cwd,
-                                        path: path.clone(),
-                                    },
-                                    window,
-                                    cx,
-                                );
+                                let tab = crate::review::ReviewTab::File {
+                                    cwd,
+                                    path: path.clone(),
+                                };
+                                this.open_review(tab.clone(), window, cx);
                                 if let Some((line, column)) = location
-                                    && let Some(pane) = this.active_review(cx)
+                                    && let Some(pane) = this.opened_review(&tab, cx)
                                 {
                                     pane.update(cx, |p, cx| {
                                         p.navigate_file(*line as usize, *column as usize, cx)

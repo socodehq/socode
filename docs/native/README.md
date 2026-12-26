@@ -107,7 +107,8 @@ Design notes: [worktrees.md](worktrees.md).
 ## Branches
 
 The branches popup opens from the branch name in the footer or the Changes
-header, and from **Git → Branches…**. A click on a branch checks it out; its
+header, and from **Git → Branches…**. The current branch comes first, then
+the starred, recent, local and remote ones. A click on a branch checks it out; its
 `›` or a right click opens its actions (checkout, new branch, rebase, merge,
 star, rename, delete). With **Settings → General → Clicking a branch** on
 **Show actions**, a click, Enter and → open those actions instead, Checkout
@@ -205,8 +206,8 @@ open "crates/socode-gpui/target/release/SOCode.app"
 
 The application ID is `dev.socode.desktop` (`dev.usemono.gpui` until
 2026-12-06; the app moves the earlier data directories and keychain items on
-its first start). Builds are signed locally, without Apple notarization, and
-the app does not update itself. Release disk images are made with
+its first start). These builds are signed locally, without Apple notarization.
+Release disk images, signed with a Developer ID and notarized, are made with
 `scripts/release-macos.sh` ([release.md](release.md)). Linux and Windows builds
 produce a standalone executable
 under `crates/socode-gpui/target/release/`. `CARGO_TARGET_DIR` and

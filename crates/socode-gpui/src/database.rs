@@ -11,6 +11,7 @@ mod edit;
 mod external;
 mod find;
 mod grid;
+mod lookup;
 mod mongo;
 mod plan;
 mod redis;
@@ -704,6 +705,7 @@ pub(crate) struct DatabaseView {
     focus_grid: bool,
     /// A grid cell's menu, or the list of its values.
     grid_menu: Option<edit::GridMenu>,
+    row_lookup: Option<lookup::RowLookup>,
     /// One row's columns, edited as a form.
     row_form: Option<edit::RowForm>,
     /// The statements of a submit or its undo, shown before they run.
@@ -1003,6 +1005,7 @@ impl DatabaseView {
             cell_blur: None,
             focus_grid: false,
             grid_menu: None,
+            row_lookup: None,
             row_form: None,
             change_preview: None,
             results_hidden: saved.results_hidden,
@@ -2964,6 +2967,7 @@ impl DatabaseView {
                             *shared = sql::Catalog::from_entries(catalog);
                         }
                         this.catalog_started.insert(key.clone());
+                        this.catalog_loaded(&key, cx);
                     }
                     let node = this
                         .nodes
@@ -3082,6 +3086,7 @@ impl DatabaseView {
                     if let Ok(mut shared) = this.catalog_for(&key).write() {
                         *shared = sql::Catalog::from_entries(entries);
                     }
+                    this.catalog_loaded(&key, cx);
                 }
                 _ => {
                     this.catalog_started.remove(&key);
@@ -3511,6 +3516,11 @@ impl DatabaseView {
         window.focus(&dialog.focus_handle(cx), cx);
         self.dialog = Some((dialog, subscription));
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dialog_focus_for_test(&self, cx: &gpui::App) -> Option<FocusHandle> {
+        Some(self.dialog.as_ref()?.0.focus_handle(cx))
     }
 
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4106,6 +4116,7 @@ impl DatabaseView {
             } else {
                 table
             },
+            kinds: (self.active_index()).map_or_else(Vec::new, |ix| self.column_kinds(ix)),
         }
     }
 

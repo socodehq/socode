@@ -548,9 +548,7 @@ impl Shell {
             "find" => self.find_connections(window, cx),
             "add" => {
                 self.open_database(window, cx);
-                if let Some(view) = self.database.clone() {
-                    view.update(cx, |view, cx| view.edit_source(None, window, cx));
-                }
+                self.edit_data_source(None, window, cx);
             }
             "open-db" => self.open_database(window, cx),
             "source" | "open" => {
@@ -561,11 +559,7 @@ impl Shell {
             }
             "edit" => {
                 self.open_database(window, cx);
-                if let Some(view) = self.database.clone() {
-                    view.update(cx, |view, cx| {
-                        view.edit_source(Some(rest.to_owned()), window, cx)
-                    });
-                }
+                self.edit_data_source(Some(rest.to_owned()), window, cx);
             }
             "connect" => {
                 let view = self.ensure_database(window, cx);
@@ -615,6 +609,21 @@ impl Shell {
             }
             _ => {}
         }
+    }
+
+    /// The data source dialog, in the window that shows the Database view.
+    fn edit_data_source(
+        &mut self,
+        id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let database = super::app_views::AppView::Database;
+        self.in_view_window(database, window, cx, move |shell, window, cx| {
+            if let Some(view) = shell.database.clone() {
+                view.update(cx, |view, cx| view.edit_source(id, window, cx));
+            }
+        });
     }
 
     fn open_tunnel(&mut self, id: &str, cx: &mut Context<Self>) {

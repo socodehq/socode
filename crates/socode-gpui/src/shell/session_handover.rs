@@ -51,7 +51,7 @@ impl Shell {
                     0
                 } else if tab.is_some_and(|tab| tabs.contains(&tab)) {
                     1
-                } else if tab.is_some() {
+                } else if ws.is_open(**id) {
                     2
                 } else if !summary.archived {
                     3
@@ -202,6 +202,7 @@ impl Shell {
                 if this.workspace.tab_of(pane).is_some() {
                     this.finish_close_pane(pane, window, cx);
                 }
+                this.workspace.remove_detached(pane);
                 if let Some(review) = this.reviews.remove(&pane) {
                     review.update(cx, |r, cx| r.cache_closed(cx));
                 }

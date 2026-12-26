@@ -1,6 +1,6 @@
 //! The Git branches popup, after IntelliJ's: a search field, the Git actions,
-//! then Starred, Recent, Local and Remote branches as folding trees. A
-//! branch's icon stars it, which keeps it in Starred at the top, and its `›`
+//! then the Current branch and the Starred, Recent, Local and Remote ones as
+//! folding trees. A branch's icon stars it, which keeps it in Starred, and its `›`
 //! (or a right click) opens its own actions: checkout, branch from it, merge,
 //! rebase, star, rename, delete. A click on a branch checks it out, or, with
 //! the "Clicking a branch" preference on "actions", opens those actions too
@@ -8,9 +8,9 @@
 //! the data, the search or a fold changes, so hundreds of branches stay light.
 use crate::{input, popover, theme::*};
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, MouseButton,
-    Pixels, Point, Role, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle,
-    Window, div, prelude::*, px, rgb, uniform_list,
+    AnyElement, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    MouseButton, Pixels, Point, Role, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window, div, prelude::*, px, rgb, uniform_list,
 };
 use socode_core::{
     git::{self, Branch, BranchInfo, BranchRow},
@@ -27,6 +27,8 @@ pub(crate) enum PopupEvent {
     Close,
     /// A branch was created, switched, updated, renamed or deleted.
     Changed(String),
+    /// A branch's name went to the clipboard; nothing in the repository changed.
+    Copied(String),
     Merge(String),
     Rebase(String),
     Update,
@@ -243,7 +245,7 @@ impl BranchPopup {
             cwd,
             info: None,
             search,
-            expanded: ["sec:starred", "sec:recent", "sec:local"]
+            expanded: ["sec:current", "sec:starred", "sec:recent", "sec:local"]
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
@@ -315,6 +317,27 @@ impl BranchPopup {
             rows.push(Row::Rule);
         }
         if query.is_empty() {
+            // None on a detached HEAD or before the first commit.
+            let current = info.current.as_ref().and_then(|name| {
+                info.branches
+                    .iter()
+                    .position(|b| b.remote.is_none() && &b.name == name)
+            });
+            if let Some(ix) = current {
+                let open = self.expanded.contains("sec:current");
+                rows.push(Row::Section {
+                    key: "sec:current",
+                    title: "Current",
+                    open,
+                });
+                if open {
+                    rows.push(Row::Branch {
+                        ix,
+                        depth: 0,
+                        label: info.branches[ix].name.clone(),
+                    });
+                }
+            }
             let starred = starred_order(&info.branches);
             if !starred.is_empty() {
                 let open = self.expanded.contains("sec:starred");
@@ -556,7 +579,7 @@ impl BranchPopup {
                 .and_then(|b| b.get(*ix))
                 .is_some_and(|b| b.name == place.name && b.remote == place.remote)
         };
-        // A starred or recent branch has several rows: the one it was on.
+        // A current, starred or recent branch has several rows: the one it was on.
         let rows = self.rows.iter().enumerate().filter(|(_, row)| same(row));
         if let Some((at, _)) = rows.min_by_key(|(at, _)| at.abs_diff(place.row)) {
             self.active = at;
@@ -674,6 +697,10 @@ impl BranchPopup {
                 );
             }
             "push" => cx.emit(PopupEvent::Push),
+            "copy-name" => {
+                cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
+                cx.emit(PopupEvent::Copied(format!("Copied ‘{full}’")));
+            }
             "star" => {
                 let at = self.info.as_ref().and_then(|info| {
                     info.branches
@@ -1193,6 +1220,7 @@ fn branch_actions_for(target: &Target, current: Option<&str>) -> Vec<(&'static s
     } else if target.remote.is_none() && target.has_upstream {
         out.push(("update-branch", "Update".to_owned(), true));
     }
+    out.push(("copy-name", "Copy Branch Name".to_owned(), true));
     let star = if target.starred { "Unstar" } else { "Star" };
     out.push(("star", star.to_owned(), true));
     if target.remote.is_none() {
@@ -1458,6 +1486,7 @@ mod tests {
                 "rebase",
                 "merge",
                 "update-branch",
+                "copy-name",
                 "star",
                 "rename",
                 "delete"
@@ -1476,7 +1505,14 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "checkout", "branch", "update", "push", "star", "rename", "delete"
+                "checkout",
+                "branch",
+                "update",
+                "push",
+                "copy-name",
+                "star",
+                "rename",
+                "delete"
             ]
         );
         assert_eq!(
@@ -1509,6 +1545,7 @@ mod tests {
                 "checkout",
                 "branch",
                 "update-branch",
+                "copy-name",
                 "star",
                 "rename",
                 "delete"
@@ -1619,6 +1656,8 @@ mod tests {
         assert_eq!(
             shape(cx),
             [
+                "[Current]",
+                "main",
                 "[Starred]",
                 "main",
                 "[Recent]",
@@ -1635,6 +1674,8 @@ mod tests {
         assert_eq!(
             shape(cx),
             [
+                "[Current]",
+                "main",
                 "[Starred]",
                 "main",
                 "topic",
@@ -1649,6 +1690,48 @@ mod tests {
             .read_with(cx, |popup, _| assert_eq!(popup.error, None))
             .unwrap();
         assert_eq!(git(&["config", "branch.topic.socode-starred"]), "true");
+    }
+
+    #[gpui::test]
+    fn the_current_branch_leads_the_list_and_folds(cx: &mut gpui::TestAppContext) {
+        let (_root, window) = popup_on_two_branches(Default::default(), cx);
+        let top = |cx: &mut gpui::TestAppContext| -> Vec<String> {
+            window
+                .read_with(cx, |popup, _| {
+                    popup
+                        .rows
+                        .iter()
+                        .filter_map(|r| match r {
+                            Row::Section { title, .. } => Some(format!("[{title}]")),
+                            Row::Branch { label, .. } => Some(label.clone()),
+                            _ => None,
+                        })
+                        .take(2)
+                        .collect()
+                })
+                .unwrap()
+        };
+        let set = |current: Option<&str>, cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |popup, _, cx| {
+                    popup.info.as_mut().unwrap().current = current.map(str::to_owned);
+                    popup.rebuild(cx);
+                })
+                .unwrap()
+        };
+        // A branch in a folder shows its whole name.
+        set(Some("feat/x"), cx);
+        assert_eq!(top(cx), ["[Current]", "feat/x"]);
+        window
+            .update(cx, |popup, _, cx| popup.toggle("sec:current", cx))
+            .unwrap();
+        assert_eq!(top(cx)[0], "[Current]");
+        assert_ne!(top(cx)[1], "feat/x");
+        // Detached, or on a branch without a commit: nothing to show.
+        for current in [None, Some("unborn")] {
+            set(current, cx);
+            assert_ne!(top(cx)[0], "[Current]");
+        }
     }
 
     /// A repository on `main` with the branches `topic` and `feat/x`, each
@@ -1869,6 +1952,37 @@ mod tests {
                 matches!(popup.mode, Mode::Create { base: None })
             })
             .unwrap()
+    }
+
+    #[gpui::test]
+    fn copying_a_branch_name_puts_its_full_name_on_the_clipboard(cx: &mut gpui::TestAppContext) {
+        let (_root, window) = popup_on_two_branches(Default::default(), cx);
+        press(window, "t o p", cx);
+        let local = row_of(window, "topic", cx);
+        let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = said.clone();
+        window
+            .update(cx, |_, _, cx| {
+                cx.subscribe_self(move |_, event: &PopupEvent, _| {
+                    if let PopupEvent::Copied(what) = event {
+                        heard.borrow_mut().push(what.clone());
+                    }
+                })
+                .detach()
+            })
+            .unwrap();
+        for (at, name) in [(local, "topic"), (local + 1, "origin/topic")] {
+            window
+                .update(cx, |popup, _, cx| {
+                    popup.open_branch(branch_at(popup, at), cx);
+                    popup.run_branch_action("copy-name", cx);
+                })
+                .unwrap();
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied.as_deref(), Some(name));
+        }
+        cx.run_until_parked();
+        assert_eq!(*said.borrow(), ["Copied ‘topic’", "Copied ‘origin/topic’"]);
     }
 
     #[gpui::test]
@@ -2142,13 +2256,21 @@ mod tests {
         window
             .update(cx, |popup, _, cx| popup.activate_row(local, false, cx))
             .unwrap();
-        // The current branch shows its actions, where Checkout is off.
+        // The current branch shows its actions, where Checkout is off. The
+        // pointer rests on whichever action took the row's place, so the
+        // active action is not the one to look at.
         let main = row_of(window, "main", cx);
         click_row(window, main, gpui::Modifiers::none(), cx);
-        assert_eq!(
-            open_actions(window, cx),
-            Some(("main".to_owned(), "checkout", false))
-        );
+        let checkout = window
+            .read_with(cx, |popup, _| match &popup.mode {
+                Mode::Branch(target) => {
+                    let (id, _, enabled) = popup.branch_actions(target)[0].clone();
+                    Some((target.full(), id, enabled))
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(checkout, Some(("main".to_owned(), "checkout", false)));
         assert_eq!(head(&root), "main");
     }
 
@@ -2241,7 +2363,8 @@ mod tests {
                     .collect()
             })
             .unwrap();
-        assert_eq!(branch_rows.len(), 4);
+        // The four local branches, and the current one again under Current.
+        assert_eq!(branch_rows.len(), 5);
 
         let bounds = |visual: &mut VisualTestContext, selector: String| {
             visual

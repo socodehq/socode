@@ -181,6 +181,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reveal_detached(pane, cx) {
+            return;
+        }
         let Some(owner) = self.workspace.browser_panes.get(&pane).map(|b| b.owner) else {
             return;
         };
@@ -419,6 +422,9 @@ impl Shell {
             self.pane_motion = None;
             self.fit_sidebar(cx);
             self.open_browser_pane(pane, window, cx);
+            if self.workspace.window_of(opener).is_some() {
+                window.activate_window();
+            }
         } else {
             self.workspace.active = active;
             self.persist(cx);

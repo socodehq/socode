@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # Build a SOCode release for macOS on Apple Silicon: the app, signed with the
-# release certificate, in a drag-to-Applications disk image.
-#   scripts/release-macos.sh [--allow-adhoc] [--package-only]
+# Developer ID certificate and notarized by Apple, in a drag-to-Applications
+# disk image.
+#   scripts/release-macos.sh [--allow-adhoc] [--package-only] [--skip-notarization]
 # Writes dist/SOCode-<version>-arm64.dmg and dist/SOCode-<version>-arm64.dmg.sha256.
 # --package-only skips the build and packages the SOCode.app already in the
 # release target directory (it must be signed with the chosen identity).
 #
-# Signing: the identity "SOCode Release Signing"
-# (scripts/signing-cert.sh --release makes it once; SOCODE_SIGNING_IDENTITY
-# names another). Without it the script stops, unless --allow-adhoc is given
-# to try the packaging locally: an ad-hoc release would make every user's
-# macOS forget the app's permissions with each update. No hardened runtime,
-# no notarization. The version is the workspace version in
+# Signing: the "Developer ID Application" certificate of the team in
+# release_team below (SOCODE_SIGNING_IDENTITY names another identity).
+# Without it the script stops, unless --allow-adhoc is given to try the
+# packaging locally: an ad-hoc release would make every user's macOS forget
+# the app's permissions with each update.
+# Notarization: Apple checks the app, then the disk image, and both carry its
+# ticket. The credentials are the notarytool keychain profile "socode"
+# (SOCODE_NOTARY_PROFILE names another, SOCODE_NOTARY_KEYCHAIN the keychain it
+# is in). --skip-notarization leaves this out, for local tests only; so does
+# an identity that is not a Developer ID. The version is the workspace version in
 # crates/socode-gpui/Cargo.toml. The disk image is made with dmgbuild
 # (installed into target/dmgbuild-venv on first use; needs python3) from
 # crates/socode-gpui/macos/dmg/settings.py. The image is also the update
@@ -26,11 +31,13 @@ fi
 
 allow_adhoc=0
 package_only=0
+notarize=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --allow-adhoc) allow_adhoc=1; shift ;;
     --package-only) package_only=1; shift ;;
-    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+    --skip-notarization) notarize=0; shift ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -46,7 +53,15 @@ dist=dist
 dmg="$dist/$app_name-$version-$arch.dmg"
 
 # --- Signing identity -------------------------------------------------------
-identity_name="${SOCODE_SIGNING_IDENTITY:-SOCode Release Signing}"
+# Never change the team: users' macOS permissions and keychain access are tied
+# to it, and another one resets them all (docs/native/release.md).
+release_team=B7PVLJDAP9
+identity_name="${SOCODE_SIGNING_IDENTITY:-}"
+if [ -z "$identity_name" ]; then
+  identity_name="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n "s/.*\"\(Developer ID Application: .* ($release_team)\)\".*/\1/p" | head -n 1)"
+  [ -n "$identity_name" ] || identity_name="Developer ID Application ($release_team)"
+fi
 identity_hash=
 if [ "$identity_name" != - ]; then
   identity_hash="$(security find-identity -v -p codesigning 2>/dev/null \
@@ -54,19 +69,64 @@ if [ "$identity_name" != - ]; then
 fi
 if [ -n "$identity_hash" ]; then
   printf 'Signing with "%s" (%s).\n' "$identity_name" "$identity_hash"
-  if [ "$identity_name" != 'SOCode Release Signing' ]; then
-    echo "warning: \"$identity_name\" is not the release certificate; do not publish this build." >&2
-  fi
+  case "$identity_name" in
+    "Developer ID Application: "*" ($release_team)") ;;
+    *) echo "warning: \"$identity_name\" is not the release certificate; do not publish this build." >&2 ;;
+  esac
   sign_identity="$identity_name"
 elif [ "$allow_adhoc" = 1 ]; then
   echo "warning: no \"$identity_name\" identity; signing ad hoc (--allow-adhoc). Do not publish this build." >&2
   sign_identity=-
 else
   echo "No code-signing identity \"$identity_name\" in the keychain." >&2
-  echo 'Make it once with scripts/signing-cert.sh --release --export PATH.p12 (or import the backup .p12),' >&2
+  echo 'Import the backup .p12 of the certificate (docs/native/release.md),' >&2
   echo 'or pass --allow-adhoc to test the packaging locally.' >&2
   exit 1
 fi
+
+# --- Notarization credentials ------------------------------------------------
+case "$identity_name" in
+  "Developer ID Application: "*) ;;
+  *) notarize=0 ;;
+esac
+notary_auth=(--keychain-profile "${SOCODE_NOTARY_PROFILE:-socode}")
+if [ -n "${SOCODE_NOTARY_KEYCHAIN:-}" ]; then
+  notary_auth+=(--keychain "$SOCODE_NOTARY_KEYCHAIN")
+fi
+if [ "$notarize" = 1 ]; then
+  # Before the long build: a missing or revoked password stops here.
+  if ! xcrun notarytool history "${notary_auth[@]}" >/dev/null; then
+    echo 'Cannot use the notarization credentials; see "Once: notarization" in docs/native/release.md.' >&2
+    exit 1
+  fi
+else
+  echo 'warning: not notarizing; macOS blocks this build on other Macs. Do not publish it.' >&2
+fi
+
+# Has Apple check the file $1 (a zip or disk image) and stops unless it is
+# accepted, printing Apple's log.
+notarize_file() {
+  local result id status
+  printf 'Notarizing %s...\n' "$(basename "$1")"
+  result="$(xcrun notarytool submit "$1" "${notary_auth[@]}" --wait --timeout 60m --output-format json)" || true
+  id="$(printf '%s' "$result" | plutil -extract id raw -o - - 2>/dev/null)" || id=
+  status="$(printf '%s' "$result" | plutil -extract status raw -o - - 2>/dev/null)" || status=
+  if [ "$status" != Accepted ]; then
+    echo "Apple did not accept $(basename "$1") for notarization: ${status:-no answer}" >&2
+    printf '%s\n' "$result" >&2
+    [ -z "$id" ] || xcrun notarytool log "$id" "${notary_auth[@]}" >&2 || true
+    exit 1
+  fi
+}
+
+# Stops unless $1 carries Apple's ticket and counts as notarized. Not with
+# spctl: it answers for this Mac's settings, and rejects every app from
+# outside the App Store where only those are allowed.
+check_notarized() {
+  xcrun stapler validate -q "$1"
+  codesign --verify --strict --check-notarization -R=notarized "$1"
+  printf 'Notarized: %s\n' "$1"
+}
 
 # --- Build and bundle (arm64 only) -------------------------------------------
 target_root="${CARGO_TARGET_DIR:-crates/socode-gpui/target}"
@@ -94,6 +154,16 @@ if [ "$binary_archs" != "$arch" ]; then
 fi
 codesign --verify --deep --strict "$app"
 codesign -dvv "$app" 2>&1 | grep -E '^(Identifier|Authority|Signature)=' || true
+if [ "$notarize" = 1 ]; then
+  # The app first, on its own: with the ticket stapled to it, it opens offline
+  # too, and so does the copy Sparkle takes out of the disk image.
+  notary_zip="$(mktemp -d)/$app_name.zip"
+  ditto -c -k --keepParent "$app" "$notary_zip"
+  notarize_file "$notary_zip"
+  rm -rf "$(dirname "$notary_zip")"
+  xcrun stapler staple -q "$app"
+  check_notarized "$app"
+fi
 
 # --- Disk image ---------------------------------------------------------------
 # A styled drag-to-install window: the app and an Applications link on the
@@ -133,7 +203,15 @@ package_dmg() {
 mkdir -p "$dist"
 package_dmg "$app" "$dmg"
 if [ "$sign_identity" != - ]; then
-  codesign --force --sign "$sign_identity" "$dmg"
+  dmg_sign_options=()
+  case "$identity_name" in "Developer ID Application: "*) dmg_sign_options=(--timestamp) ;; esac
+  codesign --force ${dmg_sign_options[@]+"${dmg_sign_options[@]}"} --sign "$sign_identity" "$dmg"
+fi
+# Before the checksum and the update signature: stapling changes the file.
+if [ "$notarize" = 1 ]; then
+  notarize_file "$dmg"
+  xcrun stapler staple -q "$dmg"
+  check_notarized "$dmg"
 fi
 hdiutil verify -quiet "$dmg"
 (cd "$dist" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")

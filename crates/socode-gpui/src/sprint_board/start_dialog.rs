@@ -156,6 +156,8 @@ fn placeholder(seed: &Seed) -> Card {
         people: Vec::new(),
         people_ids: Vec::new(),
         points: None,
+        time_estimate: None,
+        time_spent: None,
         start: None,
         due: None,
         kind: Vec::new(),

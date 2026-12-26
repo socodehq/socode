@@ -154,7 +154,7 @@ impl Shell {
             .terminal_panes
             .iter()
             .filter(|(pane, t)| {
-                self.workspace.tab_of(**pane).is_some()
+                self.workspace.is_open(**pane)
                     && self
                         .session_summaries
                         .get(&t.owner)

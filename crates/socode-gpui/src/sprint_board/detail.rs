@@ -5,7 +5,7 @@
 //! refuses.
 use super::{
     Event, SprintBoardView, Undo,
-    card_detail::{self, CardDetail, Edit, Facts, StatusChoice},
+    card_detail::{self, CardDetail, Edit, Facts, Number, StatusChoice},
     model,
 };
 use gpui::{AnyElement, AppContext, Context, Entity, IntoElement, Subscription, Window};
@@ -104,7 +104,7 @@ impl SprintBoardView {
             }
             Edit::Priority(label) => self.set_priority(id, label, cx),
             Edit::Person { id: person, name } => self.toggle_person(id, person, name, cx),
-            Edit::Points(points) => self.set_points(id, points, cx),
+            Edit::Number(number, value) => self.set_number(id, number, value, cx),
             Edit::Due(due) => self.set_due(id, due, cx),
         }
     }
@@ -149,7 +149,7 @@ impl SprintBoardView {
         let card = self.card(&detail.item)?.clone();
         let facts = self.detail_facts(&card);
         let view = detail.view.clone();
-        view.update(cx, |view, _| view.set_facts(card, facts));
+        view.update(cx, |view, cx| view.set_facts(card, facts, cx));
         Some(view.into_any_element())
     }
 
@@ -325,18 +325,18 @@ impl SprintBoardView {
         );
     }
 
-    pub(super) fn set_points(&mut self, id: &str, points: Option<f64>, cx: &mut Context<Self>) {
-        if self.card(id).is_some_and(|c| c.points == points) {
+    fn set_number(&mut self, id: &str, number: Number, value: Option<f64>, cx: &mut Context<Self>) {
+        if self.card(id).is_some_and(|c| number.of(c) == value) {
             return;
         }
-        let Some(column) = self.column(ColumnRole::Points, "points", cx) else {
+        let Some(column) = self.column(number.role(), number.noun(), cx) else {
             return;
         };
         self.edit(
             id,
-            "Changing the points",
-            |card| card.points = points,
-            move |client, card| client.set_number(&card.board_id, &card.id, &column, points),
+            number.changing(),
+            |card| number.set(card, value),
+            move |client, card| client.set_number(&card.board_id, &card.id, &column, value),
             cx,
         );
     }

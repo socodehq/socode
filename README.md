@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="crates/socode-gpui/assets/app-icon-dark.png" width="128" alt="SOCode app icon">
+</p>
+
 <h1 align="center">SOCode</h1>
 
 <p align="center">
@@ -33,8 +37,7 @@ developed independently from it.
 
 [Download the latest release](https://socode.dev/download) (Apple Silicon,
 macOS 14 or later), open the `.dmg` and drag SOCode into Applications. It is
-not notarized yet, so allow the first launch in System Settings → Privacy &
-Security → Open Anyway. SOCode updates itself after that.
+signed and notarized by Apple, and updates itself after that.
 
 SOCode counts its users with a random install ID, the app and macOS versions
 and the processor type; nothing about your projects, files or prompts. You can

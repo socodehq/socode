@@ -14,6 +14,10 @@ pub enum Role {
     Priority,
     People,
     Points,
+    /// The hours a card is expected to take.
+    TimeEstimate,
+    /// The hours worked on a card.
+    TimeSpent,
     Due,
     Start,
     /// A `board_relation` linking a task to its sprint item (monday dev).
@@ -33,11 +37,13 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 15] = [
+    pub const ALL: [Role; 17] = [
         Role::Status,
         Role::Priority,
         Role::People,
         Role::Points,
+        Role::TimeEstimate,
+        Role::TimeSpent,
         Role::Due,
         Role::Start,
         Role::Sprint,
@@ -57,6 +63,8 @@ impl Role {
             Role::Priority => "Priority",
             Role::People => "People",
             Role::Points => "Points",
+            Role::TimeEstimate => "Time estimate",
+            Role::TimeSpent => "Time spent",
             Role::Due => "Due date",
             Role::Start => "Start date",
             Role::Sprint => "Sprint",
@@ -77,7 +85,7 @@ impl Role {
             Role::Status => &["status"],
             Role::Priority => &["status", "dropdown"],
             Role::People => &["people"],
-            Role::Points => &["numbers"],
+            Role::Points | Role::TimeEstimate | Role::TimeSpent => &["numbers"],
             Role::Due | Role::Start => &["date"],
             Role::Sprint => &["board_relation"],
             Role::Type | Role::Module => &["dropdown", "status", "tags", "text"],
@@ -116,6 +124,21 @@ impl Role {
                 "estimate",
                 "effort",
             ],
+            Role::TimeEstimate => &[
+                "time estimate",
+                "time estimation",
+                "estimated time",
+                "estimated hours",
+                "estimate hours",
+                "estimate h",
+            ],
+            Role::TimeSpent => &[
+                "time spent",
+                "hours spent",
+                "spent hours",
+                "actual time",
+                "actual hours",
+            ],
             Role::Due => &["due date", "due", "deadline", "end date", "end"],
             Role::Start => &["start date", "start"],
             Role::Sprint => &["sprint", "sprints", "current sprint"],
@@ -142,6 +165,8 @@ impl Role {
     fn excluded(self) -> &'static [&'static str] {
         match self {
             Role::Points => &["h", "hour", "hours", "time", "spent"],
+            // The board shows these as hours.
+            Role::TimeEstimate | Role::TimeSpent => &["min", "mins", "minutes", "day", "days"],
             Role::Sprint => &["ready", "backlog", "card"],
             _ => &[],
         }
@@ -171,6 +196,10 @@ pub struct BoardRoles {
     pub people: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub points: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_estimate: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_spent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -206,6 +235,8 @@ impl BoardRoles {
             Role::Priority => &self.priority,
             Role::People => &self.people,
             Role::Points => &self.points,
+            Role::TimeEstimate => &self.time_estimate,
+            Role::TimeSpent => &self.time_spent,
             Role::Due => &self.due,
             Role::Start => &self.start,
             Role::Sprint => &self.sprint,
@@ -226,6 +257,8 @@ impl BoardRoles {
             Role::Priority => &mut self.priority,
             Role::People => &mut self.people,
             Role::Points => &mut self.points,
+            Role::TimeEstimate => &mut self.time_estimate,
+            Role::TimeSpent => &mut self.time_spent,
             Role::Due => &mut self.due,
             Role::Start => &mut self.start,
             Role::Sprint => &mut self.sprint,
@@ -267,6 +300,8 @@ impl BoardRoles {
         let order = [
             Role::Priority,
             Role::Points,
+            Role::TimeEstimate,
+            Role::TimeSpent,
             Role::Sprint,
             Role::Active,
             Role::Completed,
@@ -300,11 +335,16 @@ impl BoardRoles {
     }
 
     /// These roles with `overrides` on top: a set override wins, `Some("")`
-    /// clears the role.
+    /// clears the role. An hours column mapped to the points is only that.
     pub fn with_overrides(mut self, overrides: &BoardRoles) -> Self {
         for role in Role::ALL {
             if let Some(column) = overrides.slot(role) {
                 self.set(role, Some(column.clone()));
+            }
+        }
+        for role in [Role::TimeEstimate, Role::TimeSpent] {
+            if self.get(role).is_some() && self.get(role) == self.get(Role::Points) {
+                self.set(role, None);
             }
         }
         self
@@ -396,6 +436,7 @@ mod tests {
             ("subtasks", "Subitems", "subtasks"),
             ("n_est", "Time Estimate (h)", "numbers"),
             ("n_sp", "Sprint Points", "numbers"),
+            ("n_spent", "Time Spent (h)", "numbers"),
             ("rel_ready", "Sprint-Ready card", "board_relation"),
             ("rel_any", "Connect boards", "board_relation"),
         ]));
@@ -403,6 +444,8 @@ mod tests {
         assert_eq!(roles.get(Role::Priority), Some("priority"));
         assert_eq!(roles.get(Role::People), Some("assignee"));
         assert_eq!(roles.get(Role::Points), Some("n_sp"));
+        assert_eq!(roles.get(Role::TimeEstimate), Some("n_est"));
+        assert_eq!(roles.get(Role::TimeSpent), Some("n_spent"));
         assert_eq!(roles.get(Role::Start), Some("start_date"));
         assert_eq!(roles.get(Role::Due), Some("due_date"));
         assert_eq!(roles.get(Role::Description), Some("description"));
@@ -439,6 +482,23 @@ mod tests {
         assert_eq!(sprints.get(Role::Active), Some("sprint_activation"));
         assert_eq!(sprints.get(Role::Completed), Some("sprint_completed"));
         assert_eq!(sprints.get(Role::Goal), Some("sprint_goals"));
+    }
+
+    #[test]
+    fn time_columns_are_hours_and_play_one_role() {
+        let detected = BoardRoles::detect(&schema(&[
+            ("est", "Time Estimate (h)", "numbers"),
+            ("spent", "Time spent (min)", "numbers"),
+        ]));
+        assert_eq!(detected.get(Role::TimeEstimate), Some("est"));
+        assert_eq!(detected.get(Role::TimeSpent), None, "minutes are not hours");
+        assert_eq!(detected.get(Role::Points), None);
+        let roles = detected.with_overrides(&BoardRoles {
+            points: Some("est".into()),
+            ..Default::default()
+        });
+        assert_eq!(roles.get(Role::Points), Some("est"));
+        assert_eq!(roles.get(Role::TimeEstimate), None);
     }
 
     #[test]

@@ -29,6 +29,15 @@ impl Shell {
         self.workspace.view_scopes.get(&id).cloned()
     }
 
+    /// The project a view pane belongs to, while the app still has it.
+    pub(super) fn view_pane_project(&self, id: i64) -> Option<String> {
+        let scope = self.view_pane_scope(id)?;
+        let (project, _) = scope.split_once('\0')?;
+        (self.workspace.projects.iter())
+            .find(|path| path_key(path) == project)
+            .cloned()
+    }
+
     /// The open pane of `scope` showing `view`: views are singletons per
     /// scope.
     pub(super) fn scope_view_pane(&self, view: &TitleTab, scope: &str) -> Option<i64> {
@@ -79,6 +88,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> i64 {
+        if let Some(pane) = self.workspace.detached_view(&view) {
+            // The app's only one: it turns to the project asking for it.
+            self.workspace.view_scopes.insert(pane, self.tab_scope());
+            self.reveal_detached(pane, cx);
+            return pane;
+        }
         let (pane, open) = self.place_view_pane(view, how, cx);
         if open {
             self.flash_tab(pane);

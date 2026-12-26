@@ -50,7 +50,7 @@ pub(super) fn thumb(track: f32, content: f32, scroll: f32) -> Option<(f32, f32)>
     if content <= track || track <= 0. {
         return None;
     }
-    let len = (track * track / content).clamp(28., track);
+    let len = (track * track / content).max(28.).min(track);
     let max = content - track;
     Some((scroll / max * (track - len), len))
 }
@@ -331,6 +331,9 @@ mod tests {
     #[test]
     fn thumbs_track_the_scroll_and_hide_when_everything_fits() {
         assert_eq!(thumb(100., 100., 0.), None);
+        // A track shorter than the shortest thumb is filled by it.
+        assert_eq!(thumb(20., 400., 0.), Some((0., 20.)));
+        assert_eq!(thumb(20., 400., 380.), Some((0., 20.)));
         let (offset, len) = thumb(100., 400., 0.).unwrap();
         assert_eq!((offset, len), (0., 28.));
         let (offset, len) = thumb(100., 400., 300.).unwrap();

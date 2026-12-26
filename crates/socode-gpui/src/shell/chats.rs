@@ -527,10 +527,10 @@ impl Shell {
         if !self.hand_over_panes(id, window, cx) {
             return;
         }
-        if self.workspace.tab_of(id).is_some() {
+        if self.workspace.is_open(id) {
             self.close_pane(id, window, cx);
         }
-        if self.workspace.tab_of(id).is_some() {
+        if self.workspace.is_open(id) {
             self.error = Some("Could not move a conversation that is still open".into());
             cx.notify();
             return;

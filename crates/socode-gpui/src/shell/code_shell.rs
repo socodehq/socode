@@ -58,6 +58,7 @@ fn tone_color(tone: Tone) -> gpui::Hsla {
 impl Shell {
     /// Redraws everything a feature's contribution shows in.
     pub(crate) fn code_refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_actions_menu(cx);
         self.invalidate_chrome(cx);
         cx.notify();
     }
@@ -234,9 +235,9 @@ impl Shell {
         }
         let cwd = folder.unwrap_or_else(|| self.working_copy().to_owned());
         let tab = crate::review::ReviewTab::File { cwd, path };
-        self.open_review_tab(tab, OpenIn::PREVIEW, window, cx);
+        self.open_review_tab(tab.clone(), OpenIn::PREVIEW, window, cx);
         if let Some((line, column)) = at
-            && let Some(pane) = self.active_review(cx)
+            && let Some(pane) = self.opened_review(&tab, cx)
         {
             pane.update(cx, |pane, cx| pane.navigate_file(line, column, cx));
         }

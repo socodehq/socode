@@ -129,6 +129,7 @@ mod right_panel;
 mod run_ui;
 mod runtime;
 mod scratches;
+mod screens;
 mod search;
 mod send_morph;
 mod session_mark;
@@ -179,12 +180,13 @@ pub(crate) fn version() -> &'static str {
 }
 
 actions!(application, [Quit]);
-/// Quit once every remaining window is a standalone diff window (including
-/// when none are left), so secondary windows like Little keep the app open.
+/// Quit once every remaining window is a standalone diff window or holds tabs
+/// of the main one (including when none are left), so secondary windows like Little keep the app open.
 fn should_quit_after_window_closed(cx: &App) -> bool {
-    cx.windows()
-        .into_iter()
-        .all(|w| w.downcast::<diff_window::DiffWindow>().is_some())
+    cx.windows().into_iter().all(|w| {
+        w.downcast::<diff_window::DiffWindow>().is_some()
+            || w.downcast::<shell::DetachedRoot>().is_some()
+    })
 }
 
 fn quit(cx: &mut App) {

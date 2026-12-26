@@ -10,6 +10,12 @@ pub(crate) const PROJECT_RAIL_MIN_WIDTH: f32 = 240.;
 pub(crate) const PROJECT_RAIL_MAX_WIDTH: f32 = 360.;
 pub(crate) const PROJECT_RAIL_DEFAULT_WIDTH: f32 = PROJECT_RAIL_MIN_WIDTH;
 
+pub(crate) const ACTIONS_MENU_MIN_WIDTH: f32 = 240.;
+pub(crate) const ACTIONS_MENU_MAX_WIDTH: f32 = 720.;
+pub(crate) const ACTIONS_MENU_DEFAULT_WIDTH: f32 = ACTIONS_MENU_MIN_WIDTH;
+/// About as high as a menu with only its two permanent rows.
+pub(crate) const ACTIONS_MENU_MIN_HEIGHT: f32 = 80.;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum AppView {
     Inbox,
@@ -158,6 +164,24 @@ impl TabGroup {
     }
 }
 
+/// A window of its own holding tabs taken out of the main one
+/// (docs/native/tab-groups.md, "Windows"). Its tabs are in no layout.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct DetachedWindow {
+    pub id: u64,
+    /// Pane ids in strip order.
+    pub tabs: Vec<i64>,
+    pub visible: i64,
+    /// `[x, y, width, height]` in points.
+    pub bounds: [f32; 4],
+}
+
+impl DetachedWindow {
+    /// Where a window whose saved place cannot be used opens.
+    pub const DEFAULT_BOUNDS: [f32; 4] = [0., 0., 900., 640.];
+}
+
 /// A named section of projects in the original project navigation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -272,6 +296,9 @@ pub(crate) struct Workspace {
     /// Hidden tabs stacked under layout leaves; see `TabGroup`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<TabGroup>,
+    /// Tabs shown in windows of their own; see `DetachedWindow`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<DetachedWindow>,
     /// The pane each split tab returns to when it is activated.
     pub focused: HashMap<i64, i64>,
     /// Each project's terminal dock (ProjectTerminalDock), by project path.
@@ -287,6 +314,10 @@ pub(crate) struct Workspace {
     pub project_rail_open: bool,
     pub project_rail_monos_pinned: bool,
     pub project_rail_width: f32,
+    /// Saved width of the footer's Actions menu, shared across projects.
+    pub actions_menu_width: f32,
+    /// Its height once dragged; without one the menu is as high as its rows.
+    pub actions_menu_height: Option<f32>,
     pub project_rail_pinned: HashSet<String>,
     /// Projects opened in the rail's tree view.
     pub project_rail_expanded: HashSet<String>,
@@ -724,6 +755,7 @@ impl Default for Workspace {
             view_scopes: Default::default(),
             layouts: Default::default(),
             groups: Vec::new(),
+            windows: Vec::new(),
             focused: Default::default(),
             docks: Default::default(),
             actions: HashMap::new(),
@@ -733,6 +765,8 @@ impl Default for Workspace {
             project_rail_open: true,
             project_rail_monos_pinned: false,
             project_rail_width: PROJECT_RAIL_DEFAULT_WIDTH,
+            actions_menu_width: ACTIONS_MENU_DEFAULT_WIDTH,
+            actions_menu_height: None,
             project_rail_pinned: HashSet::new(),
             project_rail_expanded: HashSet::new(),
             project_rail_worktrees_collapsed: HashSet::new(),
@@ -962,6 +996,17 @@ impl Workspace {
         } else {
             PROJECT_RAIL_DEFAULT_WIDTH
         };
+        state.actions_menu_width = if state.actions_menu_width.is_finite() {
+            state
+                .actions_menu_width
+                .clamp(ACTIONS_MENU_MIN_WIDTH, ACTIONS_MENU_MAX_WIDTH)
+        } else {
+            ACTIONS_MENU_DEFAULT_WIDTH
+        };
+        state.actions_menu_height = state
+            .actions_menu_height
+            .filter(|height| height.is_finite())
+            .map(|height| height.max(ACTIONS_MENU_MIN_HEIGHT));
         if state.project.is_empty() {
             state.project = cwd.into();
         }
@@ -1096,6 +1141,7 @@ impl Workspace {
                 state.layouts.insert(key, layout);
             }
         }
+        state.restore_windows(&known);
         state.normalize_groups();
         state.settle_mono_panes();
         state.prune_terminal_panes();
@@ -1631,7 +1677,7 @@ impl Workspace {
         self.layouts.get(&tab).cloned().unwrap_or_else(|| leaf(tab))
     }
     /// Every session shown in some tab, hidden group tabs included, each
-    /// group in strip order.
+    /// group in strip order, then the tabs of detached windows.
     pub fn open_sessions(&self) -> Vec<i64> {
         let mut seen = HashSet::new();
         let mut open = Vec::new();
@@ -1642,6 +1688,11 @@ impl Workspace {
                         open.push(member);
                     }
                 }
+            }
+        }
+        for id in self.windows.iter().flat_map(|w| &w.tabs) {
+            if seen.insert(*id) {
+                open.push(*id);
             }
         }
         open
@@ -1702,6 +1753,10 @@ impl Workspace {
     /// most recently used tab. Otherwise the leaf goes: a tab left empty
     /// closes, and the active session moves to a neighbouring pane.
     fn take_out(&mut self, id: i64) {
+        // One place for each tab: a detached one leaves its window.
+        if self.remove_detached(id) {
+            return;
+        }
         let Some(tab) = self.tab_of(id) else {
             return;
         };
@@ -1887,7 +1942,7 @@ impl Workspace {
     }
     /// Show `to` in `from`'s pane (Session: Next/Previous in tab).
     pub fn swap_session(&mut self, from: i64, to: i64) {
-        if self.tab_of(to).is_some() {
+        if self.is_open(to) {
             return;
         }
         let Some(tab) = self.tab_of(from) else {
@@ -1954,6 +2009,159 @@ impl Workspace {
         let order = &self.title_order;
         self.pinned_tabs
             .retain(|tab| order.contains(tab) && seen.insert(tab.clone()));
+    }
+}
+
+/// Tabs in windows of their own (docs/native/tab-groups.md).
+impl Workspace {
+    /// The detached window holding `id`.
+    pub fn window_of(&self, id: i64) -> Option<u64> {
+        (self.windows.iter())
+            .find(|w| w.tabs.contains(&id))
+            .map(|w| w.id)
+    }
+    pub fn detached(&self, window: u64) -> Option<&DetachedWindow> {
+        self.windows.iter().find(|w| w.id == window)
+    }
+    /// Whether `id` is a tab somewhere: in the main window or a detached one.
+    pub fn is_open(&self, id: i64) -> bool {
+        self.tab_of(id).is_some() || self.window_of(id).is_some()
+    }
+    /// Chats, files, terminals, Dev mode's pages and the Database and API
+    /// views can leave the main window; other views, Monos, emulators and
+    /// Browser mode's tabs cannot.
+    pub fn can_detach(&self, id: i64) -> bool {
+        id > 0
+            || self.view_can_detach(id)
+            || self.review_owners.contains_key(&id)
+            || self.terminal_panes.contains_key(&id)
+            || (self.browser_panes.contains_key(&id) && !self.browse.owns(id))
+    }
+    fn view_can_detach(&self, id: i64) -> bool {
+        matches!(
+            self.view_panes.get(&id),
+            Some(TitleTab::App(AppView::Database | AppView::Api))
+        )
+    }
+    /// The detached tab showing `view`.
+    pub fn detached_view(&self, view: &TitleTab) -> Option<i64> {
+        (self.windows.iter())
+            .flat_map(|window| window.tabs.iter().copied())
+            .find(|id| self.view_panes.get(id) == Some(view))
+    }
+    /// Takes `id` out of its place into a new window; the window's id.
+    pub fn detach_tab(&mut self, id: i64, bounds: [f32; 4]) -> Option<u64> {
+        if !self.can_detach(id) {
+            return None;
+        }
+        let window = self.windows.iter().map(|w| w.id).max().unwrap_or(0) + 1;
+        self.leave_place(id);
+        self.windows.push(DetachedWindow {
+            id: window,
+            tabs: vec![id],
+            visible: id,
+            bounds,
+        });
+        Some(window)
+    }
+    /// Puts `id` into `window` before its tab at `index` (else last) and
+    /// shows it there. Within its own window that reorders.
+    pub fn move_to_window(&mut self, id: i64, window: u64, index: Option<usize>) -> bool {
+        let Some(target) = self.detached(window) else {
+            return false;
+        };
+        if !self.can_detach(id) {
+            return false;
+        }
+        let mut at = index.unwrap_or(usize::MAX).min(target.tabs.len());
+        if let Some(from) = target.tabs.iter().position(|t| *t == id) {
+            // The slots after its old one move up once it is taken out.
+            at -= usize::from(from < at);
+        } else {
+            self.leave_place(id);
+        }
+        let Some(target) = self.windows.iter_mut().find(|w| w.id == window) else {
+            return false;
+        };
+        target.tabs.retain(|t| *t != id);
+        target.tabs.insert(at.min(target.tabs.len()), id);
+        target.visible = id;
+        true
+    }
+    /// Makes `id` its detached window's shown tab.
+    pub fn show_detached_tab(&mut self, id: i64) -> bool {
+        match self.windows.iter_mut().find(|w| w.tabs.contains(&id)) {
+            Some(window) => {
+                window.visible = id;
+                true
+            }
+            None => false,
+        }
+    }
+    /// Takes `id` out of its detached window. Its right neighbour, else its
+    /// left one, is shown; a window left empty is gone.
+    pub fn remove_detached(&mut self, id: i64) -> bool {
+        let Some(ix) = self.windows.iter().position(|w| w.tabs.contains(&id)) else {
+            return false;
+        };
+        let window = &mut self.windows[ix];
+        let at = window.tabs.iter().position(|t| *t == id).unwrap_or(0);
+        window.tabs.remove(at);
+        match window.tabs.get(at).or(window.tabs.last()) {
+            Some(next) if window.visible == id => window.visible = *next,
+            Some(_) => {}
+            None => {
+                self.windows.remove(ix);
+            }
+        }
+        true
+    }
+    /// Out of the main window's layout or its detached window. The app has
+    /// one Database and one API view, which its projects' tabs share: two
+    /// windows drawing one view would redraw each other forever, so the
+    /// other projects' tabs of a view that leaves close.
+    fn leave_place(&mut self, id: i64) {
+        self.take_out(id);
+        if !self.view_can_detach(id) {
+            return;
+        }
+        let view = self.view_panes.get(&id);
+        let others: Vec<i64> = (self.view_panes.iter())
+            .filter(|(other, tab)| **other != id && Some(*tab) == view)
+            .map(|(other, _)| *other)
+            .collect();
+        for other in others {
+            self.take_out(other);
+            self.view_panes.remove(&other);
+            self.view_scopes.remove(&other);
+        }
+    }
+    /// A saved window keeps the tabs that still exist and are open nowhere
+    /// else: the main window wins, then the first window listing them.
+    fn restore_windows(&mut self, known: &HashSet<i64>) {
+        let mut windows = std::mem::take(&mut self.windows);
+        let mut seen: HashSet<i64> = self.open_sessions().into_iter().collect();
+        // One place for each view too (`leave_place`).
+        let mut views: HashSet<&TitleTab> = (seen.iter())
+            .filter_map(|id| self.view_panes.get(id))
+            .collect();
+        for window in &mut windows {
+            window.tabs.retain(|id| {
+                known.contains(id)
+                    && self.can_detach(*id)
+                    && seen.insert(*id)
+                    && (self.view_panes.get(id)).is_none_or(|view| views.insert(view))
+            });
+            if !window.tabs.contains(&window.visible) {
+                window.visible = window.tabs.first().copied().unwrap_or_default();
+            }
+            let [_, _, width, height] = window.bounds;
+            if window.bounds.iter().any(|v| !v.is_finite()) || width <= 0. || height <= 0. {
+                window.bounds = DetachedWindow::DEFAULT_BOUNDS;
+            }
+        }
+        windows.retain(|window| !window.tabs.is_empty());
+        self.windows = windows;
     }
 }
 
@@ -2598,6 +2806,47 @@ mod tests {
         assert_eq!(state.project_rail_width, 248.);
     }
 
+    #[test]
+    fn actions_menu_width_restores_defaults_and_clamps_to_range() {
+        let missing = super::Workspace::restore(Some("{}"), &[], "/work");
+        assert_eq!(
+            missing.actions_menu_width,
+            super::ACTIONS_MENU_DEFAULT_WIDTH
+        );
+
+        let in_range =
+            super::Workspace::restore(Some(r#"{"actions_menu_width":480}"#), &[], "/work");
+        assert_eq!(in_range.actions_menu_width, 480.);
+
+        let too_narrow =
+            super::Workspace::restore(Some(r#"{"actions_menu_width":100}"#), &[], "/work");
+        assert_eq!(too_narrow.actions_menu_width, super::ACTIONS_MENU_MIN_WIDTH);
+
+        let too_wide =
+            super::Workspace::restore(Some(r#"{"actions_menu_width":1200}"#), &[], "/work");
+        assert_eq!(too_wide.actions_menu_width, super::ACTIONS_MENU_MAX_WIDTH);
+
+        let non_finite =
+            super::Workspace::restore(Some(r#"{"actions_menu_width":null}"#), &[], "/work");
+        assert_eq!(
+            non_finite.actions_menu_width,
+            super::ACTIONS_MENU_DEFAULT_WIDTH
+        );
+    }
+
+    #[test]
+    fn actions_menu_height_restores_only_once_dragged() {
+        let height =
+            |saved| super::Workspace::restore(Some(saved), &[], "/work").actions_menu_height;
+        assert_eq!(height("{}"), None);
+        assert_eq!(height(r#"{"actions_menu_height":null}"#), None);
+        assert_eq!(height(r#"{"actions_menu_height":400}"#), Some(400.));
+        assert_eq!(
+            height(r#"{"actions_menu_height":10}"#),
+            Some(super::ACTIONS_MENU_MIN_HEIGHT)
+        );
+    }
+
     use super::*;
     #[test]
     fn navigation_prunes_closed_tabs_and_a_new_visit_discards_forward() {
@@ -2684,6 +2933,166 @@ mod tests {
         s.open(1);
         assert_eq!(s.tabs, vec![1]);
     }
+    #[test]
+    fn a_detached_tab_leaves_the_layout_but_stays_open() {
+        let mut w = Workspace::default();
+        w.open(1);
+        w.add_to_group(2, 1, None, true);
+        let id = w.detach_tab(2, [10., 20., 900., 600.]).unwrap();
+        assert_eq!((w.tab_of(2), w.window_of(2)), (None, Some(id)));
+        assert_eq!(w.active, Some(1));
+        assert_eq!(w.open_sessions(), [1, 2]);
+    }
+
+    #[test]
+    fn the_last_main_tab_can_be_detached() {
+        let mut w = Workspace::default();
+        w.open(1);
+        assert!(w.detach_tab(1, [0., 0., 900., 600.]).is_some());
+        assert_eq!((w.tabs.len(), w.active), (0, None));
+        assert!(w.title_order.is_empty());
+    }
+
+    #[test]
+    fn a_view_pane_cannot_be_detached() {
+        let mut w = Workspace::default();
+        w.view_panes.insert(-1, TitleTab::Search);
+        w.open(-1);
+        assert!(!w.can_detach(-1));
+        assert_eq!(w.detach_tab(-1, [0., 0., 900., 600.]), None);
+        assert!(w.tab_of(-1).is_some());
+    }
+
+    #[test]
+    fn a_detached_database_is_the_apps_only_one() {
+        let database = TitleTab::App(AppView::Database);
+        let mut w = Workspace::default();
+        w.open(1);
+        w.open(2);
+        for (pane, beside, view) in [
+            (-1, 1, database.clone()),
+            (-2, 2, database.clone()),
+            (-3, 2, TitleTab::App(AppView::Api)),
+        ] {
+            w.view_panes.insert(pane, view);
+            w.add_to_group(pane, beside, None, false);
+        }
+        w.open(1);
+        let window = w.detach_tab(-1, [0., 0., 900., 600.]).unwrap();
+        assert_eq!(w.tab_of(-2), None, "one view cannot be in two windows");
+        assert!(w.tab_of(-3).is_some() && w.tab_of(2).is_some());
+        assert_eq!(w.active, Some(1));
+        assert!(w.move_to_window(-3, window, None));
+        assert_eq!(w.detached(window).unwrap().tabs, [-1, -3]);
+    }
+
+    #[test]
+    fn restore_keeps_one_place_for_a_detached_database() {
+        let database = TitleTab::App(AppView::Database);
+        let window = |id, tab| DetachedWindow {
+            id,
+            tabs: vec![tab],
+            visible: tab,
+            bounds: [5., 5., 800., 500.],
+        };
+        let mut w = Workspace::default();
+        w.open(1);
+        w.view_panes.insert(-1, database.clone());
+        w.view_panes.insert(-2, database.clone());
+        w.windows = vec![window(1, -1), window(2, -2)];
+        let sessions = [(1, "/p".to_owned())];
+        let back = Workspace::restore(Some(&w.saved_json()), &sessions, "/p");
+        assert_eq!(back.windows, [window(1, -1)]);
+        w.windows.pop();
+        w.add_to_group(-2, 1, None, false);
+        let back = Workspace::restore(Some(&w.saved_json()), &sessions, "/p");
+        assert!(back.windows.is_empty(), "the main window wins");
+        assert!(back.tab_of(-2).is_some());
+    }
+
+    #[test]
+    fn removing_the_visible_tab_shows_its_neighbour_and_the_last_drops_the_window() {
+        let mut w = Workspace::default();
+        for id in 1..=4 {
+            w.open(id);
+        }
+        let id = w.detach_tab(1, [0., 0., 900., 600.]).unwrap();
+        assert!(w.move_to_window(2, id, None) && w.move_to_window(3, id, Some(1)));
+        assert_eq!(w.detached(id).unwrap().tabs, [1, 3, 2]);
+        assert_eq!(w.detached(id).unwrap().visible, 3);
+        assert!(w.show_detached_tab(3) && w.remove_detached(3));
+        assert_eq!(w.detached(id).unwrap().visible, 2);
+        w.remove_detached(2);
+        assert_eq!(w.detached(id).unwrap().visible, 1);
+        w.remove_detached(1);
+        assert!(w.windows.is_empty());
+    }
+
+    #[test]
+    fn a_tab_moves_between_windows_and_reorders_inside_one() {
+        let mut w = Workspace::default();
+        for id in 1..=3 {
+            w.open(id);
+        }
+        let first = w.detach_tab(1, [0., 0., 900., 600.]).unwrap();
+        let second = w.detach_tab(2, [0., 0., 900., 600.]).unwrap();
+        assert_ne!(first, second);
+        assert!(w.move_to_window(3, first, None));
+        // Dropped before the first tab, then past the end, of its own window.
+        assert!(w.move_to_window(3, first, Some(0)));
+        assert_eq!(w.detached(first).unwrap().tabs, [3, 1]);
+        assert!(w.move_to_window(3, first, Some(2)));
+        assert_eq!(w.detached(first).unwrap().tabs, [1, 3]);
+        assert!(w.move_to_window(2, first, Some(1)));
+        assert_eq!(w.detached(first).unwrap().tabs, [1, 2, 3]);
+        assert!(w.detached(second).is_none());
+        assert!(!w.move_to_window(2, 99, None));
+        assert_eq!(w.window_of(2), Some(first));
+    }
+
+    #[test]
+    fn restore_keeps_windows_and_drops_missing_or_doubled_tabs() {
+        let mut w = Workspace::default();
+        w.open(1);
+        w.windows = vec![
+            DetachedWindow {
+                id: 1,
+                tabs: vec![1, 2, 99],
+                visible: 99,
+                bounds: [5., 5., 800., 500.],
+            },
+            DetachedWindow {
+                id: 2,
+                tabs: vec![2, 98],
+                visible: 98,
+                bounds: [5., 5., 800., 500.],
+            },
+        ];
+        let json = w.saved_json();
+        let sessions = [(1, "/p".to_owned()), (2, "/p".to_owned())];
+        let back = Workspace::restore(Some(&json), &sessions, "/p");
+        assert_eq!(
+            back.windows,
+            [DetachedWindow {
+                id: 1,
+                tabs: vec![2],
+                visible: 2,
+                bounds: [5., 5., 800., 500.]
+            }]
+        );
+    }
+
+    #[test]
+    fn a_state_saved_before_detached_windows_still_loads() {
+        let mut w = Workspace::default();
+        w.open(1);
+        let json = w.saved_json();
+        let saved: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(saved.get("windows").is_none());
+        let back = Workspace::restore(Some(&json), &[(1, "/p".into())], "/p");
+        assert!(back.windows.is_empty());
+    }
+
     #[test]
     fn split_tabs_place_detach_and_close_panes_without_losing_sessions() {
         let mut s = Workspace::default();

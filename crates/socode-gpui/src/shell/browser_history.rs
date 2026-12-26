@@ -66,7 +66,7 @@ impl Shell {
         let mut tabs: Vec<OpenTab> = (self.workspace.browser_panes.iter())
             .filter(|(id, _)| {
                 **id != pane
-                    && (self.workspace.tab_of(**id).is_some() || browse.owns(**id))
+                    && (self.workspace.is_open(**id) || browse.owns(**id))
                     && browse.user_of(**id).is_none_or(|of| Some(of) == user)
             })
             .map(|(id, state)| {

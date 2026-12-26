@@ -112,6 +112,11 @@ impl SearchMenu {
         items.extend(build(&query));
         items
     }
+    /// How much room a row's trailing text gets.
+    pub(crate) fn set_value_max_width(&mut self, max: f32, cx: &mut Context<Self>) {
+        self.menu
+            .update(cx, |menu, cx| menu.set_value_max_width(max, cx));
+    }
     /// New rows (the data changed); the highlight stays where it was.
     pub(crate) fn set_build(&mut self, build: BuildItems, cx: &mut Context<Self>) {
         self.build = build;

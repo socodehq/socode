@@ -1022,6 +1022,11 @@ impl Changes {
                             this.set_status(what, cx);
                         }
                     }
+                    PopupEvent::Copied(what) => {
+                        if !crate::code_shell::context::git_notice(what.clone(), window, cx) {
+                            this.set_status(what, cx);
+                        }
+                    }
                     PopupEvent::Merge(branch) => {
                         this.open_merge_dialog(Some(branch.clone()), window, cx)
                     }

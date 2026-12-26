@@ -1,34 +1,58 @@
 # Releasing SOCode for macOS
 
 Releases are built for Apple Silicon (arm64) and need macOS 14 or later. They
-are signed with a self-signed certificate, "SOCode Release Signing", not with
-an Apple Developer ID, and are not notarized. The certificate stays the same
-from release to release, so macOS keeps the app's permissions (Bluetooth,
-camera, microphone, keychain "Always Allow") across updates.
+are signed with an Apple Developer ID certificate (team `B7PVLJDAP9`) with the
+hardened runtime, and notarized by Apple, so they open like any downloaded
+app. The team stays the same from release to release, so macOS keeps the app's
+permissions (Bluetooth, camera, microphone, keychain "Always Allow") across
+updates.
 
 ## Once: the release certificate
 
+A "Developer ID Application" certificate of the team, made by its Account
+Holder: in Xcode (Settings → Accounts → Manage Certificates), or on
+<https://developer.apple.com/account/resources/certificates/add> with a
+certificate signing request. The current one expires on 2028-01-23.
+
+- Back it up with its private key: Keychain Access → My Certificates →
+  right-click it → Export → `.p12`, with a strong password. Keep both offline
+  (a password manager and an offline backup). On another Mac, import the
+  `.p12`.
+- For the release CI, store `base64 -i <file>.p12` and the password as
+  repository secrets; the job imports them into a temporary keychain.
+- Renew it in the same team before it expires. Published releases keep
+  working, since their signatures carry Apple's timestamp, and users'
+  permissions are tied to the team, not to the certificate.
+- Never sign releases with another team: it resets every user's permissions.
+
+## Once: notarization
+
+`notarytool` signs in with an app-specific password of an Apple Account in
+the team (<https://account.apple.com> → Sign-In and Security → App-Specific
+Passwords). Save it in the login keychain as the profile `socode`:
+
 ```sh
-scripts/signing-cert.sh --release --export ~/SOCode-Release-Signing.p12
+xcrun notarytool store-credentials socode --apple-id <email> --team-id B7PVLJDAP9
 ```
 
-This makes the certificate (20 years, code signing only) in your login
-keychain, asks for your login password to trust it for code signing, and
-writes a copy of the certificate and its private key to the `.p12` file,
-protected by a password you choose (at least 12 characters; or set
-`SOCODE_P12_PASSWORD`).
+Changing the Apple Account's password revokes it; make a new one and run this
+again. When Apple's agreements change, notarization fails until the Account
+Holder accepts them on <https://developer.apple.com/account>.
 
-- Keep the `.p12` and its password offline (a password manager and an
-  offline backup). It is the only copy of the key outside your keychain.
-- For the release CI, store `base64 -i SOCode-Release-Signing.p12` and the
-  password as repository secrets; the job imports them into a temporary
-  keychain and trusts the certificate for code signing
-  (`security add-trusted-cert -p codeSign`).
-- On another Mac, import the `.p12` (double-click it, or `security import`),
-  then set Keychain Access → the certificate → Trust → Code Signing to
-  "Always Trust".
-- Never make a second release certificate: users' permissions are tied to
-  this one, and a new one resets them all.
+## The hardened runtime
+
+`scripts/bundle-macos.sh` turns it on for a "Developer ID Application"
+identity only; local builds do not have it. What it would block is allowed by
+the files in `crates/socode-gpui/macos/entitlements`:
+
+- `app.plist`, the app: camera, microphone, location and controlling other
+  apps. Programs in the terminal and agents count as the app here.
+- `helper-jit.plist`, every Chromium helper but Alerts: compiling JavaScript,
+  WebAssembly and shaders. The plain helper needs it too: without it some
+  utility processes crash.
+
+The other executables need none. Code the app loads into its own process must
+be signed by the team or by Apple.
 
 ## Each release
 
@@ -42,8 +66,9 @@ protected by a password you choose (at least 12 characters; or set
    ```
 
    It builds the release app (`scripts/build.sh`), signs the Chromium
-   framework, its helpers and the app with "SOCode Release Signing" (no
-   hardened runtime), checks the signature, and writes
+   framework, its helpers and the app, has Apple notarize the app and then
+   the disk image (usually a few minutes each), staples the tickets to both,
+   and writes
    `dist/SOCode-<version>-arm64.dmg` (the app and an `Applications` link to
    drag it onto) with its SHA-256 in `dist/SOCode-<version>-arm64.dmg.sha256`.
 
@@ -56,7 +81,8 @@ protected by a password you choose (at least 12 characters; or set
    identity the script stops; `--allow-adhoc` builds an ad-hoc signed image
    for local testing only, which must not be published.
    `--package-only` skips the build and packages the `SOCode.app` already in
-   the release target directory, to try changes to the disk image quickly.
+   the release target directory, to try changes to the disk image quickly;
+   `--skip-notarization` leaves Apple out, for local testing only.
 
 ## Release CI
 
@@ -65,10 +91,10 @@ runner. The tag must match the workspace version and
 `whats-new/<version>.md` must exist and pass `socode-whats-new check`;
 versions are `MAJOR.MINOR.PATCH`. The job:
 
-1. imports the release certificate into a temporary keychain and trusts it
-   for code signing, and writes the Sparkle key to a temporary file;
+1. imports the release certificate and the notarization credentials into a
+   temporary keychain, and writes the Sparkle key to a temporary file;
 2. runs `scripts/release-macos.sh`, then mounts the image and checks the
-   app's signature authority, version and `SUPublicEDKey`;
+   app's team, notarization, version and `SUPublicEDKey`;
 3. opens the GitHub release `v<version>` with the `.dmg` and its `.sha256`.
    The notes are the highlights, the body of `whats-new/<version>.md`, the
    pull requests since the previous tag grouped by label
@@ -84,8 +110,10 @@ Secrets, in the repository's `release` environment:
 
 | Secret | Value |
 |---|---|
-| `SOCODE_RELEASE_P12_BASE64` | `base64 -i SOCode-Release-Signing.p12` |
+| `SOCODE_RELEASE_P12_BASE64` | `base64 -i` of the Developer ID certificate's `.p12` |
 | `SOCODE_RELEASE_P12_PASSWORD` | the `.p12` password |
+| `SOCODE_NOTARY_APPLE_ID` | the Apple Account that notarizes |
+| `SOCODE_NOTARY_PASSWORD` | an app-specific password of it |
 | `SOCODE_SPARKLE_PRIVATE_KEY` | the content of the file `generate_keys -x` wrote |
 | `SOCODE_APPCAST_TOKEN` | the updates Worker's `APPCAST_TOKEN` secret |
 
@@ -129,14 +157,25 @@ SOCode into Applications to install". The volume is named
 
 ## First launch on a user's Mac
 
-macOS does not trust the certificate, so the first launch of a downloaded
-copy is blocked ("Apple could not verify…"). Once, either:
+macOS asks once whether to open an app downloaded from the internet and says
+that Apple checked it. The ticket is stapled to the app, so this works offline
+too.
 
-- open System Settings → Privacy & Security, scroll to the message about
-  SOCode and choose **Open Anyway**, then confirm; or
-- run `xattr -dr com.apple.quarantine /Applications/SOCode.app`.
+### Coming from a self-signed release
 
-Later launches open normally.
+Releases before the Developer ID signature were signed with a self-signed
+certificate, "SOCode Release Signing", and not notarized. For a copy that
+updates from one of them:
+
+- Sparkle accepts the new signature because the update's EdDSA signature
+  matches, so the Sparkle key must not change in the same release.
+- macOS asks again, once, for the permissions the app had and for each
+  keychain item it reads (choose "Always Allow").
+- Browser sign-ins stay. Those releases had no team identity, so Chromium
+  encrypted cookies with its fixed key instead of the keychain's. A profiles
+  folder keeps the key it began with (`socode-storage-key` in it,
+  `fixed_storage_key` in `crates/socode-gpui/src/browser.rs`); new
+  installs use the keychain.
 
 ## Upgrading from older builds
 

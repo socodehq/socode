@@ -133,7 +133,7 @@ impl Shell {
                 if copilot && self.workspace.browse.tab_of(**pane).is_some() {
                     return true;
                 }
-                self.workspace.tab_of(**pane).is_some() && self.agent_scope_has(state, scope)
+                self.workspace.is_open(**pane) && self.agent_scope_has(state, scope)
             })
             .map(|(pane, _)| *pane)
             .collect();
@@ -144,6 +144,9 @@ impl Shell {
     /// Whether the user sees the page of `pane` now: its tab is the shown
     /// one of a group of the title tab in front.
     pub(super) fn agent_page_shown(&self, pane: i64) -> bool {
+        if self.detached_visible().any(|visible| visible == pane) {
+            return true;
+        }
         // Browser mode shows its page, or its Split View's pages, instead.
         if self.browser_mode() {
             return self.browse_split_panes().0.contains(&pane);
@@ -185,8 +188,17 @@ impl Shell {
         }
         let active = self.workspace.active;
         let chat = self.workspace.tab_of(session).map(|_| session);
-        let placed = agent_tab_anchor(chat, active)
-            .is_some_and(|anchor| self.workspace.add_to_group(pane, anchor, None, false));
+        // A chat in a window of its own: beside its project's tabs, which
+        // may not be the ones on screen.
+        let anchor = if self.workspace.window_of(session).is_some() {
+            (self.pane_scope(session, cx))
+                .and_then(|scope| self.scope_title_tab(&scope, cx))
+                .map(|tab| self.workspace.tab_focus(tab))
+        } else {
+            agent_tab_anchor(chat, active)
+        };
+        let placed =
+            anchor.is_some_and(|anchor| self.workspace.add_to_group(pane, anchor, None, false));
         if !placed {
             // Nothing open: the page starts the scope's title tab.
             self.place_or_open(pane, OpenIn::default(), cx);
@@ -210,6 +222,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // In a window of its own: shown there, the keyboard where it is.
+        if self.workspace.show_detached_tab(pane) {
+            self.persist(cx);
+            cx.notify();
+            return;
+        }
         let before = self.workspace.active;
         let in_front = self.workspace.tab_of(pane) == self.workspace.active_tab();
         if let Some(visible) = self.workspace.visible_of(pane)
@@ -284,8 +302,7 @@ impl AppHost {
         (windows.iter())
             .find(|w| holds(w, &|shell| shell.is_browse_copilot(scope.session)))
             .or_else(|| {
-                (windows.iter())
-                    .find(|w| holds(w, &|shell| shell.workspace.tab_of(scope.session).is_some()))
+                (windows.iter()).find(|w| holds(w, &|shell| shell.workspace.is_open(scope.session)))
             })
             .copied()
             .or_else(|| cx.active_window().and_then(|w| w.downcast::<Shell>()))

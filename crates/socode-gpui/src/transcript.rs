@@ -764,8 +764,9 @@ pub(crate) struct TranscriptView {
     highlight_order: VecDeque<(u64, usize)>,
     highlight_bytes: usize,
     copied: Option<u64>,
-    /// Each code chunk's horizontal scroll, which also sizes its scrollbar.
-    code_scrolls: HashMap<(u64, usize), gpui::ScrollHandle>,
+    /// Each code fence's horizontal scroll, shared by its parts, which also
+    /// sizes its scrollbar.
+    code_scrolls: HashMap<u64, gpui::ScrollHandle>,
     code_drag: Option<CodeDrag>,
     copied_response: Option<(usize, Instant)>,
     note_pending: HashSet<usize>,
@@ -4576,11 +4577,13 @@ impl TranscriptView {
         &mut self,
         fence: Arc<Fence>,
         lines: std::ops::Range<usize>,
-        ix: usize,
+        id: usize,
+        row: Option<usize>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         self.highlight(&fence, cx);
-        let first = lines.start == 0;
+        let part_start = lines.start;
+        let first = part_start == 0;
         let last = lines.end == fence.lines.len();
         let key = fence.key;
         let code = fence.code.clone();
@@ -4593,13 +4596,12 @@ impl TranscriptView {
             let (line, column) = location.unwrap_or((fence.start_line, 1));
             format!("{path}:{line}:{column}")
         });
-        let handle = self
-            .code_scrolls
-            .entry((key, lines.start))
-            .or_default()
-            .clone();
-        let scrollbar = self.code_scrollbar(&handle, cx);
+        let handle = self.code_scrolls.entry(key).or_default().clone();
+        let scrollbar = last
+            .then(|| self.code_scrollbar(&handle, part_start, cx))
+            .flatten();
         div()
+            .debug_selector(move || format!("code-part-{part_start}"))
             .relative()
             .w_full()
             .min_w_0()
@@ -4643,7 +4645,7 @@ impl TranscriptView {
                         })
                         .child(
                             div()
-                                .id(("code-file-link", ix))
+                                .id(("code-file-link", id))
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -4730,12 +4732,13 @@ impl TranscriptView {
             })
             .child(
                 div()
-                    .id(("code-scroll", ix))
+                    .id(("code-scroll", id))
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
                     .track_scroll(&handle)
                     .w_full()
-                    .py(px(10.))
+                    .when(first, |d| d.pt(px(10.)))
+                    .when(last, |d| d.pb(px(10.)))
                     .pr_2()
                     .when(first && !fence.label.is_empty(), |d| {
                         d.border_t_1().border_color(content(0.1))
@@ -4744,13 +4747,17 @@ impl TranscriptView {
                         &fence,
                         lines,
                         self.highlights.get(&key).and_then(|v| v.as_deref()),
-                        self.mark.as_ref().map(|mark| mark.marks(self.rows[ix].key)),
-                        self.text_selection(
-                            self.rows[ix].key,
-                            self.messages[self.rows[ix].message].start,
-                            self.messages[self.rows[ix].message].role == "assistant",
-                            cx,
-                        ),
+                        row.and_then(|ix| {
+                            self.mark.as_ref().map(|mark| mark.marks(self.rows[ix].key))
+                        }),
+                        row.and_then(|ix| {
+                            self.text_selection(
+                                self.rows[ix].key,
+                                self.messages[self.rows[ix].message].start,
+                                self.messages[self.rows[ix].message].role == "assistant",
+                                cx,
+                            )
+                        }),
                     )),
             )
             .children(scrollbar)
@@ -4761,6 +4768,7 @@ impl TranscriptView {
     fn code_scrollbar(
         &self,
         handle: &gpui::ScrollHandle,
+        part_start: usize,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         const MARGIN: f32 = 8.;
@@ -4780,6 +4788,7 @@ impl TranscriptView {
         Some(
             div()
                 .id("code-scrollbar")
+                .debug_selector(move || format!("code-scrollbar-part-{part_start}"))
                 .absolute()
                 .left(px(MARGIN))
                 .right(px(MARGIN))
@@ -5413,7 +5422,7 @@ impl TranscriptView {
                 let prepared = self.markdown_cache.get(row.key, md);
                 let md = &prepared.row;
                 let body = if let Part::Code { fence, lines } = &md.part {
-                    self.code(fence.clone(), lines.clone(), ix, cx)
+                    self.code(fence.clone(), lines.clone(), ix, Some(ix), cx)
                 } else if let Part::Visual { id, caption } = &md.part {
                     self.placed_visual(id, caption, cx)
                 } else if let Part::Image { url, alt } = &md.part {

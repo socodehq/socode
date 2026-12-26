@@ -697,16 +697,22 @@ impl TranscriptView {
             Body::Interjection(note) => vec![note.text.clone()],
             _ => return px(0.),
         };
-        let code = matches!(&row.body, Body::Markdown(md) if matches!(md.part, Part::Code { .. }));
+        let code_top = match &row.body {
+            Body::Markdown(md) => match &md.part {
+                Part::Code { lines, .. } => Some(if lines.start == 0 { 10. } else { 0. }),
+                _ => None,
+            },
+            _ => None,
+        };
         let total: usize = segments.iter().map(String::len).sum();
         let mut passed = 0;
         let mut before = 0;
         for (line, text) in segments.iter().enumerate() {
             let ranges = matcher.ranges(text);
             if let Some(range) = ranges.get(index - passed) {
-                return if code {
-                    // Code lines are 20px each, under the block's padding.
-                    px(10. + line as f32 * 20.)
+                return if let Some(top) = code_top {
+                    // Code lines are 20px each; only the first part has top padding.
+                    px(top + line as f32 * 20.)
                 } else {
                     height * ((before + range.start) as f32 / total.max(1) as f32)
                 };
@@ -1434,5 +1440,109 @@ mod tests {
                 assert_eq!(located.key.0, 7);
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn find_steps_to_a_match_in_a_continuation_code_part_and_brings_it_into_view(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{Bounds, WindowBounds, WindowOptions, point, size};
+        let code = (1..=48)
+            .map(|n| {
+                if n == 2 || n == 30 {
+                    format!("line {n:02} needle")
+                } else {
+                    format!("line {n:02} filler")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            input::bind(cx);
+            bind(cx);
+        });
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(700.), px(500.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| TranscriptView::new()),
+            )
+            .unwrap()
+        });
+        window
+            .update(cx, |view, _, cx| {
+                view.patch(
+                    0,
+                    vec![row("assistant", &format!("```text\n{code}\n```"))],
+                    cx,
+                );
+                view.list.pause_following_tail();
+                view.list.scroll_to(ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.),
+                });
+            })
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        find(window, cx, "needle");
+        window
+            .update(cx, |view, window, cx| {
+                assert_eq!(state(view), (Some(0), 2));
+                view.step_find(false, window, cx);
+            })
+            .unwrap();
+        for _ in 0..3 {
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+        }
+        window
+            .update(cx, |view, _, _| {
+                assert_eq!(state(view), (Some(1), 2));
+                assert_eq!(current_text(view).as_deref(), Some("needle"));
+                let located = view
+                    .find
+                    .as_ref()
+                    .unwrap()
+                    .located
+                    .expect("continuation match is located");
+                assert!(matches!(
+                    &view.rows[located.ix].body,
+                    Body::Markdown(md)
+                        if matches!(&md.part, Part::Code { lines, .. } if lines.start == 24)
+                ));
+                let bounds = view.list.bounds_for_item(located.ix).unwrap();
+                // Line 30 is index 5 in the 24..48 part, with no 10px top padding.
+                assert_eq!(
+                    view.find_match_depth(&located, bounds.size.height),
+                    px(5. * 20.)
+                );
+                let (_, clear) = view
+                    .find_match_offset(&located)
+                    .expect("continuation row is measured");
+                assert!(
+                    clear,
+                    "match in the continuation part is scrolled into view"
+                );
+            })
+            .unwrap();
+        let viewport = window
+            .update(cx, |view, _, _| view.list.viewport_bounds())
+            .unwrap();
+        let line_30 = cx
+            .debug_bounds("code-line-29")
+            .expect("matched line in continuation part is drawn");
+        assert!(
+            line_30.top() >= viewport.top() && line_30.bottom() <= viewport.bottom(),
+            "line 30 ({line_30:?}) is within viewport ({viewport:?})"
+        );
     }
 }

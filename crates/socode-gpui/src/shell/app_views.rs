@@ -140,6 +140,50 @@ impl Shell {
         true
     }
 
+    /// The Database or API view of detached tab `pane`, ready for the tab's
+    /// own project, which the main window may not be showing.
+    pub(super) fn ready_detached_view(
+        &mut self,
+        pane: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project =
+            (self.view_pane_project(pane)).unwrap_or_else(|| self.workspace.project.clone());
+        match self.workspace.view_panes.get(&pane) {
+            Some(TitleTab::App(AppView::Database)) => self.ready_database(project, window, cx),
+            Some(TitleTab::App(AppView::Api)) => self.ready_api(project, cx),
+            _ => {}
+        }
+    }
+
+    /// Runs `f` with the window that shows `view`: a detached one once it
+    /// has come forward and given its tab the keyboard, else `window`.
+    pub(super) fn in_view_window(
+        &mut self,
+        view: AppView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let host = (self.workspace.detached_view(&TitleTab::App(view)))
+            .and_then(|pane| self.workspace.window_of(pane))
+            .and_then(|id| self.detached.open.get(&id))
+            .map(|host| host.handle);
+        let Some(host) = host else {
+            return f(self, window, cx);
+        };
+        let shell = cx.entity();
+        // Twice, to run after the sync that opening the view has queued.
+        cx.defer(move |cx| {
+            cx.defer(move |cx| {
+                let _ = host.update(cx, |_, window, cx| {
+                    shell.update(cx, |shell, cx| f(shell, window, cx))
+                });
+            })
+        });
+    }
+
     /// Make `view` ready for the current scope: made, given the project
     /// and refreshed.
     pub(super) fn ready_app_view(
@@ -159,8 +203,8 @@ impl Shell {
                 }
             }
             AppView::Automations => self.ready_automations(cx),
-            AppView::Database => self.ready_database(window, cx),
-            AppView::Api => self.ready_api(cx),
+            AppView::Database => self.ready_database(self.workspace.project.clone(), window, cx),
+            AppView::Api => self.ready_api(self.workspace.project.clone(), cx),
             AppView::Redis => self.ready_redis(cx),
             AppView::Sprint => {
                 self.sync_sprint_board(window, cx);
@@ -487,7 +531,11 @@ impl Shell {
             window,
             |this, _, event: &crate::database::Event, window, cx| match event {
                 crate::database::Event::Close => {
-                    this.close_view_tab(&TitleTab::App(AppView::Database), window, cx)
+                    let view = TitleTab::App(AppView::Database);
+                    match this.workspace.detached_view(&view) {
+                        Some(pane) => this.close_detached_tab(pane, window, cx),
+                        None => this.close_view_tab(&view, window, cx),
+                    }
                 }
             },
         ));
@@ -501,10 +549,9 @@ impl Shell {
         self.show_app_view(AppView::Database, window, cx);
     }
 
-    fn ready_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn ready_database(&mut self, project: String, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.ensure_database(window, cx);
-        let scope =
-            (self.project_app_scope(AppView::Database)).then(|| self.workspace.project.clone());
+        let scope = (self.project_app_scope(AppView::Database)).then_some(project);
         let projects = self.workspace.projects.clone();
         view.update(cx, |view, cx| view.set_scope(scope, projects, cx));
     }
@@ -524,7 +571,13 @@ impl Shell {
                         project,
                         title,
                         prompt,
-                    } => this.start_api_chat(project.clone(), title.clone(), prompt.clone(), cx),
+                    } => {
+                        let api = TitleTab::App(AppView::Api);
+                        if this.workspace.detached_view(&api).is_some() {
+                            this.main_comes_forward(cx);
+                        }
+                        this.start_api_chat(project.clone(), title.clone(), prompt.clone(), cx)
+                    }
                 },
             ),
         );
@@ -540,11 +593,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.open_api(window, cx);
-        if let Some(view) = self.api.clone() {
-            view.update(cx, |view, cx| {
-                view.import_curl_request(&command, window, cx)
-            });
-        }
+        self.in_view_window(AppView::Api, window, cx, move |shell, window, cx| {
+            if let Some(view) = shell.api.clone() {
+                view.update(cx, |view, cx| {
+                    view.import_curl_request(&command, window, cx)
+                });
+            }
+        });
     }
 
     /// A new chat in `project` with `prompt` in its composer, not yet sent.
@@ -664,12 +719,11 @@ impl Shell {
         view.update(cx, |view, cx| view.set_scope(scope, projects, cx));
     }
 
-    fn ready_api(&mut self, cx: &mut Context<Self>) {
+    fn ready_api(&mut self, project: String, cx: &mut Context<Self>) {
         let view = self.ensure_api(cx);
-        let scope = (self.project_app_scope(AppView::Api)).then(|| self.workspace.project.clone());
+        let scope = (self.project_app_scope(AppView::Api)).then(|| project.clone());
         let projects = self.workspace.projects.clone();
-        let current = self.workspace.project.clone();
-        view.update(cx, |view, cx| view.set_scope(scope, projects, current, cx));
+        view.update(cx, |view, cx| view.set_scope(scope, projects, project, cx));
     }
 
     fn note_to_chat(

@@ -282,6 +282,9 @@ pub struct Card {
     pub people: Vec<String>,
     pub people_ids: Vec<String>,
     pub points: Option<f64>,
+    /// Hours.
+    pub time_estimate: Option<f64>,
+    pub time_spent: Option<f64>,
     pub start: Option<NaiveDate>,
     pub due: Option<NaiveDate>,
     /// Type, epic and module labels (dropdown labels or linked names).
@@ -332,6 +335,8 @@ impl Card {
             people: Vec::new(),
             people_ids: Vec::new(),
             points: None,
+            time_estimate: None,
+            time_spent: None,
             start: None,
             due: None,
             kind: Vec::new(),
@@ -398,6 +403,8 @@ impl Card {
             people: people.map(|p| p.names.clone()).unwrap_or_default(),
             people_ids: people.map(|p| p.people.clone()).unwrap_or_default(),
             points: cell(Role::Points).and_then(|c| c.number()),
+            time_estimate: cell(Role::TimeEstimate).and_then(|c| c.number()),
+            time_spent: cell(Role::TimeSpent).and_then(|c| c.number()),
             start: cell(Role::Start).and_then(|c| c.date()),
             due: cell(Role::Due).and_then(|c| c.date()),
             kind: labels(Role::Type),

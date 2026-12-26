@@ -2174,11 +2174,58 @@ fn dev_window_input(
                     cx,
                 );
             }
+            // A left drag in window coordinates, which may end outside the
+            // window: `drag <x> <y> <to x> <to y>`.
+            // `pull` is the same without letting go.
+            "drag" | "pull" => {
+                let at = (arg.split_whitespace())
+                    .map(|n| n.parse().map(px).map_err(|_| "not a number"))
+                    .collect::<Result<Vec<Pixels>, _>>()?;
+                let [x, y, to_x, to_y] = at[..] else {
+                    return Err("drag <x> <y> <to x> <to y>".into());
+                };
+                let modifiers = gpui::Modifiers::default();
+                let (from, to) = (gpui::point(x, y), gpui::point(to_x, to_y));
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                        position: from,
+                        modifiers,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                for step in 1..=10 {
+                    window.dispatch_event(
+                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                            position: from + (to - from) * (step as f32 / 10.),
+                            modifiers,
+                            pressed_button: Some(MouseButton::Left),
+                        }),
+                        cx,
+                    );
+                    // The drag's own listeners are there once it is drawn.
+                    window.draw(cx).clear(cx);
+                }
+                if verb == "pull" {
+                    return Ok(());
+                }
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                        position: to,
+                        modifiers,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            }
             _ => {}
         }
         Ok(())
     };
-    matches!(verb, "keys" | "type" | "click").then(|| run(window, cx))
+    matches!(verb, "keys" | "type" | "click" | "drag" | "pull").then(|| run(window, cx))
 }
 
 /// `[title](url)`, with the brackets in the title escaped.
@@ -2203,7 +2250,9 @@ impl Shell {
     /// moment), `shot <png>`, a picture of the window drawn off
     /// screen (Chromium's pages are not in it), and for setting up such
     /// pictures `project <folder>`, `keys <keystrokes>`, `type <text>`,
-    /// `click <x> <y>`, `size <width> <height>`, `emulator-picker` and
+    /// `click <x> <y>`, `drag <x> <y> <to x> <to y>`, `other <one of these
+    /// four>`, `pull` as `drag` but still held (in the front detached window), `size <width> <height>`, `detach` (the active tab
+    /// to a window of its own), `attach` (all back), `emulator-picker` and
     /// `emulator-pick <device id>`.
     pub(super) fn start_modes_dev_hook(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(file) = std::env::var_os("SOCODE_MODES_DEV").filter(|f| !f.is_empty()) else {
@@ -2239,6 +2288,23 @@ impl Shell {
                         let result: Result<(), String> =
                             Err("build with --features selftest for pictures".into());
                         append(&log, &format!("shot {arg}: {result:?}"));
+                        continue;
+                    }
+                    // `other <command>`: input for the front detached window.
+                    if verb == "other" {
+                        let (verb, arg) = arg.split_once(' ').unwrap_or((&arg, ""));
+                        let done = cx.update(|_, cx| {
+                            let front = cx.window_stack().unwrap_or_else(|| cx.windows());
+                            let other = (front.into_iter())
+                                .find(|w| w.downcast::<super::DetachedRoot>().is_some())?;
+                            other
+                                .update(cx, |_, window, cx| dev_window_input(verb, arg, window, cx))
+                                .ok()?
+                        });
+                        append(&log, &format!("{line}: {done:?}"));
+                        cx.background_executor()
+                            .timer(Duration::from_millis(250))
+                            .await;
                         continue;
                     }
                     if let Ok(Some(done)) =
@@ -2396,6 +2462,20 @@ impl Shell {
             }
             "group" => {
                 self.new_browser_pane(Some(arg.to_string()), window, cx);
+            }
+            // The active tab goes to a window of its own, and every detached
+            // one comes back.
+            "detach" => {
+                let id = self.workspace.active.ok_or("no tab")?;
+                self.move_to_new_window(id, None, window, cx);
+            }
+            "attach" => {
+                for id in (self.workspace.windows.iter())
+                    .flat_map(|window| window.tabs.clone())
+                    .collect::<Vec<_>>()
+                {
+                    self.move_to_main_window(id, window, cx);
+                }
             }
             // Browser users: `users` logs them; the rest take a user's index.
             "users" => {

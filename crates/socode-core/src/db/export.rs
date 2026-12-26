@@ -48,6 +48,19 @@ impl ExportFormat {
     }
 }
 
+/// What a column's type makes of its text in JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColumnKind {
+    /// Not known: numbers and embedded JSON are told by their text.
+    #[default]
+    Unknown,
+    Number,
+    Bool,
+    Json,
+    /// Always a string, whatever it holds.
+    Text,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportOptions {
     /// A first line naming the columns (CSV, TSV, Markdown).
@@ -57,6 +70,8 @@ pub struct ExportOptions {
     pub transpose: bool,
     /// What `INSERT INTO` names.
     pub table: String,
+    /// What each column holds, for JSON; a column left out is `Unknown`.
+    pub kinds: Vec<ColumnKind>,
 }
 
 impl Default for ExportOptions {
@@ -65,6 +80,7 @@ impl Default for ExportOptions {
             header: true,
             transpose: false,
             table: "table_name".into(),
+            kinds: Vec::new(),
         }
     }
 }
@@ -118,6 +134,40 @@ pub fn json_value(value: Option<&str>) -> String {
         return text.trim().to_owned();
     }
     serde_json::to_string(text).unwrap_or_else(|_| "null".into())
+}
+
+/// A cell as a JSON value of its column's type. Text the type does not
+/// explain (`NaN` in a number column) is a string.
+fn typed_json_value(value: Option<&str>, kind: ColumnKind) -> String {
+    let Some(text) = value else {
+        return "null".into();
+    };
+    let plain = match kind {
+        ColumnKind::Unknown => return json_value(value),
+        ColumnKind::Number => plain_number(text).then_some(text),
+        ColumnKind::Bool => match text {
+            "t" | "true" => Some("true"),
+            "f" | "false" => Some("false"),
+            _ => None,
+        },
+        ColumnKind::Json => serde_json::from_str::<serde::de::IgnoredAny>(text)
+            .is_ok()
+            .then_some(text.trim()),
+        ColumnKind::Text => None,
+    };
+    plain.map_or_else(|| serde_json::Value::from(text).to_string(), str::to_owned)
+}
+
+/// A row as a JSON object on one line.
+fn json_object(columns: &[String], kinds: &[ColumnKind], cells: &[Option<&str>]) -> String {
+    let fields: Vec<String> = (cells.iter().enumerate())
+        .map(|(i, cell)| {
+            let name = serde_json::Value::from(columns.get(i).map_or("", String::as_str));
+            let kind = kinds.get(i).copied().unwrap_or_default();
+            format!("{name}: {}", typed_json_value(*cell, kind))
+        })
+        .collect();
+    format!("{{{}}}", fields.join(", "))
 }
 
 /// A cell as a SQL literal: NULL, a plain number, or a quoted string.
@@ -220,19 +270,9 @@ impl<W: Write> RowWriter<W> {
                 self.table_line(cells)?
             }
             ExportFormat::Json => {
-                write!(self.out, "{}\n  {{", if self.rows == 0 { "" } else { "," })?;
-                for (i, cell) in cells.iter().enumerate() {
-                    let name =
-                        serde_json::to_string(self.columns.get(i).map_or("", String::as_str))
-                            .unwrap_or_default();
-                    write!(
-                        self.out,
-                        "{}{name}: {}",
-                        if i == 0 { "" } else { ", " },
-                        json_value(*cell)
-                    )?;
-                }
-                self.out.write_all(b"}")?;
+                let object = json_object(&self.columns, &self.options.kinds, cells);
+                let comma = if self.rows == 0 { "" } else { "," };
+                write!(self.out, "{comma}\n  {object}")?;
             }
             ExportFormat::SqlInserts => {
                 let names: Vec<String> = self
@@ -295,6 +335,25 @@ pub fn format_rows(
     }
     writer.finish().expect("in-memory write");
     String::from_utf8_lossy(&buffer).into_owned()
+}
+
+/// Picked rows for the clipboard: as [`format_rows`] without the last line
+/// break, and a single row in JSON is an object instead of an array of one.
+pub fn copy_rows(
+    format: ExportFormat,
+    columns: &[String],
+    rows: &[Vec<Option<String>>],
+    options: &ExportOptions,
+) -> String {
+    if let (ExportFormat::Json, [row]) = (format, rows) {
+        let cells: Vec<Option<&str>> = row.iter().map(|c| c.as_deref()).collect();
+        return json_object(columns, &options.kinds, &cells);
+    }
+    let mut text = format_rows(format, columns, rows, options);
+    if text.ends_with('\n') {
+        text.pop();
+    }
+    text
 }
 
 #[cfg(test)]
@@ -361,6 +420,60 @@ mod tests {
             .unwrap(),
             serde_json::json!([])
         );
+    }
+
+    #[test]
+    fn a_columns_type_decides_its_json_value() {
+        use ColumnKind::*;
+        let options = |kinds: &[ColumnKind]| ExportOptions {
+            kinds: kinds.to_vec(),
+            ..Default::default()
+        };
+        let one = |text: Option<&str>, kind| {
+            let row = vec![text.map(str::to_owned)];
+            copy_rows(ExportFormat::Json, &["v".into()], &[row], &options(&[kind]))
+        };
+        for (text, kind, expect) in [
+            ("123", Text, r#""123""#),
+            ("{}", Text, r#""{}""#),
+            ("123", Unknown, "123"),
+            ("1.50", Number, "1.50"),
+            ("NaN", Number, r#""NaN""#),
+            ("t", Bool, "true"),
+            ("false", Bool, "false"),
+            ("true", Text, r#""true""#),
+            (r#""word""#, Json, r#""word""#),
+            ("null", Json, "null"),
+            ("[1, 2]", Json, "[1, 2]"),
+            ("say \"hi\"\n", Text, r#""say \"hi\"\n""#),
+        ] {
+            let got = one(Some(text), kind);
+            assert_eq!(got, format!("{{\"v\": {expect}}}"), "{text} as {kind:?}");
+            serde_json::from_str::<serde_json::Value>(&got).expect(&got);
+        }
+        assert_eq!(one(None, Text), r#"{"v": null}"#);
+
+        // An export uses the types too.
+        let text = format_rows(ExportFormat::Json, &columns(), &rows(), &options(&[Text]));
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed[0]["id"], "1");
+    }
+
+    #[test]
+    fn copied_rows_are_an_object_or_an_array_and_end_without_a_line_break() {
+        let copy = |format, rows: &[Vec<Option<String>>]| {
+            copy_rows(format, &columns(), rows, &ExportOptions::default())
+        };
+        let all = rows();
+        assert_eq!(
+            copy(ExportFormat::Json, &all[1..]),
+            r#"{"id": 2, "note, text": null}"#
+        );
+        let several = copy(ExportFormat::Json, &all);
+        let several: serde_json::Value = serde_json::from_str(&several).unwrap();
+        assert_eq!(several[0]["note, text"], "say \"hi\"\nnow");
+        assert_eq!(several.as_array().map(Vec::len), Some(2));
+        assert_eq!(copy(ExportFormat::Csv, &all[1..]), "id,\"note, text\"\n2,");
     }
 
     #[test]

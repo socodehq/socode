@@ -354,7 +354,7 @@ impl Shell {
         self.refresh_session_mark(id, cx);
         // Dropping the session must drop its badge count now.
         self.reconcile_dock_badge(cx);
-        if self.workspace.tab_of(id).is_some() {
+        if self.workspace.is_open(id) {
             self.close_pane(id, window, cx);
         }
     }

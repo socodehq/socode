@@ -340,6 +340,10 @@ impl Input {
             cx.notify();
         }
     }
+    /// Generation bumped on explicit scrolling (ignores layout clamping/paint).
+    pub(crate) fn user_scroll(&self) -> u64 {
+        self.user_scroll
+    }
     /// How far the text is scrolled down, in pixels.
     pub(crate) fn scroll_top(&self) -> f32 {
         self.scroll_y.as_f32()
@@ -350,8 +354,9 @@ impl Input {
         let top = px(top.clamp(0., max.max(0.)));
         if top != self.scroll_y {
             self.scroll_y = top;
+            self.user_scroll = self.user_scroll.wrapping_add(1);
             if let Some(code) = &mut self.code {
-                code.reveal = false;
+                code.clear_reveal();
             }
             cx.notify();
         }
@@ -386,7 +391,8 @@ impl Input {
         let scroll = self.scroll_y.as_f32();
         if top < scroll || top + self.line_height > scroll + height {
             self.scroll_y = px((top - height / 2.).max(0.));
-            code.reveal = false;
+            self.user_scroll = self.user_scroll.wrapping_add(1);
+            code.clear_reveal();
             cx.notify();
         }
     }

@@ -24,7 +24,7 @@ pub mod tunnel;
 
 pub use conn::{Connection, DbError, PgConnection, QueryResult, ResultColumn};
 pub use consoles::ConsoleStore;
-pub use export::{format_rows, ExportFormat, ExportOptions};
+pub use export::{copy_rows, format_rows, ColumnKind, ExportFormat, ExportOptions};
 pub use history::{HistoryEntry, HistoryStore};
 pub use introspect::{
     CatalogEntry, ColumnInfo, ConstraintInfo, IndexInfo, RoutineInfo, RoutineKind, SchemaObjects,

@@ -829,10 +829,10 @@ impl Shell {
         if let Some(view) = self.sessions.get(&id) {
             view.update(cx, |session, cx| session.stop_if_busy(cx));
         }
-        if self.workspace.tab_of(id).is_some() {
+        if self.workspace.is_open(id) {
             self.close_pane(id, window, cx);
         }
-        if self.workspace.tab_of(id).is_some() {
+        if self.workspace.is_open(id) {
             self.deleting.remove(&id);
             self.error = Some("Could not delete a session that is still open".into());
             cx.notify();
@@ -870,7 +870,7 @@ impl Shell {
     }
     fn forget_session(&mut self, id: i64, cx: &mut Context<Self>) {
         // A tab opened on it while the store was deleting keeps it alive.
-        if self.workspace.tab_of(id).is_some() {
+        if self.workspace.is_open(id) {
             return;
         }
         if self

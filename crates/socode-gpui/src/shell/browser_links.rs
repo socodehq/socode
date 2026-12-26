@@ -236,12 +236,31 @@ pub(crate) fn open_link(url: &str, invert: bool, window: &Window, cx: &mut App) 
     match route_now(url, invert, false, cx) {
         Opens::System => cx.open_url(url),
         opens => {
-            let owner =
-                (window.root::<Shell>().flatten().is_some()).then(|| window.window_handle());
-            (cx.default_global::<LinkQueue>().0).push((owner, url.to_owned(), opens));
-            cx.refresh_windows();
+            queue(url, opens, window, cx);
         }
     }
+}
+
+/// Hands `url` to the shell of the window it was clicked in. A detached
+/// window's goes to the main window at once, which may not be drawing.
+fn queue(url: &str, opens: Opens, window: &Window, cx: &mut App) {
+    if window.root::<super::DetachedRoot>().flatten().is_some() {
+        let (from, url) = (window.window_handle(), url.to_owned());
+        cx.defer(move |cx| {
+            for main in cx.windows().iter().filter_map(|w| w.downcast::<Shell>()) {
+                let taken = main.update(cx, |shell, window, cx| {
+                    shell.open_detached_link(from, &url, &opens, window, cx)
+                });
+                if matches!(taken, Ok(true)) {
+                    return;
+                }
+            }
+        });
+        return;
+    }
+    let owner = (window.root::<Shell>().flatten().is_some()).then(|| window.window_handle());
+    (cx.default_global::<LinkQueue>().0).push((owner, url.to_owned(), opens));
+    cx.refresh_windows();
 }
 
 /// Opens `url` in SOCode's browser, as a page of the project of the window it
@@ -252,9 +271,7 @@ pub(crate) fn open_in_app(url: &str, window: &Window, cx: &mut App) {
         cx.open_url(url);
         return;
     }
-    let owner = (window.root::<Shell>().flatten().is_some()).then(|| window.window_handle());
-    (cx.default_global::<LinkQueue>().0).push((owner, url.to_owned(), Opens::Here));
-    cx.refresh_windows();
+    queue(url, Opens::Here, window, cx);
 }
 
 /// Whether a click on `url` in a reply first asks where web links open: it
@@ -366,9 +383,7 @@ pub(crate) fn open_file_page(path: &str, window: &Window, cx: &mut App) {
         cx.open_url(url.as_str());
         return;
     }
-    let owner = (window.root::<Shell>().flatten().is_some()).then(|| window.window_handle());
-    (cx.default_global::<LinkQueue>().0).push((owner, url.into(), Opens::File));
-    cx.refresh_windows();
+    queue(url.as_str(), Opens::File, window, cx);
 }
 
 /// Whether two `file:` URLs name the same file, whatever their query and
@@ -445,6 +460,28 @@ pub(super) fn pending(cx: &App) -> bool {
 }
 
 impl Shell {
+    /// A link clicked in detached window `from` opens as one clicked beside
+    /// its project's tabs would. False when the window is not this shell's.
+    fn open_detached_link(
+        &mut self,
+        from: AnyWindowHandle,
+        url: &str,
+        opens: &Opens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(tab) = self.shown_in(from) else {
+            return false;
+        };
+        // The Little window comes forward by itself.
+        if !matches!(opens, Opens::Little | Opens::System) {
+            self.show_project_of(tab, window, cx);
+            window.activate_window();
+        }
+        self.open_routed_link(url.to_owned(), opens.clone(), window, cx);
+        true
+    }
+
     /// A queued link opens where it was routed. A rule's project that is no
     /// longer in the workspace falls back to the clicked window's project.
     pub(super) fn open_routed_link(
@@ -478,7 +515,7 @@ impl Shell {
         let project = socode_core::files::path_key(&self.workspace.project);
         let mut panes: Vec<i64> = (self.workspace.browser_panes.iter())
             .filter(|(pane, _)| {
-                self.workspace.tab_of(**pane).is_some() || self.workspace.browse.owns(**pane)
+                self.workspace.is_open(**pane) || self.workspace.browse.owns(**pane)
             })
             .filter(|(_, state)| {
                 (self.session_summaries.get(&state.owner))

@@ -296,6 +296,7 @@ impl Anchor {
 }
 
 type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
+type IgnoreOutsideClick = Rc<dyn Fn(&MouseDownEvent, &App) -> bool>;
 
 // Popover.tsx / .popover-open: 170ms, cubic-bezier(.16, 1, .3, 1),
 // fading and travelling 8px from the resolved anchor side. The whole card
@@ -303,7 +304,7 @@ type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 const MENU_IN: f32 = 0.17;
 const MENU_TRAVEL: f32 = 8.;
 const SUBMENU_GAP: f32 = 4.;
-const RADIUS: f32 = 12.;
+pub(crate) const RADIUS: f32 = 12.;
 // GlassBackdrop's backdrop-blur-xl.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const BLUR: f32 = 24.;
@@ -341,6 +342,7 @@ pub(crate) struct Popover {
     track: Vec<AnchorSlot>,
     ignore: Vec<AnchorSlot>,
     on_dismiss: Option<Dismiss>,
+    ignore_outside_click: Option<IgnoreOutsideClick>,
     consume_outside_press: bool,
     holds_text: bool,
     modal_classic: Option<bool>,
@@ -365,6 +367,7 @@ pub(crate) fn popover(id: impl Into<ElementId>, anchor: Anchor) -> Popover {
         track: Vec::new(),
         ignore: Vec::new(),
         on_dismiss: None,
+        ignore_outside_click: None,
         consume_outside_press: true,
         holds_text: false,
         modal_classic: None,
@@ -462,6 +465,10 @@ impl Popover {
         self.on_dismiss = Some(Rc::new(f));
         self
     }
+    fn ignore_outside_click(mut self, f: impl Fn(&MouseDownEvent, &App) -> bool + 'static) -> Self {
+        self.ignore_outside_click = Some(Rc::new(f));
+        self
+    }
 }
 impl ParentElement for Popover {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
@@ -557,6 +564,7 @@ impl Popover {
             track: self.track,
             ignore: self.ignore,
             on_dismiss: self.on_dismiss,
+            ignore_outside_click: self.ignore_outside_click,
             consume_outside_press: self.consume_outside_press,
             holds_text: self.holds_text,
         })
@@ -683,6 +691,7 @@ struct Placed {
     track: Vec<AnchorSlot>,
     ignore: Vec<AnchorSlot>,
     on_dismiss: Option<Dismiss>,
+    ignore_outside_click: Option<IgnoreOutsideClick>,
     consume_outside_press: bool,
     holds_text: bool,
 }
@@ -794,6 +803,7 @@ impl Element for Placed {
                     .iter()
                     .any(|slot| slot.get().is_some_and(|b| b.contains(position)))
         };
+        let ignore_click = self.ignore_outside_click.clone();
         // Capture, so a trigger beneath that stops propagation still closes
         // the popover, and before that trigger reacts to the same press.
         // Then consume that press in bubble so the
@@ -803,7 +813,15 @@ impl Element for Placed {
                 return;
             }
             match phase {
-                DispatchPhase::Capture => dismiss(window, cx),
+                DispatchPhase::Capture => {
+                    if ignore_click
+                        .as_ref()
+                        .is_some_and(|ignore| ignore(event, cx))
+                    {
+                        return;
+                    }
+                    dismiss(window, cx);
+                }
                 DispatchPhase::Bubble if consume => cx.stop_propagation(),
                 DispatchPhase::Bubble => {}
             }
@@ -989,6 +1007,8 @@ pub(crate) struct RowButton {
     pub text: bool,
     /// The icon's colour, for a run or debug control.
     pub tint: Option<Hsla>,
+    /// Pressing this button leaves the menu open and keeps its focus.
+    pub keep_open: bool,
 }
 impl RowButton {
     pub(crate) fn icon(
@@ -1002,6 +1022,7 @@ impl RowButton {
             label: label.into(),
             text: false,
             tint: None,
+            keep_open: false,
         }
     }
     pub(crate) fn text(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
@@ -1011,10 +1032,15 @@ impl RowButton {
             label: label.into(),
             text: true,
             tint: None,
+            keep_open: false,
         }
     }
     pub(crate) fn tinted(mut self, tint: Hsla) -> Self {
         self.tint = Some(tint);
+        self
+    }
+    pub(crate) fn keep_open(mut self) -> Self {
+        self.keep_open = true;
         self
     }
 }
@@ -1157,6 +1183,8 @@ pub(crate) struct MenuOpened(pub SharedString);
 const MENU_WIDTH: f32 = 228.;
 /// Content-sized menus never shrink below this.
 const MENU_MIN_WIDTH: f32 = 160.;
+/// Default cap on a row's trailing value text.
+pub(crate) const MENU_VALUE_MAX_WIDTH: f32 = 96.;
 // Tailwind v4 reds.
 const RED_300: u32 = 0xffa2a2;
 const RED_500: u32 = 0xfb2c36;
@@ -1174,6 +1202,7 @@ pub(crate) struct Menu {
     /// The first item is a field that stays above the scrolling rows.
     pinned_field: bool,
     submenu_width: Option<f32>,
+    value_max_width: f32,
     active: Option<usize>,
     submenu: Option<usize>,
     sub_active: Option<usize>,
@@ -1183,6 +1212,9 @@ pub(crate) struct Menu {
     scroll: ScrollHandle,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
+    /// Last keep-open id picked, so a continuing press (`click_count > 1`)
+    /// cannot hit another row/button or dismiss a shrunken card.
+    last_keep_open: Option<SharedString>,
 }
 impl EventEmitter<MenuEvent> for Menu {}
 impl EventEmitter<MenuOpened> for Menu {}
@@ -1233,6 +1265,7 @@ impl Menu {
             search_navigation: false,
             pinned_field: false,
             submenu_width: None,
+            value_max_width: MENU_VALUE_MAX_WIDTH,
             active,
             submenu: None,
             sub_active: None,
@@ -1240,6 +1273,7 @@ impl Menu {
             scroll: ScrollHandle::new(),
             focus,
             restore: None,
+            last_keep_open: None,
         }
     }
     pub(crate) fn width(mut self, width: f32) -> Self {
@@ -1269,6 +1303,13 @@ impl Menu {
     pub(crate) fn submenu_width(mut self, width: f32) -> Self {
         self.submenu_width = Some(width);
         self
+    }
+    /// Override the cap on a top-level row's trailing value text.
+    pub(crate) fn set_value_max_width(&mut self, max: f32, cx: &mut Context<Self>) {
+        if self.value_max_width != max {
+            self.value_max_width = max;
+            cx.notify();
+        }
     }
     pub(crate) fn content_focus(&self) -> FocusHandle {
         self.items
@@ -1330,9 +1371,7 @@ impl Menu {
     pub(crate) fn replace_items(&mut self, items: Vec<MenuItem>, cx: &mut Context<Self>) {
         self.rows.resize_with(items.len(), AnchorSlot::default);
         self.items = items;
-        self.active = self
-            .active
-            .filter(|&ix| self.action(ix).is_some_and(|a| !a.disabled));
+        self.active = self.active.filter(|&ix| self.action(ix).is_some());
         self.submenu = None;
         self.sub_active = None;
         cx.notify();
@@ -1443,6 +1482,10 @@ impl Menu {
             .collect()
     }
     #[cfg(test)]
+    pub(crate) fn active(&self) -> Option<usize> {
+        self.active
+    }
+    #[cfg(test)]
     pub(crate) fn active_footer(&self) -> Option<String> {
         self.active
             .and_then(|ix| self.action(ix))
@@ -1490,6 +1533,23 @@ impl Menu {
         self.sub_region.set(None);
         cx.notify();
     }
+    fn continues_other_keep_open(&self, id: &SharedString, click_count: usize) -> bool {
+        click_count > 1 && self.last_keep_open.as_ref().is_some_and(|last| last != id)
+    }
+    fn pick_clicked(
+        &mut self,
+        ix: usize,
+        click_count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(action) = self.action(ix)
+            && self.continues_other_keep_open(&action.id, click_count)
+        {
+            return;
+        }
+        self.pick(ix, window, cx);
+    }
     fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(action) = self.action(ix) else {
             return;
@@ -1511,6 +1571,7 @@ impl Menu {
             let keep_open = action.keep_open;
             let row = self.row_bounds(ix);
             if keep_open {
+                self.last_keep_open = Some(id.clone());
                 if self.submenu.is_some() {
                     self.close_submenu(window, cx);
                 }
@@ -1649,6 +1710,7 @@ impl Menu {
         let has_submenu = !action.submenu.is_empty() || action.flyout.is_some();
         let buttons_shown = !in_submenu && !action.buttons.is_empty() && !action.disabled;
         let selector = action.id.clone();
+        let value_selector = action.id.clone();
         div()
             .id((
                 if in_submenu {
@@ -1809,8 +1871,13 @@ impl Menu {
                             })
                             .child(div().min_w_0().truncate().child(value)),
                         _ => div()
+                            .debug_selector(move || format!("menu-value-{value_selector}"))
                             .flex_shrink_0()
-                            .max_w(px(96.))
+                            .max_w(px(if in_submenu {
+                                MENU_VALUE_MAX_WIDTH
+                            } else {
+                                self.value_max_width
+                            }))
                             .truncate()
                             .text_size(px(11.))
                             .text_color(content(0.4))
@@ -1902,13 +1969,15 @@ impl Menu {
                 }
                 cx.notify();
             }))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if in_submenu {
-                    this.pick_sub(ix, window, cx);
-                } else {
-                    this.pick(ix, window, cx);
-                }
-            }))
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if in_submenu {
+                        this.pick_sub(ix, window, cx);
+                    } else {
+                        this.pick_clicked(ix, event.click_count(), window, cx);
+                    }
+                }),
+            )
             .into_any()
     }
     /// A row's own button: picked on its own, without picking the row.
@@ -1921,6 +1990,7 @@ impl Menu {
     ) -> AnyElement {
         let id = button.id.clone();
         let selector = button.id.clone();
+        let keep_open = button.keep_open;
         div()
             .id(("menu-row-button", row * 16 + at))
             .debug_selector(move || format!("menu-button-{selector}"))
@@ -1954,11 +2024,24 @@ impl Menu {
                 }
             })
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                let row = this.row_bounds(row);
-                this.finish(MenuEvent::Picked(id.clone(), row), window, cx);
-            }))
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    if this.continues_other_keep_open(&id, event.click_count()) {
+                        return;
+                    }
+                    let row = this.row_bounds(row);
+                    if keep_open {
+                        this.last_keep_open = Some(id.clone());
+                        if this.submenu.is_some() {
+                            this.close_submenu(window, cx);
+                        }
+                        cx.emit(MenuEvent::Picked(id.clone(), row));
+                    } else {
+                        this.finish(MenuEvent::Picked(id.clone(), row), window, cx);
+                    }
+                }),
+            )
             .into_any()
     }
     fn row_text(&self, action: &MenuAction, style: MenuStyle) -> AnyElement {
@@ -2418,6 +2501,7 @@ fn submenu_popover(
 pub(crate) fn menu_popover(menu: &Entity<Menu>, anchor: Anchor, cx: &App) -> Popover {
     let m = menu.read(cx);
     let weak = menu.downgrade();
+    let guard = menu.downgrade();
     // Plain menus hug their rows up to their width; embedded views keep it.
     let custom = m
         .items
@@ -2435,6 +2519,12 @@ pub(crate) fn menu_popover(menu: &Entity<Menu>, anchor: Anchor, cx: &App) -> Pop
         .padding(m.style.padding())
         .track(m.surface.clone())
         .ignore(m.sub_region.clone())
+        .ignore_outside_click(move |event, cx| {
+            event.click_count > 1
+                && guard
+                    .upgrade()
+                    .is_some_and(|m| m.read(cx).last_keep_open.is_some())
+        })
         .on_dismiss(move |window, cx| {
             let _ = weak.update(cx, |m, cx| m.finish(MenuEvent::Dismissed, window, cx));
         })
@@ -3018,6 +3108,124 @@ mod tests {
     }
 
     #[gpui::test]
+    fn explorer_menus_default_to_96px_values_unless_widened(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let long_command = "/opt/homebrew/bin/python3 -m uvicorn app.main:app --reload --port 8000";
+        // Default Explorer menu: caps a long value at 96 px and stays within its width.
+        let default_items = vec![MenuAction::new("short", "Run").value(long_command).into()];
+        let default_window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    let menu =
+                        cx.new(|cx| Menu::new("Default", default_items, window, cx).width(240.));
+                    MenuHost {
+                        menu,
+                        anchor: point(px(40.), px(40.)),
+                        max_height: None,
+                    }
+                })
+            })
+            .unwrap()
+        });
+        let default_visual = &mut gpui::VisualTestContext::from_window(default_window.into(), cx);
+        default_visual.run_until_parked();
+        let default_row = default_visual.debug_bounds("menu-action-short").unwrap();
+        let default_value = default_visual.debug_bounds("menu-value-short").unwrap();
+        assert!(
+            default_row.size.width <= px(240.),
+            "default Explorer menu stays within its width: {:?}",
+            default_row.size.width
+        );
+        assert!(
+            default_value.size.width <= px(96.5),
+            "default Explorer menu caps value at 96 px: {:?}",
+            default_value.size.width
+        );
+
+        // An Explorer menu with only short rows still hugs its content below 240 px.
+        let snug_items = vec![MenuAction::new("snug", "Run").into()];
+        let snug_window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    let menu = cx.new(|cx| Menu::new("Snug", snug_items, window, cx).width(240.));
+                    MenuHost {
+                        menu,
+                        anchor: point(px(40.), px(40.)),
+                        max_height: None,
+                    }
+                })
+            })
+            .unwrap()
+        });
+        let snug_visual = &mut gpui::VisualTestContext::from_window(snug_window.into(), cx);
+        snug_visual.run_until_parked();
+        let snug_card = snug_window
+            .update(snug_visual, |host, _, cx| {
+                host.menu.read(cx).surface_region().get().unwrap()
+            })
+            .unwrap();
+        assert!(
+            snug_card.size.width < px(240.),
+            "default Explorer menu still hugs short rows: {:?}",
+            snug_card.size.width
+        );
+
+        // Widened value cap: the value gets more room and stops at the cap.
+        let wide_items = vec![
+            MenuAction::new("wide", "Copilot Workers")
+                .value(long_command)
+                .into(),
+        ];
+        let wide_window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    let menu = cx.new(|cx| {
+                        let mut menu = Menu::new("Wide", wide_items, window, cx).width(480.);
+                        menu.set_value_max_width(216., cx);
+                        menu
+                    });
+                    MenuHost {
+                        menu,
+                        anchor: point(px(40.), px(40.)),
+                        max_height: None,
+                    }
+                })
+            })
+            .unwrap()
+        });
+        let wide_visual = &mut gpui::VisualTestContext::from_window(wide_window.into(), cx);
+        wide_visual.run_until_parked();
+        let wide_value = wide_visual.debug_bounds("menu-value-wide").unwrap();
+        assert!(
+            wide_value.size.width > px(150.),
+            "a raised cap lets a long value grow past 96 px: {:?}",
+            wide_value.size.width
+        );
+        assert!(
+            wide_value.size.width <= px(216.5),
+            "a raised cap stops a value at 216 px: {:?}",
+            wide_value.size.width
+        );
+
+        // Updating live via set_value_max_width updates the rendered width.
+        wide_window
+            .update(wide_visual, |host, _, cx| {
+                host.menu.update(cx, |m, cx| m.set_value_max_width(96., cx));
+            })
+            .unwrap();
+        wide_visual.run_until_parked();
+        let shrunk_value = wide_visual.debug_bounds("menu-value-wide").unwrap();
+        assert!(
+            shrunk_value.size.width <= px(96.5),
+            "live update back to 96 px caps value: {:?}",
+            shrunk_value.size.width
+        );
+    }
+
+    #[gpui::test]
     fn heading_button_picks_and_keep_open_replace_items_preserves_scroll(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3210,6 +3418,340 @@ mod tests {
                     host.menu.read(cx).active_footer().as_deref(),
                     Some("application/utils/copilot_utils.py")
                 );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn row_button_keep_open_leaves_menu_focused_and_without_finishes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let prior = Rc::new(std::cell::RefCell::new(None::<FocusHandle>));
+        let events = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let items = vec![
+            MenuAction::new("first", "First")
+                .button(RowButton::icon("stay", "square", "Stop").keep_open())
+                .button(RowButton::icon("close", "terminal", "Show"))
+                .into(),
+        ];
+        let prior_out = prior.clone();
+        let events_out = events.clone();
+        let window =
+            cx.update(|cx| {
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| {
+                        let handle = cx.focus_handle();
+                        window.focus(&handle, cx);
+                        *prior_out.borrow_mut() = Some(handle);
+                        let menu = cx.new(|cx| Menu::new("Test", items, window, cx).width(240.));
+                        cx.subscribe_in(&menu, window, move |_, _, event: &MenuEvent, _, _| {
+                            match event {
+                                MenuEvent::Picked(id, _) => {
+                                    events_out.borrow_mut().push(format!("picked:{id}"));
+                                }
+                                MenuEvent::Dismissed => {
+                                    events_out.borrow_mut().push("dismissed".into());
+                                }
+                            }
+                        })
+                        .detach();
+                        MenuHost {
+                            menu,
+                            anchor: point(px(40.), px(40.)),
+                            max_height: Some(300.),
+                        }
+                    })
+                })
+                .unwrap()
+            });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let prior = prior.borrow().clone().unwrap();
+        let row = visual
+            .debug_bounds("menu-action-first")
+            .expect("first row is drawn");
+        visual.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
+        visual.run_until_parked();
+
+        // Clicking a keep_open button reports its id, leaves the menu focused, and does not dismiss.
+        let stay = visual
+            .debug_bounds("menu-button-stay")
+            .expect("stay button is drawn");
+        visual.simulate_click(stay.center(), gpui::Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(*events.borrow(), ["picked:stay"]);
+        window
+            .update(visual, |host, window, cx| {
+                assert!(
+                    host.menu.read(cx).focus_handle(cx).is_focused(window),
+                    "keep_open row button must leave focus in the menu"
+                );
+                assert!(
+                    !prior.is_focused(window),
+                    "keep_open row button must not restore prior focus"
+                );
+            })
+            .unwrap();
+
+        // Clicking a button without keep_open reports its id and restores prior focus.
+        let close = visual
+            .debug_bounds("menu-button-close")
+            .expect("close button is drawn");
+        visual.simulate_click(close.center(), gpui::Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(*events.borrow(), ["picked:stay", "picked:close"]);
+        window
+            .update(visual, |host, window, cx| {
+                assert!(
+                    !host.menu.read(cx).focus_handle(cx).is_focused(window),
+                    "default row button must release menu focus"
+                );
+                assert!(
+                    prior.is_focused(window),
+                    "default row button must restore prior focus"
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn replace_items_keeps_highlight_when_disabled_row_is_removed_under_pointer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let items = vec![
+            MenuItem::Header("Running".into()),
+            MenuAction::new("a", "Alpha")
+                .button(RowButton::icon("stop-a", "square", "Stop").keep_open())
+                .into(),
+            MenuAction::new("b", "Beta")
+                .button(RowButton::icon("stop-b", "square", "Stop").keep_open())
+                .into(),
+        ];
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    let menu = cx.new(|cx| Menu::new("Actions", items, window, cx).width(240.));
+                    MenuHost {
+                        menu,
+                        anchor: point(px(40.), px(40.)),
+                        max_height: Some(300.),
+                    }
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let row_a = visual
+            .debug_bounds("menu-action-a")
+            .expect("Alpha row is drawn");
+        visual.simulate_mouse_move(row_a.center(), None, gpui::Modifiers::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("menu-button-stop-a").is_some());
+
+        // Alpha transitions to disabled ("stopping…") while the pointer stays put.
+        window
+            .update(visual, |host, _, cx| {
+                host.menu.update(cx, |menu, cx| {
+                    menu.replace_items(
+                        vec![
+                            MenuItem::Header("Running".into()),
+                            MenuAction::new("a", "Alpha")
+                                .disabled(true)
+                                .value("stopping\u{2026}")
+                                .into(),
+                            MenuAction::new("b", "Beta")
+                                .button(RowButton::icon("stop-b", "square", "Stop").keep_open())
+                                .into(),
+                        ],
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("menu-button-stop-a").is_none());
+
+        // Alpha leaves "Running" and Beta slides under the unmoved pointer.
+        window
+            .update(visual, |host, _, cx| {
+                host.menu.update(cx, |menu, cx| {
+                    menu.replace_items(
+                        vec![
+                            MenuItem::Header("Running".into()),
+                            MenuAction::new("b", "Beta")
+                                .button(RowButton::icon("stop-b", "square", "Stop").keep_open())
+                                .into(),
+                        ],
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |host, _, cx| {
+                assert_eq!(
+                    host.menu.read(cx).active(),
+                    Some(1),
+                    "Beta slid into index 1 and must stay highlighted"
+                );
+            })
+            .unwrap();
+        assert!(
+            visual.debug_bounds("menu-button-stop-b").is_some(),
+            "Beta's buttons must show under the unmoved pointer"
+        );
+    }
+
+    #[gpui::test]
+    fn keep_open_toggle_still_toggles_and_outside_double_click_guards_only_after_keep_open(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        struct PopoverHost {
+            menu: Entity<Menu>,
+            open: bool,
+            anchor: AnchorSlot,
+        }
+        impl Render for PopoverHost {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(40.))
+                            .top(px(40.))
+                            .w(px(120.))
+                            .h(px(24.))
+                            .child(self.anchor.probe()),
+                    )
+                    .when(self.open, |d| {
+                        d.child(menu_popover(
+                            &self.menu,
+                            Anchor::Slot(self.anchor.clone()),
+                            cx,
+                        ))
+                    })
+            }
+        }
+        let click_at =
+            |visual: &mut gpui::VisualTestContext, pos: Point<Pixels>, click_count: usize| {
+                visual.simulate_event(gpui::MouseDownEvent {
+                    button: gpui::MouseButton::Left,
+                    position: pos,
+                    modifiers: gpui::Modifiers::default(),
+                    click_count,
+                    first_mouse: false,
+                });
+                visual.simulate_event(gpui::MouseUpEvent {
+                    button: gpui::MouseButton::Left,
+                    position: pos,
+                    modifiers: gpui::Modifiers::default(),
+                    click_count,
+                });
+                visual.run_until_parked();
+            };
+
+        let events = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let events_out = events.clone();
+        let make_host = |cx: &mut gpui::TestAppContext,
+                         events_out: Rc<std::cell::RefCell<Vec<String>>>| {
+            cx.update(|cx| {
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| {
+                        let items = vec![
+                            MenuAction::new("flag", "Flag").toggle(false).into(),
+                            MenuAction::new("other", "Other").into(),
+                        ];
+                        let menu = cx.new(|cx| Menu::new("Test", items, window, cx).width(220.));
+                        cx.subscribe_in(
+                            &menu,
+                            window,
+                            move |host: &mut PopoverHost, menu, event: &MenuEvent, _, cx| {
+                                match event {
+                                    MenuEvent::Picked(id, _) => {
+                                        events_out.borrow_mut().push(format!("picked:{id}"));
+                                        if id.as_ref() == "flag" {
+                                            menu.update(cx, |m, cx| {
+                                                let next = !m.toggle_state("flag").unwrap_or(false);
+                                                m.set_toggle("flag", next, cx);
+                                            });
+                                        }
+                                    }
+                                    MenuEvent::Dismissed => {
+                                        events_out.borrow_mut().push("dismissed".into());
+                                        host.open = false;
+                                        cx.notify();
+                                    }
+                                }
+                            },
+                        )
+                        .detach();
+                        PopoverHost {
+                            menu,
+                            open: true,
+                            anchor: AnchorSlot::default(),
+                        }
+                    })
+                })
+                .unwrap()
+            })
+        };
+
+        // Without any keep-open pick, an outside double click still dismisses the menu.
+        let window = make_host(cx, events_out.clone());
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        click_at(visual, point(px(500.), px(500.)), 2);
+        assert_eq!(*events.borrow(), ["dismissed"]);
+        window
+            .update(visual, |host, _, _| assert!(!host.open))
+            .unwrap();
+
+        // After a keep-open toggle pick, click_count == 2 on the same row still toggles it,
+        // click_count == 2 outside does not dismiss, and click_count == 1 outside dismisses.
+        events.borrow_mut().clear();
+        let window = make_host(cx, events_out);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let flag_pos = visual
+            .debug_bounds("menu-action-flag")
+            .expect("flag row is drawn")
+            .center();
+        click_at(visual, flag_pos, 1);
+        click_at(visual, flag_pos, 2);
+        assert_eq!(*events.borrow(), ["picked:flag", "picked:flag"]);
+        window
+            .update(visual, |host, _, cx| {
+                assert_eq!(host.menu.read(cx).toggle_state("flag"), Some(false));
+            })
+            .unwrap();
+        click_at(visual, point(px(500.), px(500.)), 2);
+        window
+            .update(visual, |host, _, _| {
+                assert!(
+                    host.open,
+                    "outside double click after keep-open must not dismiss"
+                );
+            })
+            .unwrap();
+        click_at(visual, point(px(500.), px(500.)), 1);
+        window
+            .update(visual, |host, _, _| {
+                assert!(!host.open, "fresh outside click must dismiss");
             })
             .unwrap();
     }

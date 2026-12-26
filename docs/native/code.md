@@ -630,9 +630,15 @@ one row with its running members indented under it, each with its port), "Groups
 starts one), "Actions" (a click runs one, its tab shown only with "Show terminal for actions"
 on), the focused file's built-in tasks under the file's name, "Ended" (the last runs that
 ended, a failure with a red dot), then "New action…" and "Find actions in project…" with how
-many new suggestions the project scan has. Rows carry buttons shown under the pointer (each
+many new suggestions the project scan has. The menu is resized by dragging its left edge
+(240 to 720 px wide), its top edge (from 80 px up to the window's top) or the corner between
+them, and keeps its size across restarts; row commands get half of the extra width. A double
+click on an edge returns to 240 px, or to the height of the rows. Rows carry buttons shown under the pointer (each
 with a tooltip): edit, debug (a Python command line without shell operators is debugged as its
-plain words), run, show output, restart, stop, open `localhost:port`. A project without
+plain words), run, show output, restart, stop, open `localhost:port`. Stop (including
+clicking a standalone "Debugging …" row) leaves the menu open with the stopped row disabled as
+"stopping…" (a group's row once every running member is being stopped), and while the menu
+stays open its rows follow what runs and ends through `Shell::code_refresh`. A project without
 actions or groups lists up to four of the scan's suggestions with Add, and "All N found…".
 The New/Edit action dialog has an Action | Group switch: on the Action side the scan's
 technologies (Material file icons) and their suggestions, a click on one filling icon, name,

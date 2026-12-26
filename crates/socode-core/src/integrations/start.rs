@@ -529,6 +529,8 @@ mod tests {
             people: vec!["Zoë".into()],
             people_ids: vec!["8".into()],
             points: Some(3.0),
+            time_estimate: None,
+            time_spent: None,
             start: None,
             due: NaiveDate::from_ymd_opt(2026, 12, 10),
             kind: vec!["Feature".into()],

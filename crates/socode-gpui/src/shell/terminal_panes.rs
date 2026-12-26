@@ -81,7 +81,7 @@ impl Shell {
     }
 
     /// A terminal pane's shell, reopened in its directory after a restart.
-    fn terminal_pane_view(
+    pub(super) fn terminal_pane_view(
         &mut self,
         pane: i64,
         cx: &mut Context<Self>,
@@ -279,6 +279,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reveal_detached(pane, cx) {
+            return;
+        }
         let Some(owner) = self.workspace.terminal_panes.get(&pane).map(|t| t.owner) else {
             return;
         };

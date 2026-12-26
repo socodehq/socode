@@ -39,6 +39,11 @@ fn pill(label: &'static str, hex: u32) -> AnyElement {
         .into_any_element()
 }
 
+/// The tallest the editor gets in `window`: the results keep some rows.
+fn tallest_editor(window: &Window) -> f32 {
+    (f32::from(window.viewport_size().height) - 260.).max(120.)
+}
+
 impl DatabaseView {
     fn tree_row(&mut self, ix: usize, row: &TreeRow, cx: &mut Context<Self>) -> AnyElement {
         let (depth, chevron, glyph, label, detail, selected): (
@@ -2533,7 +2538,13 @@ impl DatabaseView {
             .into_any_element()
     }
 
-    fn main_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The editor's height in this window: what it was dragged to, less
+    /// where that would leave the results no room.
+    fn shown_editor_height(&self, window: &Window) -> f32 {
+        self.editor_height.min(tallest_editor(window))
+    }
+
+    fn main_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(source) = self
             .selected
             .clone()
@@ -2598,7 +2609,9 @@ impl DatabaseView {
             .children(find_bar)
             .child(
                 div()
-                    .when(!hidden, |d| d.h(px(self.editor_height)).flex_shrink_0())
+                    .when(!hidden, |d| {
+                        d.h(px(self.shown_editor_height(window))).flex_shrink_0()
+                    })
                     .when(hidden, |d| d.flex_1().min_h_0())
                     .relative()
                     .child(div().size_full().overflow_hidden().child(editor))
@@ -2616,13 +2629,15 @@ impl DatabaseView {
                                 .cursor(CursorStyle::ResizeUpDown)
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                                        this.resize = Some(Resize::Editor(
-                                            f32::from(event.position.y),
-                                            this.editor_height,
-                                        ));
-                                        cx.stop_propagation();
-                                    }),
+                                    cx.listener(
+                                        |this, event: &gpui::MouseDownEvent, window, cx| {
+                                            this.resize = Some(Resize::Editor(
+                                                f32::from(event.position.y),
+                                                this.shown_editor_height(window),
+                                            ));
+                                            cx.stop_propagation();
+                                        },
+                                    ),
                                 ),
                         )
                     }),
@@ -2647,7 +2662,7 @@ impl Render for DatabaseView {
         self.focus_definitions(window, cx);
         self.sync_find(cx);
         let tree = self.tree_panel(cx);
-        let main = self.main_panel(cx);
+        let main = self.main_panel(window, cx);
         div()
             .id("database-view")
             .role(Role::TabPanel)
@@ -2745,9 +2760,8 @@ impl Render for DatabaseView {
                                 (width + f32::from(event.position.x) - start).clamp(200., max);
                         }
                         Some(Resize::Editor(start, height)) => {
-                            let max = (f32::from(window.viewport_size().height) - 260.).max(120.);
-                            this.editor_height =
-                                (height + f32::from(event.position.y) - start).clamp(80., max);
+                            this.editor_height = (height + f32::from(event.position.y) - start)
+                                .clamp(80., tallest_editor(window));
                         }
                         Some(Resize::Column(col, start, width)) => {
                             let Some(ix) = this.active_index() else {
@@ -2834,6 +2848,7 @@ impl Render for DatabaseView {
             .children(self.row_form_overlay(cx))
             .children(self.change_preview_overlay(cx))
             .children(self.grid_menu_popover(cx))
+            .children(self.row_lookup_popover(cx))
             .children(self.remove_overlay(cx))
             .children(self.tunnel_overlay(cx))
             .children(self.history_overlay(cx))

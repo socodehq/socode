@@ -44,6 +44,11 @@ mod connect_session;
 mod database_ask;
 mod database_footer;
 mod database_send;
+mod detached_window;
+mod drag_ghost;
+pub(crate) use detached_window::DetachedRoot;
+#[cfg(test)]
+mod detached_window_tests;
 mod empty_workspace;
 // The mobile emulator's hub and tool jobs (P2), and its panes (P5).
 pub(crate) mod emulator_agent;
@@ -663,6 +668,8 @@ enum ResizeTarget {
     Sidebar,
     Projects,
     RightPanel,
+    ActionsMenuWidth,
+    ActionsMenuHeight,
     Dock(String),
     /// A pane sash, with its group's length in pixels.
     Sash {
@@ -686,7 +693,7 @@ struct PaneMotion {
     leaving_bodies: HashMap<i64, gpui::AnyView>,
     slide: PaneSlide,
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum PaneMark {
     /// The provider, with the session id when its mark is lit.
     Session(String, Option<i64>),
@@ -1014,6 +1021,7 @@ pub(crate) struct Shell {
     right_resize: Option<(Pixels, f32)>,
     /// Either right-panel handle is hovered; both of its hairlines light up.
     right_resize_hovered: bool,
+    actions_menu_resize: Option<actions::ActionsMenuResize>,
     right_slide: Option<PaneSlide>,
     reviews: HashMap<i64, Entity<crate::review::ReviewPane>>,
     /// A tab an open found already open, for its strip to flash.
@@ -1044,6 +1052,8 @@ pub(crate) struct Shell {
     pane_bounds: AnchorSlot,
     /// The visible Mono's view, a drop target for tabs and panes.
     pane_drag: Option<PaneDrag>,
+    /// The faint page a tab dragged off its strip shows by the pointer.
+    drag_ghost: Entity<drag_ghost::DragGhost>,
     pane_sash: Option<SashDrag>,
     pane_motion: Option<PaneMotion>,
     skip_session_click: bool,
@@ -1067,6 +1077,8 @@ pub(crate) struct Shell {
     mode_slide: Option<crate::modes::ModeSlide>,
     /// The window's one-time services (database footer, selftests) started.
     window_services_started: bool,
+    /// Tabs in windows of their own (docs/native/tab-groups.md).
+    detached: detached_window::DetachedWindows,
     /// What sleeping projects gave back, and the pages to reopen on waking.
     project_sleep: project_sleep::ProjectSleep,
     /// A project's dock sliding open (toward 1) or shut (toward 0).
@@ -1449,6 +1461,7 @@ impl Shell {
             right_panel: None,
             right_resize: None,
             right_resize_hovered: false,
+            actions_menu_resize: None,
             right_slide: None,
             reviews: HashMap::new(),
             tab_flash: None,
@@ -1465,6 +1478,7 @@ impl Shell {
             review_focused: false,
             pane_bounds: AnchorSlot::default(),
             pane_drag: None,
+            drag_ghost: cx.new(|_| Default::default()),
             pane_sash: None,
             pane_motion: None,
             skip_session_click: false,
@@ -1480,6 +1494,7 @@ impl Shell {
             mode_swipe_at: None,
             mode_slide: None,
             window_services_started: false,
+            detached: Default::default(),
             project_sleep: Default::default(),
             dock_slide: None,
             dock_resize: None,
@@ -1603,6 +1618,11 @@ impl Shell {
             this.order.push(summary.id);
             this.session_summaries.insert(summary.id, summary);
         }
+        // A detached tab's title or mark changes with the shell's own state.
+        this.observations.push(cx.observe_self(|this, cx| {
+            this.schedule_detached_sync(cx);
+            this.schedule_drag_ghost(cx);
+        }));
         this.migrate_tab_groups(cx);
         this.migrate_view_tabs(cx);
         // A Mono tab restored in front shows its page.
@@ -1665,6 +1685,7 @@ impl Shell {
         }
         // The Copilot's chat, in its panel beside Browser mode's page.
         shown.extend(self.browse_copilot_shown());
+        shown.extend(self.detached_visible());
         // Hidden tabs keep their prepared image and any in-flight load. Only
         // closing a tab/pane should discard its background.
         let open: HashSet<i64> = self.workspace.open_sessions().into_iter().collect();
@@ -1769,12 +1790,13 @@ impl Shell {
         self.observe_fork(&view, id, cx);
         self.observations.push(cx.subscribe(
             &view,
-            |this, view, event: &crate::conversation::MergeWorktree, cx| {
+            move |this, view, event: &crate::conversation::MergeWorktree, cx| {
                 // Merged on the next frame, which has the window the removal needs.
                 let project = view.read(cx).summary.cwd.clone();
                 this.worktree_ui
                     .pending_merges
                     .push((project, event.path.clone(), event.delete));
+                this.bring_main_for(id, cx);
                 cx.notify();
             },
         ));
@@ -1784,6 +1806,7 @@ impl Shell {
                 let tab = event.0.clone();
                 // The card's pane takes focus, so its review opens beside it.
                 this.pending_review = Some((id, tab));
+                this.bring_main_for(id, cx);
                 cx.notify();
             },
         ));
@@ -1831,7 +1854,10 @@ impl Shell {
         };
         let session = view.read(cx);
         let busy = session.responding();
-        let focused = self.workspace.active == Some(id);
+        let focused = self.workspace.active == Some(id)
+            || (self.detached.active)
+                .and_then(|window| self.workspace.detached(window))
+                .is_some_and(|window| window.visible == id);
         if busy {
             self.busy_sessions.insert(id);
             self.unseen_finished.remove(&id);
@@ -1903,7 +1929,7 @@ impl Shell {
                         // Archiving hides the session without a render here, and
                         // the badge would keep counting it until the next event.
                         this.reconcile_dock_badge(cx);
-                        if archived && this.workspace.tab_of(id).is_some() {
+                        if archived && this.workspace.is_open(id) {
                             this.close_pane(id, window, cx);
                         } else {
                             this.invalidate_chrome(cx);
@@ -2419,16 +2445,12 @@ impl Shell {
             |this, _, event: &crate::explorer::OpenSearchMatch, window, cx| {
                 // A match in another open project opens in that project.
                 let cwd = this.switch_to_file_project(&event.matched.path, window, cx);
-                this.open_review_tab(
-                    crate::review::ReviewTab::File {
-                        cwd,
-                        path: event.matched.path.clone(),
-                    },
-                    OpenIn::preview(!event.pin),
-                    window,
-                    cx,
-                );
-                if let Some(pane) = this.active_review(cx) {
+                let tab = crate::review::ReviewTab::File {
+                    cwd,
+                    path: event.matched.path.clone(),
+                };
+                this.open_review_tab(tab.clone(), OpenIn::preview(!event.pin), window, cx);
+                if let Some(pane) = this.opened_review(&tab, cx) {
                     pane.update(cx, |pane, cx| {
                         pane.navigate_file(
                             event.matched.line as usize,
@@ -2900,16 +2922,21 @@ impl Shell {
                     }
                     ReviewEvent::ShowInExplorer(path) => {
                         this.pending_explorer_reveal = Some(path.clone());
+                        this.bring_main_for(id, cx);
                         cx.notify();
                     }
                     ReviewEvent::FileHistory { cwd, path, request } => {
                         this.pending_file_history =
                             Some((cwd.clone(), path.clone(), request.clone()));
+                        this.bring_main_for(id, cx);
                         cx.notify();
                     }
                     ReviewEvent::Comment(text) => {
                         let owner = this.workspace.session_for_pane(id);
                         this.add_to_chat(owner, text, cx);
+                        if this.workspace.window_of(owner).is_none() {
+                            this.bring_main_for(id, cx);
+                        }
                     }
                     ReviewEvent::SendToDatabase {
                         path,
@@ -2927,6 +2954,7 @@ impl Shell {
                                 lines: Some((*first_line, *last_line)),
                                 run: *run,
                             });
+                        this.bring_main_for(id, cx);
                         cx.notify();
                     }
                     ReviewEvent::Empty => this.close_review(id, cx),
@@ -2955,9 +2983,10 @@ impl Shell {
         let Some(review) = self.reviews.get(&id).cloned() else {
             return;
         };
-        if self.workspace.tab_of(id).is_some() {
+        if self.workspace.is_open(id) {
             self.remember_closed_tab(id, cx);
         }
+        self.workspace.remove_detached(id);
         self.reviews.remove(&id);
         review.update(cx, |r, cx| r.cache_closed(cx));
         self.workspace.reviews.remove(&id);
@@ -3606,6 +3635,9 @@ impl Shell {
             |this, terminal, event: &TerminalEvent, cx| {
                 if matches!(event, TerminalEvent::Exited) {
                     this.exited_terminals.push(terminal.entity_id());
+                    // A window of its own is on screen while the main one,
+                    // whose next frame closes the rest, may not be drawn.
+                    this.close_exited_detached(cx);
                 }
                 cx.notify()
             },
@@ -4110,6 +4142,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workspace.window_of(id).is_some() {
+            self.close_detached_pane(id, archive, window, cx);
+            return;
+        }
         if !self.closes_inside_its_tab(id) {
             if !self.tab_can_close(id, cx) {
                 return;
@@ -4515,6 +4551,17 @@ impl Shell {
                 let max = max.min((self.viewport_width * 0.5).floor()).max(min);
                 (self.right_panel_width(), min, max, 1.)
             }
+            ResizeTarget::ActionsMenuHeight => {
+                let max = self.actions_menu_max_height();
+                let min = crate::workspace::ACTIONS_MENU_MIN_HEIGHT.min(max);
+                let height = self.actions_menu_drawn_height().unwrap_or(max);
+                (height, min, max, 1.)
+            }
+            ResizeTarget::ActionsMenuWidth => {
+                let max = self.actions_menu_max_width();
+                let min = crate::workspace::ACTIONS_MENU_MIN_WIDTH.min(max);
+                (self.actions_menu_drawn_width(), min, max, 1.)
+            }
             ResizeTarget::Dock(project) => {
                 let dock = self.workspace.docks.get(project)?;
                 let (min, max) = dock.side.limits(self.viewport());
@@ -4536,6 +4583,8 @@ impl Shell {
             ResizeTarget::Projects => self.workspace.project_rail_width = value,
             ResizeTarget::Sidebar => self.workspace.sidebar_width = value,
             ResizeTarget::RightPanel => self.workspace.right_panel_width = value,
+            ResizeTarget::ActionsMenuWidth => self.workspace.actions_menu_width = value,
+            ResizeTarget::ActionsMenuHeight => self.workspace.actions_menu_height = Some(value),
             ResizeTarget::Dock(project) => {
                 if let Some(dock) = self.workspace.docks.get_mut(project) {
                     dock.size = value;
@@ -4567,6 +4616,7 @@ impl Shell {
             self.resize.take().is_some(),
             self.project_resize.take().is_some(),
             self.right_resize.take().is_some(),
+            self.actions_menu_resize.take().is_some(),
             self.dock_resize.take().is_some(),
         ]
         .contains(&true);
@@ -4616,6 +4666,7 @@ impl Shell {
         self.update_usage_provider(cx);
         self.sync_right_panel(cx);
         self.invalidate_chrome(cx);
+        self.schedule_detached_sync(cx);
         self.save_state(cx);
     }
     fn save_window_state(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -4834,9 +4885,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_review(crate::review::ReviewTab::File { cwd, path }, window, cx);
+        let tab = crate::review::ReviewTab::File { cwd, path };
+        self.open_review(tab.clone(), window, cx);
         if let Some((line, column)) = location
-            && let Some(pane) = self.active_review(cx)
+            && let Some(pane) = self.opened_review(&tab, cx)
         {
             pane.update(cx, |pane, cx| pane.navigate_file(line, column, cx));
         }
@@ -4899,6 +4951,9 @@ impl Shell {
     }
 
     pub(crate) fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reveal_detached(id, cx) {
+            return;
+        }
         // A page shows in Browser mode while it is on screen; anything else
         // is Dev mode's.
         if self.browser_mode() {
@@ -4956,9 +5011,7 @@ impl Shell {
     /// Opening a conversation that has no tab takes over a blank pane in the
     /// active tab instead of adding a tab, as in the desktop app.
     fn replace_blank_pane(&mut self, id: i64, cx: &mut Context<Self>) {
-        if self.workspace.tab_of(id).is_some()
-            || !self.session_metadata(id, cx).summary.has_messages
-        {
+        if self.workspace.is_open(id) || !self.session_metadata(id, cx).summary.has_messages {
             return;
         }
         let Some(tab) = self.workspace.active_tab() else {
@@ -4990,6 +5043,9 @@ impl Shell {
         }
     }
     fn activate_session(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reveal_detached(id, cx) {
+            return;
+        }
         if self.workspace.review_owners.contains_key(&id) {
             self.open_file_pane(id, window, cx);
             return;
@@ -5288,7 +5344,7 @@ impl Shell {
                     == socode_core::files::path_key(self.working_copy())
                 && !s.summary.archived
                 && self.blank_chat(*id, cx)
-                && self.workspace.tab_of(*id).is_none()
+                && !self.workspace.is_open(*id)
                 && self
                     .workspace
                     .reviews
@@ -5936,6 +5992,11 @@ impl Shell {
                 } else {
                     content(0.5)
                 };
+                let toggle_label = if dot {
+                    TOGGLE_RIGHT_PANEL_DOT_LABEL
+                } else {
+                    TOGGLE_RIGHT_PANEL_LABEL
+                };
                 d.child(
                     div()
                         .h_full()
@@ -5971,11 +6032,8 @@ impl Shell {
                                 .debug_selector(|| "toggle-right-panel".into())
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .role(Role::Button)
-                                .aria_label(if dot {
-                                    TOGGLE_RIGHT_PANEL_DOT_LABEL
-                                } else {
-                                    TOGGLE_RIGHT_PANEL_LABEL
-                                })
+                                .aria_label(toggle_label)
+                                .tooltip(tip(toggle_label))
                                 .aria_toggled(if panel_active {
                                     gpui::Toggled::True
                                 } else {
@@ -6210,6 +6268,7 @@ impl Shell {
     }
     fn close_menu(&mut self, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
+            self.end_actions_menu_resize(cx);
             self.clear_context_selection();
             self.invalidate_chrome(cx);
             cx.notify();
@@ -6238,7 +6297,21 @@ impl Shell {
                         p.align(Align::Start)
                     })
                     .when(open.target == MenuTarget::Actions, |p| {
-                        p.side(Side::Top).align(crate::popover::Align::End)
+                        let width = self.actions_menu_drawn_width();
+                        // The window's size changes the width too, not only a drag.
+                        let value_max = actions::actions_menu_value_max_width(width);
+                        open.menu
+                            .update(cx, |menu, cx| menu.set_value_max_width(value_max, cx));
+                        p.side(Side::Top)
+                            .align(crate::popover::Align::End)
+                            .max_width(width)
+                            .min_width(width)
+                            .when_some(
+                                self.actions_menu_drawn_height(),
+                                crate::popover::Popover::height,
+                            )
+                            .children(self.actions_menu_resize_handles(cx))
+                            .child(self.actions_menu_resize_watch(cx))
                     })
                     .when(
                         matches!(
@@ -6281,6 +6354,7 @@ impl Shell {
         // Close the previous menu first, so the new one remembers the focus
         // that was there before either opened.
         self.menu = None;
+        self.end_actions_menu_resize(cx);
         let mut events = Vec::new();
         let (label, items, width, style) = self.menu_items(&target, &mut events, window, cx);
         let menu = cx.new(|cx| {
@@ -6349,9 +6423,17 @@ impl Shell {
                     menu.update(cx, |menu, cx| menu.replace_items(items, cx));
                     return;
                 }
+                if let MenuEvent::Picked(id, _) = event
+                    && this.menu_open(&MenuTarget::Actions)
+                    && crate::run_ui::footer::is_stop(id)
+                {
+                    this.run_actions_menu(id, window, cx);
+                    return;
+                }
                 let Some(open) = this.menu.take() else {
                     return;
                 };
+                this.end_actions_menu_resize(cx);
                 let target = open.target.clone();
                 if let MenuEvent::Picked(id, row) = event {
                     this.run_menu(target, id, *row, window, cx);
@@ -6400,7 +6482,7 @@ impl Shell {
             MenuTarget::Actions => (
                 "Actions".into(),
                 self.actions_menu(cx),
-                240.,
+                self.actions_menu_drawn_width(),
                 MenuStyle::Explorer,
             ),
             MenuTarget::Databases => (
@@ -7729,7 +7811,7 @@ impl Shell {
             return;
         }
         if in_tab
-            && self.workspace.tab_of(next).is_none()
+            && !self.workspace.is_open(next)
             && let Some(active) = current
         {
             let previous_tab = self.workspace.tab_of(active);
@@ -8296,57 +8378,39 @@ impl Shell {
             .child(mark)
             .into_any_element()
     }
-    /// A pane's tile: a session on its provider's colour with a white mark,
-    /// or, while it works or waits to be seen, its live mark on a neutral
-    /// tile; files and Monos neutral.
+    /// A pane's tile: see [`group_strip::face_tile`]. A Mono keeps its
+    /// mascot's own colours.
     fn pane_tile(&self, mark: &PaneMark, live: bool) -> (Face, AnyElement) {
         match mark {
-            PaneMark::Session(provider, lit) => {
-                match lit.filter(|_| live).and_then(|id| self.tab_marks.get(&id)) {
-                    Some(view) => (
-                        Face::Neutral,
-                        view.clone()
-                            .cached(StyleRefinement::default().size(px(14.)))
-                            .into_any_element(),
-                    ),
-                    None => (Face::provider(provider), provider_glyph(provider, 14.)),
-                }
+            PaneMark::Mono(..) => (Face::Neutral, self.pane_mark(mark, true)),
+            PaneMark::Session(_, lit) => {
+                let view = lit.filter(|_| live).and_then(|id| self.tab_marks.get(&id));
+                group_strip::face_tile(mark, view)
             }
-            PaneMark::File(Some(name)) => (
-                Face::Neutral,
-                crate::file_icons::file_type_glyph(name, 14., crate::tab_tile::tile_ink()),
-            ),
-            PaneMark::File(None) => (
-                Face::Neutral,
-                icon("git-compare", 14.)
-                    .text_color(crate::tab_tile::tile_ink())
-                    .into_any_element(),
-            ),
-            PaneMark::Terminal => (
-                Face::Neutral,
-                icon("terminal", 14.)
-                    .text_color(crate::tab_tile::tile_ink())
-                    .into_any_element(),
-            ),
-            PaneMark::Browser => (
-                Face::Neutral,
-                icon("globe", 14.)
-                    .text_color(crate::tab_tile::tile_ink())
-                    .into_any_element(),
-            ),
-            PaneMark::View(glyph) => (
-                Face::Neutral,
-                icon(glyph, 14.)
-                    .text_color(crate::tab_tile::tile_ink())
-                    .into_any_element(),
-            ),
-            // A Mono keeps its mascot's own colours.
-            mark => (Face::Neutral, self.pane_mark(mark, true)),
+            mark => group_strip::face_tile(mark, None),
         }
     }
     /// The dragged tab's mark and title, following the pointer.
-    fn drag_ghost(&self, cx: &App) -> Option<AnyElement> {
+    fn drag_ghost(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let drag = self.pane_drag.as_ref().filter(|d| d.active)?;
+        let (source, position) = (drag.source, drag.position);
+        if drag_ghost::GHOST_WINDOW && matches!(source, DragSource::Pane(_)) {
+            // A window of its own (`drag_ghost`). Browser pages still make
+            // room, for the drop hints under the pointer.
+            return Some(
+                div()
+                    .absolute()
+                    .left(position.x + px(14.))
+                    .top(position.y + px(10.))
+                    .w(px(240.))
+                    .h(px(32.))
+                    .child(crate::browser::cover_element())
+                    .into_any_element(),
+            );
+        }
+        if let Some(page) = self.ghost_of(source, None, cx) {
+            return Some(drag_ghost::ghost_in_window(&page, position));
+        }
         if let Some(title) = self.dragged_terminal_title(drag.source, cx) {
             return Some(terminal_drag_ghost(drag.position, title));
         }
@@ -8542,6 +8606,12 @@ impl Render for Shell {
         {
             self.open(id, window, cx);
         }
+        if let Some(id) = self.pending_composer_focus
+            && self.workspace.window_of(id).is_some()
+        {
+            self.pending_composer_focus = None;
+            self.reveal_detached(id, cx);
+        }
         if !self.settings_dialog_open()
             && let Some(id) = self.pending_composer_focus.take()
             && self
@@ -8561,6 +8631,7 @@ impl Render for Shell {
             crate::browser::extensions::init(self.browser_data_dir(), cx);
             self.start_database_footer(window, cx);
             self.follow_plugin_updates(cx);
+            self.perf_detach(window, cx);
             #[cfg(feature = "selftest")]
             self.start_code_selftest(window, cx);
             #[cfg(feature = "selftest")]
@@ -8593,6 +8664,8 @@ impl Render for Shell {
             // Browser mode's model may hold tabs without panes (a sidebar
             // saved before it, or panes the restore dropped).
             self.browse_reconcile(cx);
+            // The windows the last run left open.
+            self.schedule_detached_sync(cx);
         }
         if let Some(m) = &self.monos {
             m.read(cx).hide_html(cx);
@@ -8604,6 +8677,14 @@ impl Render for Shell {
             cx.defer_in(window, |this, window, cx| {
                 this.confirm_connect_sessions(window, cx)
             });
+        }
+        if let Some((id, _)) = &self.pending_review
+            && self.workspace.window_of(*id).is_some()
+            && let Some((id, tab)) = self.pending_review.take()
+        {
+            window.activate_window();
+            self.show_project_of(id, window, cx);
+            self.open_review(tab, window, cx);
         }
         if let Some((id, tab)) = self.pending_review.take()
             && self.workspace.tab_of(id).is_some()
@@ -9491,6 +9572,7 @@ impl Render for Shell {
                     .flatten(),
             )
             .children(self.drag_ghost(cx))
+            .children(self.drag_out_watch(cx))
             .children(self.settings_dialog_modal(window, cx))
             .children(self.background_modal(window, cx))
             .children((self.file_history.as_ref()).map(|(dialog, _)| {

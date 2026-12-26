@@ -29,6 +29,14 @@ scripts/perf/frame-run.sh crates/socode-gpui/target/release/socode-gpui 20
 PROFILE=1 scripts/perf/frame-run.sh crates/socode-gpui/target/release/socode-gpui 15
 ```
 
+`MODE=idle` measures after a short reply has ended and nothing happens, and
+`MODE=scroll` while a finished reply scrolls. `SOCODE_PERF_DETACH=1` moves the
+chat into a window of its own first; a second window should cost at most one
+percentage point of `main` at idle. On 2026-12-25 (Apple silicon, release
+build) it cost nothing measurable at idle and about two points while a reply
+streamed (13% to 15%), since both windows then animate. A run whose windows
+are covered or hidden draws nothing and reads 0%: discard it.
+
 A frame log line reads:
 
 ```

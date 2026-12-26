@@ -244,6 +244,7 @@ fn mark_bounds(mark: Mark, image: Bounds<Pixels>) -> Bounds<Pixels> {
 pub(crate) struct Closed;
 /// Annotate's "Add to chat": the image with its numbered boxes burned in,
 /// and each box's note in order.
+#[derive(Clone)]
 pub(crate) struct Annotated {
     pub png: Vec<u8>,
     pub notes: Vec<String>,

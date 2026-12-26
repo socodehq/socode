@@ -1,7 +1,8 @@
 //! Editing a PostgreSQL result in place: the table its rows come from, and
 //! the UPDATEs that write changed cells back.
 
-use super::conn::{DbError, PgConnection};
+use super::conn::{DbError, PgConnection, QueryResult};
+use super::export::ColumnKind;
 use super::introspect::literal;
 use tokio_postgres::types::Type;
 
@@ -104,6 +105,22 @@ impl ColumnMeta {
                 self.base_type.as_str(),
                 "text" | "varchar" | "bpchar" | "citext" | "name"
             )
+    }
+
+    /// What the column's values are in JSON.
+    pub fn kind(&self) -> ColumnKind {
+        if self.array {
+            return ColumnKind::Text;
+        }
+        match self.base_type.as_str() {
+            "" => ColumnKind::Unknown,
+            "bool" => ColumnKind::Bool,
+            "json" | "jsonb" => ColumnKind::Json,
+            "int2" | "int4" | "int8" | "float4" | "float8" | "numeric" | "oid" => {
+                ColumnKind::Number
+            }
+            _ => ColumnKind::Text,
+        }
     }
 
     /// The server fills the column when a row leaves it out.
@@ -267,6 +284,20 @@ pub fn quote_ident(name: &str) -> String {
 /// A cell as an untyped literal, or NULL.
 pub fn value(cell: Option<&str>) -> String {
     cell.map_or_else(|| "NULL".to_owned(), literal)
+}
+
+fn select_from(schema: &str, table: &str, filter: &str) -> String {
+    format!(
+        "SELECT * FROM {}.{} WHERE {filter}",
+        quote_ident(schema),
+        quote_ident(table)
+    )
+}
+
+/// The statement that reads the rows of a table whose `column` holds `cell`.
+pub fn row_sql(schema: &str, table: &str, column: &str, cell: &str) -> String {
+    let filter = format!("{} = {}", quote_ident(column), value(Some(cell)));
+    select_from(schema, table, &filter)
 }
 
 impl EditTarget {
@@ -562,12 +593,7 @@ impl EditTarget {
         if filter.is_empty() {
             return None;
         }
-        Some(format!(
-            "SELECT * FROM {}.{} WHERE {}",
-            quote_ident(&key.schema),
-            quote_ident(&key.table),
-            filter.join(" AND ")
-        ))
+        Some(select_from(&key.schema, &key.table, &filter.join(" AND ")))
     }
 
     /// What the database will also do in other tables: one sentence per
@@ -813,6 +839,29 @@ impl PgConnection {
             rows,
             in_transaction,
         })
+    }
+
+    /// Runs a statement the user did not type. When it fails inside the
+    /// user's open transaction, that transaction goes on as it was.
+    pub async fn look_up(&self, statement: &str, max_rows: usize) -> Result<QueryResult, DbError> {
+        let in_transaction = match self.execute("SAVEPOINT socode_look_up", 0).await {
+            Ok(_) => true,
+            Err(error) if error.code.as_deref() == Some("25P01") => false,
+            Err(error) => return Err(error),
+        };
+        let result = self.execute(statement, max_rows).await;
+        if in_transaction {
+            let end = if result.is_ok() {
+                "RELEASE SAVEPOINT socode_look_up"
+            } else {
+                "ROLLBACK TO SAVEPOINT socode_look_up; RELEASE SAVEPOINT socode_look_up"
+            };
+            let ended = self.execute(end, 0).await;
+            if result.is_ok() {
+                ended?;
+            }
+        }
+        result
     }
 
     /// The table's columns, foreign keys and the keys in other tables that
@@ -1382,6 +1431,26 @@ mod tests {
     }
 
     #[test]
+    fn a_columns_type_tells_what_it_is_in_json() {
+        for (base_type, kind) in [
+            ("text", ColumnKind::Text),
+            ("uuid", ColumnKind::Text),
+            ("int8", ColumnKind::Number),
+            ("numeric", ColumnKind::Number),
+            ("bool", ColumnKind::Bool),
+            ("jsonb", ColumnKind::Json),
+            ("", ColumnKind::Unknown),
+        ] {
+            assert_eq!(column("c", base_type).kind(), kind, "{base_type}");
+        }
+        let array = ColumnMeta {
+            array: true,
+            ..column("c", "int4")
+        };
+        assert_eq!(array.kind(), ColumnKind::Text, "{{}} is no JSON object");
+    }
+
+    #[test]
     fn rows_copy_as_statements_and_foreign_keys_lead_to_their_row() {
         let target = items();
         let shown = cells(&[Some("n"), Some("2"), Some("7"), Some("x"), Some("true")]);
@@ -1405,6 +1474,40 @@ mod tests {
         );
         let empty = cells(&[Some("n"), Some("2"), None, Some("x"), Some("true")]);
         assert_eq!(target.referenced_sql(key, &empty), None);
+        assert_eq!(
+            row_sql("shop", "Orders", "Order \"No\"", "o'neil"),
+            "SELECT * FROM \"shop\".\"Orders\" WHERE \"Order \"\"No\"\"\" = 'o''neil'"
+        );
+    }
+
+    #[test]
+    fn a_failed_look_up_leaves_the_users_transaction_as_it_was() {
+        let Some(source) = test_source() else {
+            return;
+        };
+        runtime().block_on(async {
+            let Connection::Postgres(conn) = Connection::connect(&source, None).await.unwrap()
+            else {
+                unreachable!()
+            };
+            // Outside a transaction it is a plain statement.
+            let one = conn.look_up("select 1", 5).await.unwrap();
+            assert_eq!(one.rows, [[Some("1".to_owned())]]);
+            assert!(conn.look_up("select 'x'::int", 5).await.is_err());
+
+            conn.execute("begin", 0).await.unwrap();
+            conn.execute("create table pg_temp.socode_look_up (id int)", 0)
+                .await
+                .unwrap();
+            let refused = conn.look_up("select 'x'::int", 5).await.unwrap_err();
+            assert_eq!(refused.code.as_deref(), Some("22P02"));
+            let kept = "select count(*) from pg_temp.socode_look_up";
+            assert_eq!(
+                conn.look_up(kept, 5).await.unwrap().rows,
+                [[Some("0".to_owned())]]
+            );
+            conn.execute("rollback", 0).await.unwrap();
+        });
     }
 
     #[test]

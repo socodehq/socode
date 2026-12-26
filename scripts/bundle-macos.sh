@@ -166,6 +166,7 @@ $native_icon_plist
 <key>NSBluetoothPeripheralUsageDescription</key><string>Websites in the browser can use Bluetooth, for example to sign in with a passkey on your phone.</string>
 <key>NSCameraUsageDescription</key><string>Websites in the browser can ask to use your camera, and the Mobile Emulator shows the screen of an iPhone or iPad connected with a cable.</string>
 <key>NSMicrophoneUsageDescription</key><string>Websites in the browser can ask to use your microphone.</string>
+<key>NSAppleEventsUsageDescription</key><string>A program running in SOCode wants to control another app.</string>
 <key>NSLocationUsageDescription</key><string>Websites in the browser can ask for your location.</string>
 <key>NSLocationWhenInUseUsageDescription</key><string>Websites in the browser can ask for your location.</string>
 <key>CFBundleURLTypes</key><array><dict>
@@ -183,6 +184,7 @@ PLIST
 # Signed with the stable local certificate scripts/signing-cert.sh makes, when
 # this Mac has it, else ad hoc. SOCODE_SIGNING_IDENTITY names another
 # identity, or "-" for ad hoc. Neither is notarized: the app is for this Mac.
+# Releases name the Developer ID certificate (scripts/release-macos.sh).
 native_local_name="${SOCODE_SIGNING_IDENTITY:-Monocode Local Signing}"
 native_identity=-
 if [ "$native_local_name" != - ]; then
@@ -202,9 +204,23 @@ fi
 # A certificate made on this Mac keeps the signature the same from build to
 # build, so the keychain's "Always Allow" survives. Neither it nor an ad-hoc
 # signature has a hardened runtime, so no entitlements are needed to load the
-# downloaded Chromium framework.
+# downloaded Chromium framework. A Developer ID signature gets the hardened
+# runtime and Apple's timestamp, which notarization requires, and with them
+# the entitlements in crates/socode-gpui/macos/entitlements.
+native_hardened=0
+case "$native_local_name" in
+  "Developer ID Application:"*) [ "$native_identity" = - ] || native_hardened=1 ;;
+esac
+# Signs $1; $2 names its entitlements file there, if it needs one.
 native_sign() {
-  codesign --force --sign "$native_identity" "$1"
+  local options=()
+  if [ "$native_hardened" = 1 ]; then
+    options=(--options runtime --timestamp)
+    if [ -n "${2:-}" ]; then
+      options+=(--entitlements "crates/socode-gpui/macos/entitlements/$2.plist")
+    fi
+  fi
+  codesign --force ${options[@]+"${options[@]}"} --sign "$native_identity" "$1"
 }
 
 native_frameworks="$native_bundle/Contents/Frameworks"
@@ -262,11 +278,14 @@ for native_variant in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
   native_helper_name="$native_name Helper$native_variant"
   native_helper_app="$native_frameworks/$native_helper_name.app"
   native_helper_id="$native_bundle_id.helper"
+  # The plain helper too: Chromium runs JavaScript in some of its utility
+  # processes, which crash without it.
+  native_helper_entitlements=helper-jit
   case "$native_variant" in
     " (GPU)") native_helper_id="$native_helper_id.gpu" ;;
     " (Renderer)") native_helper_id="$native_helper_id.renderer" ;;
     " (Plugin)") native_helper_id="$native_helper_id.plugin" ;;
-    " (Alerts)") native_helper_id="$native_helper_id.alerts" ;;
+    " (Alerts)") native_helper_id="$native_helper_id.alerts"; native_helper_entitlements= ;;
   esac
   mkdir -p "$native_helper_app/Contents/MacOS" "$native_helper_app/Contents/Resources"
   cp "$native_helper" "$native_helper_app/Contents/MacOS/$native_helper_name"
@@ -291,7 +310,7 @@ for native_variant in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
 <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 </dict></plist>
 PLIST
-  native_sign "$native_helper_app"
+  native_sign "$native_helper_app" "$native_helper_entitlements"
 done
 # Sparkle (scripts/fetch-sparkle.sh), loaded by the app at run time only
 # when it is here (app_update/sparkle.rs). Not sandboxed, the app needs none
@@ -318,7 +337,7 @@ native_sign "$native_bundle/Contents/MacOS/socode-pty-exec"
 if [ -f "$native_bundle/Contents/MacOS/socode-sim-helper" ]; then
   native_sign "$native_bundle/Contents/MacOS/socode-sim-helper"
 fi
-native_sign "$native_bundle"
+native_sign "$native_bundle" app
 if [ "$native_profile" != release ]; then
   # Apply the development PNG as a custom Finder icon after signing so macOS 26+
   # renders the artwork directly without a grey legacy plate or an actool-built

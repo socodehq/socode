@@ -47,12 +47,11 @@ Not in scope:
   Problems in those CLIs belong to their makers.
 - Chromium vulnerabilities that are fixed upstream but not yet in a SOCode
   release: please still tell us so we can ship the update sooner.
-- Gatekeeper warnings on first launch. Releases are signed with SOCode's own
-  certificate but not notarized by Apple yet; this is expected (see the
-  [README](README.md#install)).
 
 ## Verifying a download
 
 Every release on [GitHub Releases](https://github.com/socodehq/socode/releases)
-lists the SHA-256 checksum of its disk image. Updates the app installs itself
+lists the SHA-256 checksum of its disk image. The app and the image are signed
+with an Apple Developer ID (team `B7PVLJDAP9`) and notarized by Apple; check a
+copy with `spctl --assess --verbose /Applications/SOCode.app`. Updates the app installs itself
 are verified with the updater's EdDSA signature before they are installed.

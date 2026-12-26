@@ -13,6 +13,10 @@ use socode_core::db::{
     AgentAccess, Connection, DataSource, DbKind, Tunnel, TunnelKind, runtime::runtime,
 };
 
+/// The window's height the dialog leaves free: the tab strip and the footer
+/// around the view, and some air.
+const DIALOG_ROOM: f32 = 96.;
+
 pub(crate) enum DialogEvent {
     Close,
     Save {
@@ -714,7 +718,7 @@ impl SourceDialog {
 }
 
 impl gpui::Render for SourceDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (status, color): (SharedString, _) = match &self.test {
             Test::Idle => ("".into(), content(0.5)),
             Test::Running => ("Connecting…".into(), content(0.5)),
@@ -735,114 +739,130 @@ impl gpui::Render for SourceDialog {
         } else {
             "New data source".into()
         };
-        let card = modal::card().w(px(520.)).child(
-            modal::card_body()
-                .gap(px(12.))
-                .child(modal::title(title))
-                .when(!self.editing && !self.kind_locked, |d| {
-                    d.child(self.kind_row(cx))
-                })
-                .child(Self::labeled("Name", &self.name, None))
-                .when(mongo, |d| {
-                    d.child(Self::labeled(
-                        "Connection string (optional — replaces host and port)",
-                        &self.uri,
+        let fields = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .when(!self.editing && !self.kind_locked, |d| {
+                d.child(self.kind_row(cx))
+            })
+            .child(Self::labeled("Name", &self.name, None))
+            .when(mongo, |d| {
+                d.child(Self::labeled(
+                    "Connection string (optional — replaces host and port)",
+                    &self.uri,
+                    None,
+                ))
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .child(Self::labeled("Host", &self.host, None))
+                    .child(Self::labeled("Port", &self.port, Some(90.))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .child(Self::labeled("User", &self.user, None))
+                    .child(Self::labeled(
+                        if self.has_saved_password {
+                            "Password (saved — leave empty to keep)"
+                        } else {
+                            "Password"
+                        },
+                        &self.password,
+                        None,
+                    )),
+            )
+            .child(if mongo {
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .child(Self::labeled("Default database", &self.database, None))
+                    .child(Self::labeled(
+                        "Auth database",
+                        &self.auth_source,
+                        Some(160.),
+                    ))
+                    .into_any_element()
+            } else if redis {
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .child(Self::labeled(
+                        "Database number (empty is 0)",
+                        &self.database,
                         None,
                     ))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(10.))
-                        .child(Self::labeled("Host", &self.host, None))
-                        .child(Self::labeled("Port", &self.port, Some(90.))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(10.))
-                        .child(Self::labeled("User", &self.user, None))
-                        .child(Self::labeled(
-                            if self.has_saved_password {
-                                "Password (saved — leave empty to keep)"
-                            } else {
-                                "Password"
-                            },
-                            &self.password,
-                            None,
-                        )),
-                )
-                .child(if mongo {
-                    div()
-                        .flex()
-                        .gap(px(10.))
-                        .child(Self::labeled("Default database", &self.database, None))
-                        .child(Self::labeled(
-                            "Auth database",
-                            &self.auth_source,
-                            Some(160.),
-                        ))
-                        .into_any_element()
-                } else if redis {
-                    div()
-                        .flex()
-                        .gap(px(10.))
-                        .child(Self::labeled(
-                            "Database number (empty is 0)",
-                            &self.database,
-                            None,
-                        ))
-                        .child(Self::labeled(
-                            "Key separator (folders in the tree)",
-                            &self.key_separator,
-                            Some(200.),
-                        ))
-                        .into_any_element()
-                } else {
-                    Self::labeled("Database", &self.database, None)
-                })
-                .child(Self::labeled("Comment", &self.comment, None))
-                .child(self.tunnel_row(cx))
-                .children(self.tunnel_fields(cx))
-                // Agents cannot use Redis sources yet (docs/native/redis.md).
-                .when(!redis, |d| d.child(self.agents_row(cx)))
-                .children(self.projects_row(cx))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(20.))
-                        .child(Self::switch(
-                            "database-save-password",
-                            "Save password",
-                            self.source.save_password,
+                    .child(Self::labeled(
+                        "Key separator (folders in the tree)",
+                        &self.key_separator,
+                        Some(200.),
+                    ))
+                    .into_any_element()
+            } else {
+                Self::labeled("Database", &self.database, None)
+            })
+            .child(Self::labeled("Comment", &self.comment, None))
+            .child(self.tunnel_row(cx))
+            .children(self.tunnel_fields(cx))
+            // Agents cannot use Redis sources yet (docs/native/redis.md).
+            .when(!redis, |d| d.child(self.agents_row(cx)))
+            .children(self.projects_row(cx))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(20.))
+                    .child(Self::switch(
+                        "database-save-password",
+                        "Save password",
+                        self.source.save_password,
+                        cx,
+                        |s| s.save_password = !s.save_password,
+                    ))
+                    .child(Self::switch(
+                        "database-read-only",
+                        "Read-only",
+                        self.source.read_only,
+                        cx,
+                        |s| s.read_only = !s.read_only,
+                    ))
+                    .when(redis, |d| {
+                        d.child(Self::switch(
+                            "database-production",
+                            "Production (type to confirm deletes)",
+                            self.source.production,
                             cx,
-                            |s| s.save_password = !s.save_password,
+                            |s| s.production = !s.production,
                         ))
-                        .child(Self::switch(
-                            "database-read-only",
-                            "Read-only",
-                            self.source.read_only,
+                    })
+                    .when(mongo, |d| {
+                        d.child(Self::switch(
+                            "database-tls",
+                            "TLS",
+                            self.source.tls,
                             cx,
-                            |s| s.read_only = !s.read_only,
+                            |s| s.tls = !s.tls,
                         ))
-                        .when(redis, |d| {
-                            d.child(Self::switch(
-                                "database-production",
-                                "Production (type to confirm deletes)",
-                                self.source.production,
-                                cx,
-                                |s| s.production = !s.production,
-                            ))
-                        })
-                        .when(mongo, |d| {
-                            d.child(Self::switch(
-                                "database-tls",
-                                "TLS",
-                                self.source.tls,
-                                cx,
-                                |s| s.tls = !s.tls,
-                            ))
-                        }),
+                    }),
+            );
+        // A detached window can be lower than the fields: they scroll, under
+        // the title and over the buttons.
+        let room = window.viewport_size().height - px(DIALOG_ROOM);
+        let card = modal::card().w(px(520.)).child(
+            modal::card_body()
+                .max_h(room.max(px(200.)))
+                .debug_selector(|| "database-dialog-body".into())
+                .gap(px(12.))
+                .child(modal::title(title))
+                .child(
+                    div()
+                        .id("database-dialog-fields")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(fields),
                 )
                 .child(
                     div()
@@ -868,6 +888,7 @@ impl gpui::Render for SourceDialog {
                         )
                         .child(
                             modal::primary_button("database-save", "Save")
+                                .debug_selector(|| "database-dialog-save".into())
                                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                         ),
                 ),

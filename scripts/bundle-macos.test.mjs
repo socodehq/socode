@@ -174,6 +174,10 @@ test(
     assert.match(plist, /<key>CFBundleIconFile<\/key><string>socode\.icns<\/string>/);
     assert.match(plist, /<key>CFBundleIconName<\/key><string>AppIcon<\/string>/);
     assert.doesNotMatch(plist, /<key>SOCodeDevelopmentBuild<\/key>/);
+    // Without it macOS refuses programs in the terminal that control apps.
+    assert.match(plist, /<key>NSAppleEventsUsageDescription<\/key>/);
+    // The hardened runtime is for Developer ID signatures only.
+    assert.doesNotMatch(runCommand("codesign", ["-dv", app]), /flags=[^ ]*runtime/);
 
     const expectedProdIcns = await readFile(prodIcnsPath);
     for (const variant of helperVariants) {

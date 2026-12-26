@@ -7,7 +7,7 @@ use crate::tab_motion::{Slot, TabMotion};
 use crate::tab_tile::tab_tile_inset;
 
 /// Tabs share the strip down to this, then it scrolls.
-const STRIP_TAB_MIN_WIDTH: f32 = 96.;
+pub(super) const STRIP_TAB_MIN_WIDTH: f32 = 96.;
 /// The `+` and `⋯` buttons, with their gaps. The `+` rides after the last
 /// tab or sits by the `⋯`; either way it takes the same room.
 const STRIP_BUTTON: f32 = 24.;
@@ -21,7 +21,7 @@ pub(super) const CARD_TOP_GAP: f32 = 6.;
 
 /// What a tab shows: kept from its last frame so a closing tab can still be
 /// drawn once its pane is gone.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct TabFace {
     pub title: String,
     pub mark: PaneMark,
@@ -85,7 +85,7 @@ pub(super) struct GroupStrips {
     pub(super) shifts: HashMap<i64, TabShift>,
     pub(super) drag: Option<StripDrag>,
     hover: Option<i64>,
-    skip_click: bool,
+    pub(super) skip_click: bool,
     faces: HashMap<i64, TabFace>,
     /// The strips were drawn last frame, so their bounds are live.
     drawn: bool,
@@ -1505,6 +1505,9 @@ impl Shell {
                 .disabled(lone)
                 .into(),
         ]);
+        if self.workspace.can_detach(id) {
+            items.push(MenuAction::new("new-window", "Move to New Window").into());
+        }
         // A tab that is one file offers what the Explorer does for it.
         if self.tab_file_place(id).is_some() {
             items.extend([
@@ -1622,6 +1625,7 @@ impl Shell {
             }
             "split-right" => self.split_tab_out(id, id, Edge::Right, window, cx),
             "split-down" => self.split_tab_out(id, id, Edge::Bottom, window, cx),
+            "new-window" => self.move_to_new_window(id, None, window, cx),
             "emulator-window" => self.move_emulator_to_window(id, true, window, cx),
             "rename" => self.start_rename_in(
                 session_groups::RenameTarget::Session(id),
@@ -1844,10 +1848,41 @@ impl Shell {
 #[path = "group_strip_tests.rs"]
 mod tests;
 
+/// A tab's tile: a session on its provider's colour with a white mark, or,
+/// while it works or waits to be seen, its `live` mark on a neutral tile;
+/// everything else neutral.
+pub(super) fn face_tile(mark: &PaneMark, live: Option<&Entity<SessionMark>>) -> (Face, AnyElement) {
+    let ink = crate::tab_tile::tile_ink();
+    let glyph = |name: &'static str| icon(name, 14.).text_color(ink).into_any_element();
+    match mark {
+        PaneMark::Session(provider, _) => match live {
+            Some(view) => (
+                Face::Neutral,
+                view.clone()
+                    .cached(StyleRefinement::default().size(px(14.)))
+                    .into_any_element(),
+            ),
+            None => (Face::provider(provider), provider_glyph(provider, 14.)),
+        },
+        PaneMark::File(Some(name)) => (
+            Face::Neutral,
+            crate::file_icons::file_type_glyph(name, 14., ink),
+        ),
+        PaneMark::File(None) => (Face::Neutral, glyph("git-compare")),
+        PaneMark::Terminal => (Face::Neutral, glyph("terminal")),
+        PaneMark::Browser => (Face::Neutral, glyph("globe")),
+        PaneMark::View(name) => (Face::Neutral, glyph(name)),
+        PaneMark::Mono(mascot, color) => (
+            Face::Neutral,
+            crate::monos::avatar::avatar(mascot, *color, "idle", 14., true).into_any_element(),
+        ),
+    }
+}
+
 /// A lit tab's plate: graphite, the theme's ink mixed into its base
 /// surface, so the plate stays grey in every theme. `hovered` mixes in a
 /// little more ink.
-fn lit_plate(hovered: bool) -> gpui::Hsla {
+pub(super) fn lit_plate(hovered: bool) -> gpui::Hsla {
     let weight = if hovered { 0.3 } else { 0.24 };
     let (base, ink) = (
         crate::theme::background_base().to_rgb(),
