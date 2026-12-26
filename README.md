@@ -42,14 +42,30 @@ editor, debugger, databases and browser as you, in one native window.
 | **Sprint board and kanban** | Turn a monday.com, Linear, GitHub Projects or Jira card into a branch and a chat |
 | **Plugins** | Official and community themes, editors, panels and agent tools, or build your own |
 | **Debugger** | Python, Go and Node.js |
+| **Actions menu** | Run scripts, servers and tests, one at a time or as a group |
+| **Terminal** | Your login shell in a tab, a split or the dock |
 | **Native app** | Rust + GPUI, with a native code editor |
 | **Multiple projects** | Splits, tabs and separate windows |
+| **Search everywhere** | Files, text, symbols, chats and actions, with replace across a project |
 | **Git worktrees** | A separate branch and folder for each task |
 | **Sessions** | Resume from the terminal, fork any reply, undo any turn |
+| **Orchestrator** | One agent plans the work and starts other agents to do it |
+| **Quick Composer** | Send a task to an agent from any app with `⌘⇧Space` |
+| **Accounts and usage** | Several accounts per agent, with their usage limits in the footer |
 | **Git** | Commit, review, history and 3-way merge |
 | **Mobile Emulator** | iOS and Android beside your code |
 | **API client** | Postman collections in your repo, with environments, scripts and cURL |
-| **Monos** | Agents that work across projects, keep a memory and run on a schedule |
+| **Notes** | Markdown notes per project that agents can read and write |
+| **Automations** | Start an agent on a schedule, or when a pull request or issue opens |
+| **Monos** | Named agents with a memory that work across your projects |
+| **Page watches** | Check a web page on a schedule and hear about it when it changes |
+| **Memory panel** | See what each project uses and free what sits idle |
+| **Keep awake** | Your Mac stays awake while an agent works |
+| **Notifications** | Know when an agent finishes or needs you |
+| **Themes** | Workspace themes, accent colors and a look for each project |
+
+**And much more.** See [all features](https://socode.dev/#features) and the
+[documentation](https://socode.dev/docs).
 
 ## Install
 
