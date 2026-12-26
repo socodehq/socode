@@ -351,6 +351,20 @@ pub fn lint(root: &Path, manifest: &Manifest) -> Vec<String> {
     problems
 }
 
+/// [`lint`] and what only the community shelf asks for: its programs are
+/// built from the source a person reviewed, so none may come from elsewhere.
+/// A pinned SHA-256 says which file is downloaded, not what it was built from.
+pub fn lint_community(root: &Path, manifest: &Manifest) -> Vec<String> {
+    let mut problems = lint(root, manifest);
+    if !manifest.artifacts.is_empty() {
+        problems.push(
+            "remove \"artifacts\": community plugins cannot download programs; set \"build\" in store.json and CI builds them from your source"
+                .into(),
+        );
+    }
+    problems
+}
+
 /// Whether a changelog has a section for `version`: a line `## 1.2.0`,
 /// `## 1.2.0 – 2026-12-20` or `## [1.2.0] - …`.
 pub fn changelog_has(changelog: &str, version: &str) -> bool {

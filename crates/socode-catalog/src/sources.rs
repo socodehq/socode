@@ -32,6 +32,7 @@ pub struct Source {
     pub folder: PathBuf,
     /// The GitHub login that owns it; `socode` for official plugins.
     pub login: String,
+    pub shelf: Shelf,
     pub key: String,
     pub manifest: Manifest,
     pub store: Store,
@@ -102,6 +103,7 @@ impl Source {
         Ok(Self {
             folder: folder.to_owned(),
             login: login.to_owned(),
+            shelf,
             key: identity::plugin_key(&publisher, &manifest.id),
             manifest,
             store,
@@ -110,7 +112,11 @@ impl Source {
 
     /// Everything wrong with it, for one comment on the pull request.
     pub fn lint(&self) -> Vec<String> {
-        let mut problems = store::lint(&self.folder, &self.manifest);
+        let lint = match self.shelf {
+            Shelf::Community => store::lint_community,
+            _ => store::lint,
+        };
+        let mut problems = lint(&self.folder, &self.manifest);
         if let Err(error) = self.assemble() {
             problems.push(error.message);
         }

@@ -35,7 +35,7 @@ pub fn publish(folder: &Path, options: &Options<'_>) -> Result<Value, Failure> {
         .canonicalize()
         .map_err(|e| fail("not_found", format!("{}: {e}", folder.display())))?;
     let manifest = Manifest::read(&folder).map_err(|e| (e.code, e.message))?;
-    let problems = store::lint(&folder, &manifest);
+    let problems = store::lint_community(&folder, &manifest);
     if !problems.is_empty() {
         return Err(fail("store_not_ready", problems.join("\n")));
     }

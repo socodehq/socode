@@ -422,7 +422,7 @@ fn search(database: &Path, text: &str) -> Result<Value, Failure> {
 /// `validate --store`: `value`, unless the store would refuse the folder.
 fn store_ready(folder: &Path, value: Value) -> Result<Value, Failure> {
     let manifest = Manifest::read(folder).map_err(from_plugin)?;
-    let problems = socode_plugins::store::lint(folder, &manifest);
+    let problems = socode_plugins::store::lint_community(folder, &manifest);
     if problems.is_empty() {
         return Ok(value);
     }

@@ -339,6 +339,38 @@ fn a_review_finds_what_must_not_ship() {
 }
 
 #[test]
+fn a_community_plugin_downloads_no_programs() {
+    let repo = listed();
+    let native = |folder: &str| {
+        let path = repo.path(&format!("{folder}/socode-plugin.json"));
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        manifest["version"] = json!("2.0.0");
+        manifest["execution"] = json!("native");
+        manifest["pluginApi"] = json!(1);
+        manifest["main"] = json!({ "darwin-arm64": "bin/tool" });
+        manifest["artifacts"] = json!({ "darwin-arm64": {
+            "url": "https://example.com/tool", "sha256": "0".repeat(64), "size": 1
+        } });
+        std::fs::write(path, manifest.to_string()).unwrap();
+        repo.write(&format!("{folder}/CHANGELOG.md"), b"## 2.0.0\n");
+    };
+    native("community/acme/dusk");
+    let found = review(&repo, "acme", &["plugins/acme/dusk/socode-plugin.json"]);
+    let refused = |text: &str| text.contains("cannot download programs");
+    assert!(refused(&found.plugins[0].errors.join("\n")), "{found:?}");
+
+    // The publish job refuses it as well, and the listed release stays.
+    let report = repo.build("two", Some("one"), NOW + DAY).unwrap();
+    assert!(refused(&report.failed.join("\n")), "{report:?}");
+    assert!(report.released.is_empty() && report.unlisted.is_empty());
+
+    // Official plugins may: the team builds those programs.
+    native("plugins/night");
+    let official = find(&repo.path("plugins"), Shelf::Official).unwrap();
+    assert!(!refused(&official[0].lint().join("\n")));
+}
+
+#[test]
 fn a_review_guards_names() {
     let repo = listed();
     let rename = |name: &str| {

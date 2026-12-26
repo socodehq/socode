@@ -120,7 +120,9 @@ Obsidian):
 
 - Reviewers read the diff of exactly what will ship.
 - CI builds every binary and bundle from the reviewed source, so what users
-  run matches what was read. No prebuilt binaries are accepted in a PR.
+  run matches what was read. No prebuilt binaries are accepted in a PR,
+  and a community plugin's manifest may not name `artifacts` (binaries
+  downloaded from elsewhere): their SHA-256 pins a file, not its source.
 - Takedown, a forced fix or adopting an abandoned plugin needs no one
   else's repository.
 - The cost is review load; §6.4 keeps it bounded.
