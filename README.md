@@ -71,7 +71,11 @@ editor, debugger, databases and browser as you, in one native window.
 
 [Download the latest release](https://socode.dev/download) (Apple Silicon,
 macOS 14 or later), open the `.dmg` and drag SOCode into Applications. It
-updates itself after that.
+updates itself after that. Or use Homebrew:
+
+```sh
+brew install socodehq/tap/socode
+```
 
 ## Build
 
