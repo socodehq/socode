@@ -73,10 +73,6 @@ editor, debugger, databases and browser as you, in one native window.
 macOS 14 or later), open the `.dmg` and drag SOCode into Applications. It
 updates itself after that.
 
-SOCode counts its users with a random install ID, the app and macOS versions
-and the processor type; nothing about your projects, files or prompts. You can
-turn it off in Settings ([what is sent](docs/native/privacy.md)).
-
 ## Build
 
 You need a stable Rust toolchain, and Xcode on macOS. Nothing else.
