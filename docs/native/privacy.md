@@ -23,6 +23,16 @@ They are sent in two ways, both to `updates.socode.dev`:
   and then every ten minutes while SOCode runs. This counts how many are
   online now.
 
+Once a day, SOCode also counts plugins: it posts the names of the plugins
+you installed from the plugin store and have turned on
+(`{"plugins":["socode.dracula-theme"]}`) to
+`plugins.socode.dev/v1/active`, so the store can show how many people use
+one. This goes without the install ID. Plugins from a folder and plugins that
+are off are never named. The server adds one to a total per plugin and day
+and does not keep which plugins were named together. To count you once a
+day, it holds the scrambled network address described under
+[The plugin store](#the-plugin-store) for each plugin until midnight UTC.
+
 Nothing else is ever sent for this: no name, email, account, project, file, folder,
 URL, setting or anything you type. The server stores no IP addresses.
 
@@ -36,7 +46,8 @@ stopped plugins from `plugins.socode.dev`, and a plugin's files when you
 install it. Opening a plugin's page downloads that page and its pictures,
 and checking for updates downloads the pages of plugins that have one. These
 are plain downloads: the request names the file and the SOCode version, with
-no install ID and no list of the plugins you have. The server keeps no
+no install ID and no list of the plugins you have (the daily plugin count
+above is separate, and you can turn it off). The server keeps no
 request logs. Development builds download them too.
 
 A plugin's download also says whether it is an install, an update or a
@@ -80,5 +91,5 @@ address is used to limit requests, in memory only.
 ## Turning it off
 
 Settings > General > Privacy > "Share anonymous usage counts". Off, the
-heartbeat stops and the update check goes out without these values (updates
-keep working). No install ID is created while it is off.
+heartbeat and the plugin count stop and the update check goes out without
+these values (updates keep working). No install ID is created while it is off.

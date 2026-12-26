@@ -111,6 +111,9 @@ pub struct Summary {
     pub installs: u64,
     #[serde(default, rename = "installs7d")]
     pub installs_7d: u64,
+    /// Macs that had it on, on the best day of the last seven.
+    #[serde(default)]
+    pub active: u64,
     #[serde(default)]
     pub rating: Option<Rating>,
     #[serde(default)]

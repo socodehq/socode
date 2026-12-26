@@ -124,6 +124,37 @@ Removing a plugin with its data cannot be undone. Turn it off if you might
 want it back.
 </Callout>
 
+## When a plugin causes trouble
+
+SOCode tells you when a plugin keeps crashing, holds things up again and again,
+or is stopped for using too much. The notice names the plugin and lets you turn
+it off.
+
+### See what plugins use
+
+Open **Plugins** and choose **Monitor**. The table shows each plugin's memory,
+CPU, start time, response time, problems and disk space. **Stop** ends a plugin
+without turning it off; it starts again when you use it. The numbers stay on
+your Mac.
+
+### Start without plugins
+
+Hold **⌥⇧** while SOCode opens, or start it from the terminal:
+
+```bash
+socode-gpui --no-plugins
+```
+
+Every plugin stays off for this run. Your settings do not change: the plugins
+are back the next time you open SOCode, or when you choose to turn them on
+again in the notice.
+
+### Find the plugin that causes a problem
+
+If you do not know which plugin is at fault, let SOCode search. It keeps half
+of your plugins off and asks whether the problem is gone, then halves the rest
+until one is left. You can then turn that plugin off or report it.
+
 ## Next
 
 <Cards>

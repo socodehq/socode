@@ -75,6 +75,9 @@ pub struct Counts {
     pub installs: u64,
     #[serde(default)]
     pub installs7d: u64,
+    /// Macs that had it on, on the best day of the last seven.
+    #[serde(default)]
+    pub active: u64,
     #[serde(default)]
     pub rating: Option<Rating>,
 }
@@ -174,6 +177,7 @@ pub fn build(build: &Build<'_>) -> Result<Report> {
         if let Some(counts) = build.counts.get(key) {
             listed["installs"] = json!(counts.installs);
             listed["installs7d"] = json!(counts.installs7d);
+            listed["active"] = json!(counts.active);
             if let Some(rating) = counts.rating {
                 listed["rating"] = json!(rating);
             }

@@ -637,10 +637,15 @@ Within what [privacy.md](../privacy.md) promises:
   with `reason=install|update|repair` in the query, per plugin per day in D1.
   No IP address, install id or user agent is stored. "Installs" on the store
   is the sum of `install`.
-- **Active installs** (optional, a second number): when "Share anonymous
-  usage counts" is on, the existing daily update check adds the keys of
-  installed **catalog** plugins (never folder or Git ones) and whether each
-  is enabled. privacy.md must list this before it ships.
+- **Active installs**, a second number (built 2026-12-26): while "Share
+  anonymous usage counts" is on, the installed app posts the keys of the
+  **catalog** plugins that are on (never folder or Git ones, never those that
+  are off) to `/v1/active` once per UTC day, without the install id
+  (`socode_core::plugin_active`). The Worker counts a key once per plugin,
+  day and address, the same way as a download, ignores keys nobody installed
+  from the store, and publishes the best day of the last seven as `active`,
+  never more than the installs. Macs behind one address count as one.
+  privacy.md describes it.
 - Shown rounded ("12.4k"), with `installs7d` for "Trending".
 - **Inflated counts**: a script fetching a package a thousand times must not
   make a plugin "popular". A download counts once per plugin per day per
@@ -836,13 +841,20 @@ row per plugin, sortable:
 | CPU | average over the last minute, from the 2 s samples design.md §4 already takes |
 | Start time | worker spawn to `ready` |
 | Calls | count, average and p95 response, slowest with its method |
-| Hook deadlines missed | `plugin_hooks::missed` (design.md §14 follow-up) |
+| Hook deadlines missed | `plugin_hooks::on_missed` |
 | Restarts and crashes | last 24 h |
 | Rate limited | count |
 | Disk | install folder and plugin data |
 
 With a stop button per row and a sparkline per plugin. Numbers stay on the
 Mac; they are never sent anywhere.
+
+As built (2026-12-26): Plugins → Monitor (`plugin_store/monitor.rs`,
+`socode_core::plugin_stats`). It samples every 2 s only while it is on
+screen. A script plugin's CPU is its own thread's time in the shared plugin
+host, asked with `host.usage`, which its code does not see. Response times
+are over the last 256 calls. "Stop" ends the worker without
+turning the plugin off; using the plugin starts it again.
 
 ### 11.3 When a plugin hurts
 
@@ -854,6 +866,11 @@ Mac; they are never sent anywhere.
 - **Find the culprit**: turns off half of the active plugins, asks "Is it
   fixed?", and halves again (VS Code's extension bisect), then offers to
   keep the culprit off and to report it.
+- As built (2026-12-26): plugins kept off by a safe start or the search are
+  "held" (`socode_core::plugin_hold`): for this run only, never stored, so a
+  restart always gives them back. The search holds a plugin together with
+  those that require it. The questions and notices are a card in the notice
+  stack (`plugin_control.rs`).
 
 ## 12. Updates
 
@@ -973,7 +990,7 @@ Not built now. What the design keeps open:
 | M2 Store | built 2026-12-24 for the release after 0.1.22: the native store (§9), the website at `socode.dev/plugins`, deep links, download counts, update checks and auto-update (off by default). Left for later: search over command and tool titles, video, "more from" an author, install disabled, install buttons for `requires`, updates that wait for a newer SOCode in the Updates tab | install from the website button |
 | M3 Community | in progress since 2026-12-25 (written, not yet published): `socodehq/community-plugins`, store lint, reproducible builds, smoke test runner, AI review note, `plugin publish`, reviewer guide, report button, kill list in use | a first outside author's plugin, reviewed and listed |
 | M4 Accounts | GitHub sign-in, ratings and reviews (built 2026-12-24, §8.2), the author page with installs by day at `socode.dev/plugins/authors/<login>` (live 2026-12-25; `authors` can therefore never be a publisher's login), the Verified badge (shown wherever the catalog marks an author; nobody is marked yet) | — |
-| M5 Control | per-project switches (built 2026-12-24); plugin monitor, safe start, culprit finder, active install counts | — |
+| M5 Control | per-project switches (built 2026-12-24); plugin monitor, safe start, culprit finder and active install counts (built 2026-12-26, §8.3, §11.2, §11.3; ships with the next release) | — |
 | Later | private catalogs, Seatbelt for native, paid plugins | — |
 
 ## 16. Decisions

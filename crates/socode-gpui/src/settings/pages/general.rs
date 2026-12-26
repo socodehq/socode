@@ -198,7 +198,7 @@ impl SettingsView {
             true,
             "Share anonymous usage counts",
             Some(
-                "Helps count how many people use SOCode. When SOCode checks for updates, and every ten minutes while it runs, it sends a random install ID made on this Mac, the SOCode version, the macOS version and the processor type. Nothing else: no name, account, project, file, address or anything you type, and the server keeps no IP addresses. Off, it sends none of this."
+                "Helps count how many people use SOCode. When SOCode checks for updates, and every ten minutes while it runs, it sends a random install ID made on this Mac, the SOCode version, the macOS version and the processor type. Once a day it also names the plugins from the plugin store that are on, without the install ID. Nothing else: no name, account, project, file, address or anything you type, and the server keeps no IP addresses. Off, it sends none of this."
                     .into(),
             ),
             vec![self.toggle(

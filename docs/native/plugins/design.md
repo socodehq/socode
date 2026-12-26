@@ -764,8 +764,9 @@ P4, done (2026-12-19):
 
 P4, follow-ups:
 
-- [ ] Plugin cards show missed hook deadlines (`plugin_hooks::missed`) and
-      the "Waiting" state in `plugin list` / `plugin_status`.
+- [x] Missed hook deadlines are in the plugin monitor (marketplace.md
+      §11.2).
+- [ ] The "Waiting" state in `plugin list` / `plugin_status`.
 - [ ] `agent.tool.before` for Codex and ACP agents sees only calls that ask
       for approval, and cannot change their input.
 - [ ] A file open before a plugin language server was added gets it only

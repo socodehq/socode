@@ -227,7 +227,14 @@ impl PluginsView {
                             .when(s.installs > 0, |d| {
                                 d.child(fact(
                                     "arrow-down-circle",
-                                    format!("{} installs", rounded(s.installs)),
+                                    match s.active {
+                                        0 => format!("{} installs", rounded(s.installs)),
+                                        on => format!(
+                                            "{} installs, {} active",
+                                            rounded(s.installs),
+                                            rounded(on)
+                                        ),
+                                    },
                                     ink.muted,
                                 ))
                             })

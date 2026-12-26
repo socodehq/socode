@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{App, Global};
+use socode_core::plugin_active;
 use socode_core::plugin_catalog::{self, Catalog, Prepared, Source, Update};
 use socode_core::plugins::socode_plugins::catalog::types::Shelf;
 use socode_core::plugins::socode_plugins::catalog::{
@@ -309,6 +310,7 @@ pub(crate) fn refresh(force: bool, cx: &mut App) {
             );
             let updates = catalog.updates(&list, now());
             let store = locked(database)?;
+            count_active(&store, &list);
             Ok(Snapshot {
                 index: catalog.index(),
                 collections: catalog
@@ -356,6 +358,24 @@ pub(crate) fn refresh(force: bool, cx: &mut App) {
     );
     cx.global_mut::<Store>().checking = started;
     cx.refresh_windows();
+}
+
+/// Once a day, says which store plugins are on (docs/native/privacy.md).
+fn count_active(store: &Database, list: &[Plugin]) {
+    let (Some(source), Some(data_dir)) = (source(), store.data_dir()) else {
+        return;
+    };
+    let Some(keys) = plugin_active::due(store, data_dir, &source.url, list, now()) else {
+        return;
+    };
+    // On its own: the screen does not wait for it.
+    let _ = std::thread::Builder::new()
+        .name("plugin-active".into())
+        .spawn(move || {
+            if let Err(error) = plugin_active::send(&source.url, &keys) {
+                log::debug!("plugins: the daily count: {error}");
+            }
+        });
 }
 
 impl Store {

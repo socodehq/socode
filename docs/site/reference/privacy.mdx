@@ -24,13 +24,18 @@ They go to `updates.socode.dev` in two ways:
 - **In a small request** 30 seconds after launch and then every ten minutes.
   This counts how many people use SOCode now.
 
+Once a day, SOCode also sends the names of the store plugins you have turned on
+to `plugins.socode.dev`, so the store can show how many people use a plugin. This
+goes without the ID. Plugins from a folder, and plugins that are off, are never
+named.
+
 The counts never include a name, email, account, project, file, web address,
 setting or anything you type. The server does not store IP addresses.
 
 ## Turn the counts off
 
 Turn off **Settings → General → Privacy → Share anonymous usage counts**. The
-ten-minute request stops, and update checks go out without the four values.
+ten-minute request and the daily plugin count stop, and update checks go out without the four values.
 Updates keep working. SOCode creates no ID while the setting is off.
 
 To turn them off before the first launch, set
@@ -41,7 +46,7 @@ To turn them off before the first launch, set
 | Connects to | When | What is sent |
 |---|---|---|
 | `updates.socode.dev` | Update checks, also with the counts off | The SOCode version |
-| `plugins.socode.dev` | While SOCode runs, for the list of plugins and of stopped plugins, and when you install a plugin | The file's name and the SOCode version. No ID, and nothing about the plugins you have. |
+| `plugins.socode.dev` | While SOCode runs, for the list of plugins and of stopped plugins, and when you install a plugin | The file's name and the SOCode version. No ID. |
 | Your agents' providers | When an agent works | What the agent sends. SOCode runs the provider's own CLI with your login. |
 | GitHub, Linear, Jira and similar services | When you connect them | Requests with your own account |
 | Websites | When you or an agent open them in the browser | What any browser sends |

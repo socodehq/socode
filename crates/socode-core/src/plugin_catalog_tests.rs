@@ -164,6 +164,7 @@ impl World {
             socode_catalog::Counts {
                 installs: 12,
                 installs7d: 3,
+                active: 7,
                 rating: Some(Rating {
                     average: 4.5,
                     count: 2,
@@ -388,6 +389,7 @@ fn the_store_page_works_from_what_was_fetched() {
     assert_eq!(catalog.checked_at(), Some(NOW));
     let summary = catalog.index().unwrap().plugins.remove(0);
     assert_eq!((summary.installs, summary.installs_7d), (12, 3));
+    assert_eq!(summary.active, 7);
     assert_eq!(summary.rating.map(|r| (r.average, r.count)), Some((4.5, 2)));
 
     assert!(catalog.cached_entry("socode.night").is_none());
@@ -518,4 +520,42 @@ fn plugins_update_by_themselves_only_when_told_to() {
     );
     plugins::uninstall(store, "socode.night").unwrap();
     assert_eq!(plugins::plugin_auto_update(store, "socode.night"), None);
+}
+
+#[test]
+fn the_daily_count_names_store_plugins_that_are_on() {
+    use crate::{plugin_active, telemetry};
+    let world = World::new();
+    let data = world.path("data");
+    world.install("socode.night", None, NOW).unwrap();
+    // A development folder is nobody's business.
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(
+        folder.path().join("socode-plugin.json"),
+        r#"{"manifestVersion":1,"id":"own","name":"own","version":"1.0.0",
+            "engines":{"socode":">=0.1.0"},"execution":"data","contributes":{}}"#,
+    )
+    .unwrap();
+    plugins::add_dev_folder(&world.store, folder.path()).unwrap();
+    let due = |url: &str, now: i64| {
+        let list = plugins::load(&world.store, Verify::Lockfile);
+        plugin_active::due(&world.store, &data, url, &list, now)
+    };
+    let url = world.source.url.as_str();
+    // nextest gives every test its own process.
+    std::env::remove_var("SOCODE_USAGE_COUNTS");
+    assert_eq!(due(url, NOW), None, "a development build does not count");
+    std::env::set_var("SOCODE_USAGE_COUNTS", "1");
+    telemetry::set_sharing(&data, false).unwrap();
+    assert_eq!(due(url, NOW), None);
+    telemetry::set_sharing(&data, true).unwrap();
+    assert_eq!(due("https://elsewhere.example/v1/", NOW), None);
+
+    assert_eq!(due(url, NOW), Some(vec!["socode.night".into()]));
+    assert_eq!(due(url, NOW + 60), None, "once a day");
+    plugins::set_disabled(&world.store, "socode.night", true).unwrap();
+    assert_eq!(due(url, NOW + DAY), None, "it is off");
+    plugins::set_disabled(&world.store, "socode.night", false).unwrap();
+    assert_eq!(due(url, NOW + DAY), Some(vec!["socode.night".into()]));
+    std::env::remove_var("SOCODE_USAGE_COUNTS");
 }
