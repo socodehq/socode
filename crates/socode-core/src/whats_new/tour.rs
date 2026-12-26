@@ -17,7 +17,7 @@ use std::{
 use yaml_rust2::Yaml;
 
 /// A tour has at most this many steps.
-pub const MAX_TOUR_STEPS: usize = 5;
+pub const MAX_TOUR_STEPS: usize = 6;
 /// The stage every step draws on, in canvas units.
 pub const TOUR_STAGE: (f32, f32) = (800., 450.);
 /// Where release images are served: `<base>/<version>/<name>.webp`.
@@ -25,6 +25,10 @@ pub const TOUR_IMAGE_BASE: &str = "https://updates.socode.dev/tour";
 /// A folder of `<name>.webp` files to use instead of downloading, for
 /// trying a tour before its images are uploaded.
 pub const TOUR_IMAGES_ENV: &str = "SOCODE_TOUR_IMAGES";
+/// A step has at most this many buttons.
+const MAX_LINKS: usize = 3;
+/// The site whose pages a step's button may open.
+const SITE: &str = "https://socode.dev/";
 const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_DURATION_MS: u32 = 7_000;
 
@@ -41,6 +45,23 @@ pub struct TourStep {
     pub text: String,
     /// How long the step's animation runs before it holds and loops.
     pub duration_ms: u32,
+    /// Buttons under the text, the first one large.
+    pub open: Vec<TourLink>,
+}
+
+/// A button of a step, which ends the tour and opens its target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TourLink {
+    pub label: String,
+    pub target: TourTarget,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TourTarget {
+    /// The Plugins screen.
+    Plugins,
+    /// A page of socode.dev, in SOCode's browser.
+    Page(String),
 }
 
 impl TourStep {
@@ -112,6 +133,7 @@ pub(super) fn parse(value: &Yaml) -> Result<Option<Tour>, String> {
                 title: field("title", 80)?,
                 text: field("text", 280)?,
                 duration_ms,
+                open: parse_links(&step["open"], ix + 1)?,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -132,7 +154,44 @@ pub(super) fn parse(value: &Yaml) -> Result<Option<Tour>, String> {
     Ok(Some(Tour { steps, images }))
 }
 
-/// Runs every step of `script` at a few moments, and checks that each draws
+/// Reads a step's `open:` buttons; none without the field.
+fn parse_links(value: &Yaml, step: usize) -> Result<Vec<TourLink>, String> {
+    let items = match value {
+        Yaml::BadValue | Yaml::Null => return Ok(Vec::new()),
+        Yaml::Array(items) if (1..=MAX_LINKS).contains(&items.len()) => items,
+        _ => {
+            return Err(format!(
+                "Tour step {step}'s open must list 1 to {MAX_LINKS} buttons."
+            ))
+        }
+    };
+    items
+        .iter()
+        .map(|item| {
+            let label = super::text(&item["label"])
+                .filter(|label| label.chars().count() <= 40)
+                .ok_or_else(|| {
+                    format!("Tour step {step}'s buttons need a label of up to 40 characters.")
+                })?;
+            let target = match super::text(&item["target"]).as_deref() {
+                Some("plugins") => TourTarget::Plugins,
+                Some(url) if url.starts_with(SITE) => TourTarget::Page(url.into()),
+                _ => {
+                    return Err(format!(
+                        "Tour step {step}'s buttons open plugins or a {SITE} page."
+                    ))
+                }
+            };
+            Ok(TourLink { label, target })
+        })
+        .collect()
+}
+
+/// How far apart the moments are that [`check`] draws. A script error stops
+/// the whole tour in the app, and it may last only a few frames.
+const CHECK_EVERY: f64 = 0.04;
+
+/// Runs every step of `script` from start to end, and checks that each draws
 /// an 800×450 canvas and that the images it draws are exactly those listed.
 /// For release CI (`socode-whats-new check`).
 pub fn check(tour: &Tour, script: &str) -> Result<(), String> {
@@ -140,10 +199,11 @@ pub fn check(tour: &Tour, script: &str) -> Result<(), String> {
     let mut drawn = BTreeSet::new();
     for (ix, step) in tour.steps.iter().enumerate() {
         let duration = step.duration_ms as f64 / 1000.;
-        for moment in [0., 0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9, 1.] {
+        let frames = (duration / CHECK_EVERY).ceil() as u32;
+        for time in (0..=frames).map(|n| (n as f64 * CHECK_EVERY).min(duration)) {
             let node = runtime
-                .render_frame(duration * moment, ix)
-                .map_err(|e| format!("Tour step {}: {e}", ix + 1))?;
+                .render_frame(time, ix)
+                .map_err(|e| format!("Tour step {} at {time:.2} s: {e}", ix + 1))?;
             let Node::Canvas {
                 width,
                 height,
@@ -269,11 +329,13 @@ mod tests {
                     title: "One".into(),
                     text: "First".into(),
                     duration_ms: 2000,
+                    open: Vec::new(),
                 },
                 TourStep {
                     title: "Two".into(),
                     text: "Second".into(),
                     duration_ms: 1500,
+                    open: Vec::new(),
                 },
             ],
             images: images.iter().map(|s| s.to_string()).collect(),
@@ -293,6 +355,14 @@ mod tests {
         assert!(check(&tour(&[]), text)
             .unwrap_err()
             .contains("visual.canvas"));
+    }
+
+    #[test]
+    fn check_finds_an_error_of_a_few_frames() {
+        let script = "return t => { if (t > 0.6 && t < 0.7) throw new Error('late');
+            return visual.canvas([], {width: 800, height: 450}); };";
+        let error = check(&tour(&[]), script).unwrap_err();
+        assert!(error.contains("Tour step 1 at 0.6"), "{error}");
     }
 
     #[test]
@@ -328,8 +398,37 @@ mod tests {
             .contains("needs a text"));
         assert!(bad("steps:\n  - {title: A, text: B, duration: 40}\n").is_err());
         assert!(bad("steps:\n  - {title: A, text: B}\nimages: [Big_Name]\n").is_err());
-        let six = "steps:\n".to_string() + &"  - {title: A, text: B}\n".repeat(6);
-        assert!(bad(&six).unwrap_err().contains("1 to 5"));
+        let many = |n| "steps:\n".to_string() + &"  - {title: A, text: B}\n".repeat(n);
+        assert!(bad(&many(MAX_TOUR_STEPS)).is_ok());
+        assert!(bad(&many(MAX_TOUR_STEPS + 1))
+            .unwrap_err()
+            .contains("1 to 6"));
+    }
+
+    #[test]
+    fn parse_reads_a_steps_buttons() {
+        let read = |open: &str| {
+            let text = format!("steps:\n  - title: A\n    text: B\n    open: {open}\n");
+            parse(&yaml_rust2::YamlLoader::load_from_str(&text).unwrap()[0])
+        };
+        let tour = read(
+            "[{label: Open, target: plugins}, {label: Docs, target: 'https://socode.dev/docs'}]",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(tour.steps[0].open[0].target, TourTarget::Plugins);
+        assert_eq!(
+            tour.steps[0].open[1].target,
+            TourTarget::Page("https://socode.dev/docs".into())
+        );
+        for bad in [
+            "[]",
+            "[{target: plugins}]",
+            "[{label: A, target: settings}]",
+            "[{label: A, target: 'https://socode.dev.example.com/'}]",
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

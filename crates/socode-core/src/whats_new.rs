@@ -11,8 +11,8 @@ mod files;
 mod tour;
 pub use files::{tour_version_of, version_of};
 pub use tour::{
-    image_url, is_webp, load_images as load_tour_images, valid_image_name, Tour, TourStep,
-    MAX_TOUR_STEPS, TOUR_IMAGES_ENV, TOUR_IMAGE_BASE, TOUR_STAGE,
+    image_url, is_webp, load_images as load_tour_images, valid_image_name, Tour, TourLink,
+    TourStep, TourTarget, MAX_TOUR_STEPS, TOUR_IMAGES_ENV, TOUR_IMAGE_BASE, TOUR_STAGE,
 };
 
 /// At most this many highlights reach the update card and the appcast.

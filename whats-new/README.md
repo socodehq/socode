@@ -44,7 +44,7 @@ The longer text: anything Markdown can say, read offline in the app.
 
 ## Feature tour
 
-A release can open with a short tour: a modal of one to five steps, each a
+A release can open with a short tour: a modal of one to six steps, each a
 title, a line of text and an animated stage, shown before the What's New tab
 on the first launch after the update. Skip, Esc, the close button and the
 last step's "See what's new" all go on to the tab. Help > Feature Tour plays
@@ -63,10 +63,14 @@ tour:
       duration: 7.5
 ```
 
-- `steps`: one to five; `title` up to 80 characters, `text` up to 280,
+- `steps`: one to six; `title` up to 80 characters, `text` up to 280,
   `duration` the animation's seconds (1 to 20, 7 when left out). A step
   plays, holds its last frame for two seconds, then plays again; with
   reduced motion it shows the last frame.
+- `open` (optional, on a step): one to three buttons under its text, the
+  first one large, each with a `label` and a `target`: `plugins` for the
+  Plugins screen or a `https://socode.dev/` page for SOCode's browser. A
+  button ends the tour and opens its target in front of the What's New tab.
 - `images`: every picture the steps draw, and no other (lowercase letters,
   digits and hyphens).
 
@@ -106,5 +110,5 @@ cargo run --manifest-path crates/socode-gpui/Cargo.toml -p socode-core \
   --bin socode-whats-new -- check whats-new/0.2.0.md
 ```
 
-With a tour, `check` also runs every step of the script at several moments
+With a tour, `check` also runs every step of the script from start to end
 and compares the pictures it draws with `tour.images`.

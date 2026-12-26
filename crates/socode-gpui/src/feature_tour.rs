@@ -6,7 +6,8 @@
 //! are painted as elements between the canvas layers, so they can fade.
 //! A step plays, holds its last frame and plays again; with reduced motion
 //! it shows the last frame only. Skip, Esc, the close button and the last
-//! step's button all finish the tour, which opens the What's New tab.
+//! step's button all finish the tour, which opens the What's New tab. A step
+//! may have buttons of its own, which finish the tour and open their target.
 use crate::modal;
 use crate::theme::*;
 use crate::visuals;
@@ -15,7 +16,7 @@ use gpui::{
     Render, Window, canvas, div, img, prelude::*, px,
 };
 use socode_core::visual::{Node, Shape, VisualRuntime};
-use socode_core::whats_new::{TOUR_STAGE, TourStep};
+use socode_core::whats_new::{TOUR_STAGE, TourLink, TourStep, TourTarget};
 use std::{collections::HashMap, path::PathBuf, time::Instant};
 
 /// Seconds a step holds its last frame before it plays again.
@@ -25,9 +26,12 @@ const MAX_STAGE_WIDTH: f32 = 800.;
 /// Room the card needs around the stage: padding, header, text and buttons.
 const CHROME_WIDTH: f32 = 48.;
 const CHROME_HEIGHT: f32 = 230.;
+/// More of it on a step with buttons.
+const LINKS_HEIGHT: f32 = 106.;
 
 pub(crate) enum FeatureTourEvent {
     Finish,
+    Open(TourTarget),
 }
 
 pub(crate) struct FeatureTourView {
@@ -54,7 +58,7 @@ impl Focusable for FeatureTourView {
 }
 
 impl FeatureTourView {
-    /// `steps` is never empty (`whats_new::Tour` has one to five).
+    /// `steps` is never empty (`whats_new::Tour` has one to six).
     pub(crate) fn new(
         title: String,
         steps: Vec<TourStep>,
@@ -239,6 +243,39 @@ fn stage(
         .children(layers)
 }
 
+/// A step's buttons: the first large and filled, the others in a row below.
+fn links(open: &[TourLink], cx: &Context<FeatureTourView>) -> gpui::Div {
+    let mut buttons = open.iter().enumerate().map(|(ix, link)| {
+        let target = link.target.clone();
+        let button = if ix == 0 {
+            modal::primary_button(("feature-tour-open", ix), link.label.clone())
+                .w_full()
+                .h(px(44.))
+                .rounded(px(12.))
+                .text_size(px(15.))
+        } else {
+            modal::ghost_button(("feature-tour-open", ix), link.label.clone())
+                .flex_1()
+                .h(px(36.))
+                .border_1()
+                .border_color(content(0.1))
+        };
+        button
+            .debug_selector(move || format!("feature-tour-open-{ix}"))
+            .cursor_pointer()
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(FeatureTourEvent::Open(target.clone()));
+            }))
+    });
+    div()
+        .mt(px(16.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .children(buttons.next())
+        .child(div().flex().gap(px(10.)).children(buttons))
+}
+
 impl Render for FeatureTourView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let reduce_motion = cx.reduce_motion();
@@ -249,8 +286,10 @@ impl Render for FeatureTourView {
         }
         // The stage is as wide as the window allows, at most a point per unit.
         let viewport = window.viewport_size();
+        let has_links = !self.steps[self.step].open.is_empty();
+        let chrome = CHROME_HEIGHT + if has_links { LINKS_HEIGHT } else { 0. };
         let by_width = (viewport.width.as_f32() - CHROME_WIDTH - 48.) / TOUR_STAGE.0;
-        let by_height = (viewport.height.as_f32() - CHROME_HEIGHT - 48.) / TOUR_STAGE.1;
+        let by_height = (viewport.height.as_f32() - chrome - 48.) / TOUR_STAGE.1;
         let scale = by_width
             .min(by_height)
             .min(MAX_STAGE_WIDTH / TOUR_STAGE.0)
@@ -258,6 +297,7 @@ impl Render for FeatureTourView {
         let count = self.steps.len();
         let step = &self.steps[self.step];
         let last = self.step + 1 == count;
+        let next = if last { "See what's new" } else { "Next" };
         let dots = (0..count).map(|ix| {
             let on = ix == self.step;
             div()
@@ -323,6 +363,7 @@ impl Render for FeatureTourView {
                             .text_color(content(0.6))
                             .child(step.text.clone()),
                     )
+                    .when(has_links, |d| d.child(links(&step.open, cx)))
                     .child(
                         div()
                             .mt(px(18.))
@@ -346,10 +387,12 @@ impl Render for FeatureTourView {
                                 .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                             )
                             .child(
-                                modal::primary_button(
-                                    "feature-tour-next",
-                                    if last { "See what's new" } else { "Next" },
-                                )
+                                // One filled button at a time.
+                                if has_links {
+                                    modal::ghost_button("feature-tour-next", next)
+                                } else {
+                                    modal::primary_button("feature-tour-next", next)
+                                }
                                 .debug_selector(|| "feature-tour-next".into())
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
@@ -383,6 +426,7 @@ mod tests {
                 title: title.into(),
                 text: format!("{title}'s text"),
                 duration_ms: 1500,
+                open: Vec::new(),
             })
             .collect()
     }
@@ -453,6 +497,43 @@ mod tests {
         assert_eq!(view.read_with(cx, |v, _| v.step()), 0);
         cx.simulate_keystrokes("escape");
         assert_eq!(finished.get(), 2);
+    }
+
+    #[gpui::test]
+    fn a_steps_buttons_open_their_target(cx: &mut TestAppContext) {
+        let page = TourTarget::Page("https://socode.dev/docs".into());
+        let mut steps = steps();
+        steps[0].open = vec![
+            TourLink {
+                label: "Open Plugins".into(),
+                target: TourTarget::Plugins,
+            },
+            TourLink {
+                label: "Docs".into(),
+                target: page.clone(),
+            },
+        ];
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let runtime = VisualRuntime::new(SCRIPT).unwrap();
+            FeatureTourView::new("SOCode 9.9.9".into(), steps, runtime, HashMap::new(), cx)
+        });
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &FeatureTourEvent, _| {
+                if let FeatureTourEvent::Open(target) = event {
+                    seen.borrow_mut().push(target.clone());
+                }
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        click(cx, "feature-tour-open-0");
+        click(cx, "feature-tour-open-1");
+        assert_eq!(*opened.borrow(), [TourTarget::Plugins, page]);
+        // The next step has none.
+        click(cx, "feature-tour-next");
+        assert!(cx.debug_bounds("feature-tour-open-0").is_none());
     }
 
     #[gpui::test]

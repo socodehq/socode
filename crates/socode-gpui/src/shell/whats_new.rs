@@ -206,6 +206,18 @@ impl Shell {
                 this.open_whats_new(window, cx);
                 cx.notify();
             }
+            // The notes stay in their tab behind what the button opens.
+            FeatureTourEvent::Open(target) => {
+                this.feature_tour = None;
+                this.open_whats_new(window, cx);
+                match target {
+                    whats_new::TourTarget::Plugins => this.open_plugins(window, cx),
+                    whats_new::TourTarget::Page(url) => {
+                        super::browser_links::open_in_app(url, window, cx)
+                    }
+                }
+                cx.notify();
+            }
         });
         window.focus(&view.focus_handle(cx), cx);
         self.feature_tour = Some(OpenTour {
