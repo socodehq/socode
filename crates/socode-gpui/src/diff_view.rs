@@ -8,7 +8,6 @@ use crate::{
     input::{self, Input},
     popover::{AnchorSlot, Side, popover},
     right_panel::{DIFF_ADD, DIFF_DEL, format_integer, stroke, tabular},
-    syntax::{HighlightRequest, HighlightSpan},
     theme::*,
 };
 use gpui::{
@@ -23,6 +22,7 @@ use std::{
     borrow::Cow,
     cell::Cell,
     collections::{HashMap, HashSet},
+    ops::Range,
     rc::Rc,
     sync::Arc,
 };
@@ -463,7 +463,7 @@ fn pieces(text: &str) -> Vec<(&str, usize, usize)> {
 fn changed_pieces(
     old: &[(&str, usize, usize)],
     new: &[(&str, usize, usize)],
-) -> Option<[Vec<std::ops::Range<usize>>; 2]> {
+) -> Option<[Vec<Range<usize>>; 2]> {
     let ink = |side: &[(&str, usize, usize)]| {
         side.iter()
             .filter(|p| !p.0.trim().is_empty())
@@ -473,9 +473,9 @@ fn changed_pieces(
     let old_texts: Vec<&str> = old.iter().map(|p| p.0).collect();
     let new_texts: Vec<&str> = new.iter().map(|p| p.0).collect();
     let ops = similar::capture_diff_slices(similar::Algorithm::Myers, &old_texts, &new_texts);
-    let mut out: [Vec<std::ops::Range<usize>>; 2] = [Vec::new(), Vec::new()];
+    let mut out: [Vec<Range<usize>>; 2] = [Vec::new(), Vec::new()];
     let mut shared = 0;
-    let mark = |list: &mut Vec<std::ops::Range<usize>>, range: std::ops::Range<usize>| {
+    let mark = |list: &mut Vec<Range<usize>>, range: Range<usize>| {
         if range.is_empty() {
             return;
         }
@@ -510,7 +510,7 @@ fn changed_columns(old: &str, new: &str) -> Option<[Vec<(usize, usize)>; 2]> {
     let (old, new) = (expand_tabs(old), expand_tabs(new));
     let (old, new) = (pieces(&old), pieces(&new));
     let [removed, added] = changed_pieces(&old, &new)?;
-    let columns = |side: &[(&str, usize, usize)], found: Vec<std::ops::Range<usize>>| {
+    let columns = |side: &[(&str, usize, usize)], found: Vec<Range<usize>>| {
         (found.iter())
             .map(|range| (side[range.start].1, side[range.end - 1].2))
             .collect()
@@ -519,13 +519,13 @@ fn changed_columns(old: &str, new: &str) -> Option<[Vec<(usize, usize)>; 2]> {
 }
 
 /// The same as bytes of the two lines, for texts drawn by the editor.
-pub(crate) fn changed_bytes(old: &str, new: &str) -> Option<[Vec<std::ops::Range<usize>>; 2]> {
+pub(crate) fn changed_bytes(old: &str, new: &str) -> Option<[Vec<Range<usize>>; 2]> {
     if old.len() > LONGEST_COMPARED || new.len() > LONGEST_COMPARED {
         return None;
     }
     let (old, new) = (pieces(old), pieces(new));
     let [removed, added] = changed_pieces(&old, &new)?;
-    let bytes = |side: &[(&str, usize, usize)], found: Vec<std::ops::Range<usize>>| {
+    let bytes = |side: &[(&str, usize, usize)], found: Vec<Range<usize>>| {
         // The pieces follow each other and cover the line.
         let mut starts = Vec::with_capacity(side.len() + 1);
         let mut at = 0;
@@ -596,11 +596,74 @@ fn expand_tabs(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-type Tokens = Arc<Vec<Vec<Vec<HighlightSpan>>>>;
+/// A span of a line's expanded text and the syntax group that colours it:
+/// a name `theme::syntax_color` resolves when the line is painted, so the
+/// tokens outlive a change of theme.
+struct SyntaxSpan {
+    range: Range<usize>,
+    kind: SharedString,
+}
+type Tokens = Arc<Vec<Vec<Vec<SyntaxSpan>>>>;
+
+/// One side of a file as a document: its lines joined by newlines, coloured
+/// as the code editor colours `path`. Languages with a grammar take the
+/// editor's Tree-sitter tokens, the others syntect's scopes.
+fn highlight_document(path: &str, lines: &[&str]) -> Option<Vec<Vec<SyntaxSpan>>> {
+    let source = lines.join("\n");
+    let mut session = crate::editor_syntax::Session::new(path);
+    if let Some(tokens) = session.as_mut().and_then(|session| session.tokens(&source)) {
+        // Token offsets are bytes of the document; a token that runs over
+        // several lines is cut at each line's end.
+        let mut out: Vec<Vec<SyntaxSpan>> = lines.iter().map(|_| Vec::new()).collect();
+        let mut starts = Vec::with_capacity(lines.len());
+        let mut at = 0;
+        for line in lines {
+            starts.push(at);
+            at += line.len() + 1;
+        }
+        let mut row = 0;
+        for token in tokens {
+            while row + 1 < starts.len() && starts[row + 1] <= token.from {
+                row += 1;
+            }
+            for row in row..lines.len() {
+                let start = starts[row];
+                if start >= token.to {
+                    break;
+                }
+                let from = token.from.max(start);
+                let to = token.to.min(start + lines[row].len());
+                if from < to {
+                    out[row].push(SyntaxSpan {
+                        range: from - start..to - start,
+                        kind: token.kind.clone(),
+                    });
+                }
+            }
+        }
+        return Some(out);
+    }
+    let extension = path.rsplit('.').next().unwrap_or("");
+    let lines = crate::syntax::kinds(&source, Some(extension)).ok()?;
+    Some(
+        lines
+            .into_iter()
+            .map(|spans| {
+                spans
+                    .into_iter()
+                    .map(|span| SyntaxSpan {
+                        range: span.range,
+                        kind: span.kind.into(),
+                    })
+                    .collect()
+            })
+            .collect(),
+    )
+}
 
 /// highlightDiffFile: the old and new sides as two documents, mapped back
 /// to their lines. Indexed by block, then line.
-fn highlight_file(path: &str, blocks: &[Block]) -> Option<Vec<Vec<Vec<HighlightSpan>>>> {
+fn highlight_file(path: &str, blocks: &[Block]) -> Option<Vec<Vec<Vec<SyntaxSpan>>>> {
     let mut old: Vec<(usize, usize, String)> = Vec::new();
     let mut new: Vec<(usize, usize, String)> = Vec::new();
     let (mut old_chars, mut new_chars) = (0, 0);
@@ -623,25 +686,16 @@ fn highlight_file(path: &str, blocks: &[Block]) -> Option<Vec<Vec<Vec<HighlightS
             }
         }
     }
-    let mut out: Vec<Vec<Vec<HighlightSpan>>> = blocks
+    let mut out: Vec<Vec<Vec<SyntaxSpan>>> = blocks
         .iter()
         .map(|b| (0..b.lines().len()).map(|_| Vec::new()).collect())
         .collect();
-    let ext = path.rsplit('.').next().unwrap_or("");
     for (side, take_del) in [(old, true), (new, false)] {
-        let source = side
-            .iter()
-            .map(|(_, _, t)| t.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let Ok(doc) = crate::syntax::highlight(HighlightRequest {
-            source: &source,
-            path: Some(ext),
-            fence_tag: None,
-        }) else {
+        let lines: Vec<&str> = side.iter().map(|(_, _, t)| t.as_str()).collect();
+        let Some(document) = highlight_document(path, &lines) else {
             continue;
         };
-        for ((b, i, _), spans) in side.into_iter().zip(doc.lines) {
+        for (&(b, i, _), spans) in side.iter().zip(document) {
             let is_del = blocks[b].lines()[i].kind == LineKind::Del;
             if is_del == take_del {
                 out[b][i] = spans;
@@ -649,6 +703,23 @@ fn highlight_file(path: &str, blocks: &[Block]) -> Option<Vec<Vec<Vec<HighlightS
         }
     }
     Some(out)
+}
+
+/// A line's spans as text styles, in the colours of the theme painted now.
+fn line_styles(spans: &[SyntaxSpan], text_len: usize) -> Vec<(Range<usize>, HighlightStyle)> {
+    spans
+        .iter()
+        .filter(|span| span.range.end <= text_len)
+        .map(|span| {
+            (
+                span.range.clone(),
+                HighlightStyle {
+                    color: Some(syntax_color(&span.kind)),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect()
 }
 
 struct Comment {
@@ -990,7 +1061,7 @@ impl DiffView {
         ix: usize,
         side: usize,
         text: String,
-        styles: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+        styles: Vec<(Range<usize>, HighlightStyle)>,
         marks: Option<(Hsla, Vec<(usize, usize)>)>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1067,7 +1138,7 @@ impl DiffView {
                     .whitespace_nowrap()
                     .font_family(crate::fonts::mono())
                     .text_size(px(CODE_SIZE))
-                    .text_color(content(0.92))
+                    .text_color(content(1.))
                     .child(StyledText::new(text).with_highlights(styles)),
             )
     }
@@ -1568,7 +1639,7 @@ impl DiffView {
             });
         }));
     }
-    fn tokens(&self, file: &DiffFile, block: usize, line: usize) -> Option<&[HighlightSpan]> {
+    fn tokens(&self, file: &DiffFile, block: usize, line: usize) -> Option<&[SyntaxSpan]> {
         let (blocks, tokens) = self.highlights.get(&file.id)?;
         if !Arc::ptr_eq(blocks, &file.blocks) {
             return None;
@@ -2018,22 +2089,10 @@ impl DiffView {
                     let text = l
                         .map(|l| expand_tabs(&l.text).into_owned())
                         .unwrap_or_default();
-                    let styles: Vec<_> = match (l, index) {
-                        (Some(_), Some(i)) => self
-                            .tokens(file, block, i)
-                            .unwrap_or(&[])
-                            .iter()
-                            .filter(|span| span.range.end <= text.len())
-                            .map(|span| {
-                                (
-                                    span.range.clone(),
-                                    HighlightStyle {
-                                        color: Some(rgb(span.color).into()),
-                                        ..Default::default()
-                                    },
-                                )
-                            })
-                            .collect(),
+                    let styles = match (l, index) {
+                        (Some(_), Some(i)) => {
+                            line_styles(self.tokens(file, block, i).unwrap_or(&[]), text.len())
+                        }
                         _ => vec![],
                     };
                     let half = div()
@@ -2127,21 +2186,7 @@ impl DiffView {
                 let hovered = self.hovered == Some(ix);
                 let busy = self.busy_id.as_ref() == Some(&file.id);
                 let text = expand_tabs(&l.text).into_owned();
-                let styles: Vec<_> = self
-                    .tokens(file, block, line)
-                    .unwrap_or(&[])
-                    .iter()
-                    .filter(|span| span.range.end <= text.len())
-                    .map(|span| {
-                        (
-                            span.range.clone(),
-                            HighlightStyle {
-                                color: Some(rgb(span.color).into()),
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .collect();
+                let styles = line_styles(self.tokens(file, block, line).unwrap_or(&[]), text.len());
                 let number = if removed { l.old_number } else { l.new_number };
                 let comment_line = l.clone();
                 let file_ix = row.file;
@@ -3000,6 +3045,156 @@ mod tests {
                 assert!(view.sticky_header(cx).is_none());
             })
             .unwrap();
+    }
+    /// The styles of the first line of `kind` in a highlighted file, with
+    /// the line's expanded text.
+    fn painted(
+        file: &DiffFile,
+        tokens: &Tokens,
+        kind: LineKind,
+        contains: &str,
+    ) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
+        for (b, block) in file.blocks.iter().enumerate() {
+            for (i, line) in block.lines().iter().enumerate() {
+                if line.kind == kind && line.text.contains(contains) {
+                    let text = expand_tabs(&line.text).into_owned();
+                    let styles = line_styles(&tokens[b][i], text.len());
+                    return (text, styles);
+                }
+            }
+        }
+        panic!("no such line");
+    }
+    fn color_of(
+        (text, styles): &(String, Vec<(Range<usize>, HighlightStyle)>),
+        word: &str,
+    ) -> Option<Hsla> {
+        let start = text.find(word).unwrap();
+        let end = start + word.len();
+        styles
+            .iter()
+            .find(|(range, _)| range.start <= start && end <= range.end)
+            .and_then(|(_, style)| style.color)
+    }
+    #[test]
+    fn code_is_painted_with_the_selected_themes_syntax_colours() {
+        let original = "fn main() {\n    let name = \"old\";\n}\n";
+        let current = "fn main() {\n\tlet name = \"text\";\n}\n";
+        let file = file("a.rs", original, current);
+        let tokens: Tokens = Arc::new(highlight_file(&file.path, &file.blocks).unwrap());
+        let hex = |color: u32| -> Option<Hsla> { Some(rgb(color).into()) };
+
+        let mut preferences = crate::settings::Preferences {
+            theme: "dark".into(),
+            workspace_theme: "harbor".into(),
+            ..Default::default()
+        };
+        configure(&preferences, false);
+        let added = painted(&file, &tokens, LineKind::Add, "text");
+        assert_eq!(added.0, "    let name = \"text\";");
+        assert_eq!(color_of(&added, "let"), hex(0xbb9af7));
+        assert_eq!(color_of(&added, "\"text\""), hex(0x9ece6a));
+        assert_eq!(color_of(&added, "name"), None);
+        let removed = painted(&file, &tokens, LineKind::Del, "old");
+        assert_eq!(color_of(&removed, "let"), hex(0xbb9af7));
+        assert_eq!(color_of(&removed, "\"old\""), hex(0x9ece6a));
+
+        // Another theme recolours the same tokens: nothing is highlighted again.
+        preferences.theme = "light".into();
+        configure(&preferences, false);
+        let added = painted(&file, &tokens, LineKind::Add, "text");
+        assert_eq!(color_of(&added, "let"), hex(0x7847bd));
+        assert_eq!(color_of(&added, "\"text\""), hex(0x587539));
+        preferences.workspace_theme = "default".into();
+        configure(&preferences, false);
+        let added = painted(&file, &tokens, LineKind::Add, "text");
+        assert_eq!(color_of(&added, "let"), hex(0x0000ff));
+        assert_eq!(color_of(&added, "\"text\""), hex(0xa31515));
+    }
+    #[test]
+    fn tokens_are_the_editors_mapped_to_lines_of_expanded_text() {
+        let current = "/* one\n   two */\nfn main() {\n\tlet n = \"x\";\n}\n";
+        let file = file("b.rs", "", current);
+        let tokens: Tokens = Arc::new(highlight_file(&file.path, &file.blocks).unwrap());
+        let kinds = |contains: &str| {
+            for (b, block) in file.blocks.iter().enumerate() {
+                for (i, line) in block.lines().iter().enumerate() {
+                    if line.kind == LineKind::Add && line.text.contains(contains) {
+                        return tokens[b][i]
+                            .iter()
+                            .map(|span| (span.range.clone(), span.kind.to_string()))
+                            .collect::<Vec<_>>();
+                    }
+                }
+            }
+            panic!("no such line");
+        };
+        // A comment over two lines is cut at the line end.
+        let comment = "var(--syntax-comment)".to_owned();
+        assert_eq!(kinds("one"), [(0..6, comment.clone())]);
+        assert_eq!(kinds("two"), [(0..9, comment)]);
+        // The tab is four columns of the text the lane draws.
+        assert_eq!(
+            kinds("let"),
+            [
+                (4..7, "var(--syntax-keyword)".to_owned()),
+                (12..15, "var(--syntax-string)".to_owned()),
+            ]
+        );
+        // Token for token what the editor gets for the same text.
+        let expanded = current.replace('\t', "    ");
+        let editor = crate::editor_syntax::Session::new("b.rs")
+            .unwrap()
+            .analyze(&expanded, None)
+            .tokens;
+        let mut painted = Vec::new();
+        let mut start = 0;
+        for (b, block) in file.blocks.iter().enumerate() {
+            for (i, line) in block.lines().iter().enumerate() {
+                if line.kind == LineKind::Hunk {
+                    continue;
+                }
+                for span in &tokens[b][i] {
+                    painted.push((
+                        start + span.range.start,
+                        start + span.range.end,
+                        span.kind.to_string(),
+                    ));
+                }
+                start += expand_tabs(&line.text).len() + 1;
+            }
+        }
+        let mut expected = Vec::new();
+        for token in &editor {
+            let mut from = token.from;
+            for piece in expanded[token.from..token.to].split('\n') {
+                if !piece.is_empty() {
+                    expected.push((from, from + piece.len(), token.kind.to_string()));
+                }
+                from += piece.len() + 1;
+            }
+        }
+        assert!(expected.len() > 4);
+        assert_eq!(painted, expected);
+    }
+    #[test]
+    fn a_language_without_a_grammar_is_coloured_by_syntax_group() {
+        assert!(!crate::editor_syntax::supports("/r/q.sql"));
+        let file = file("q.sql", "", "SELECT 'a';\n");
+        let tokens = highlight_file(&file.path, &file.blocks).unwrap();
+        let kinds: Vec<_> = tokens
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|span| (span.range.clone(), span.kind.to_string()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (0..6, "var(--syntax-keyword)".to_owned()),
+                (7..10, "var(--syntax-string)".to_owned()),
+            ]
+        );
     }
     #[test]
     fn column_slices_and_words_follow_tab_stops() {
