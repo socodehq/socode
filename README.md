@@ -27,11 +27,68 @@ them. Tabs are sessions; the composer is the input. SOCode does not sell tokens.
 SOCode is a fork of [MonoCode](https://github.com/hardbeat920/monocode) and is
 developed independently from it.
 
-- Keep conversations organized by project, with split panes side by side.
-- Use separate Git worktrees for parallel tasks; commit, update and review changes in the app.
-- A Chromium browser pane, a database view, run and debug tools, all reachable by the agents.
-- Continue a Claude Code conversation from your phone with `/rc` (Remote Control).
-- Monos: agents that work across your projects, keep a memory and run scheduled tasks.
+## Features
+
+**Your agents get the whole IDE, not just a terminal.** They work with the same
+editor, debugger, databases and browser as you, in one native window.
+
+### 11 agents, one window
+
+Claude Code, Codex, Cursor, Grok Build, OpenCode, Antigravity (Gemini), Pi, omp,
+fx, Hermes Agent and Devin.
+
+### Agents use the IDE too
+
+Built-in MCP for code, debugger, databases and browser.
+
+- They set breakpoints, query data and test pages.
+- You approve the risky steps and can take over the debugger.
+
+### Databases
+
+PostgreSQL, MongoDB, SQLite and Redis.
+
+- Edit rows, preview the changes, undo the last submit.
+- Query plans and tunnels.
+- Read-only by default.
+
+### Full Chromium browser
+
+Shared with your agents.
+
+- Send any element on a page to an agent.
+- Separate work and personal users.
+- Passwords, passkeys and Chrome extensions.
+
+### API client
+
+Postman collections, stored in your repo.
+
+- Environments, and scripts before and after a request.
+- Paste a cURL, or copy one out.
+
+### Plugin network
+
+Official and community plugins, installed from the app.
+
+- Themes, editors, panels and agent tools.
+- See what a plugin can access before you install it.
+- Build your own, or ask an agent to.
+
+### And more
+
+| | |
+| --- | --- |
+| **Debugger** | Python, Go and Node.js |
+| **Truly native** | Rust + GPUI, with a native code editor |
+| **Many projects at once** | Splits, tabs and separate windows |
+| **Parallel work** | A Git worktree for each task |
+| **Sessions** | Resume from the terminal, fork any reply, undo any turn |
+| **Remote Control** | Continue a Claude Code conversation from your phone with `/rc` |
+| **Git** | Commit, review, history and 3-way merge |
+| **Mobile Emulator** | iOS and Android beside your code |
+| **Inbox and sprints** | GitHub, GitLab, Azure DevOps, Linear, Jira and monday.com |
+| **Monos** | Agents that work across projects, keep a memory and run on a schedule |
 
 ## Install
 
