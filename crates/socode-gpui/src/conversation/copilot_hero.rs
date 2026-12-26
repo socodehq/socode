@@ -38,28 +38,6 @@ pub(crate) fn page_context(page: &CopilotPage, prompt: &str) -> String {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_message_names_the_tab_it_was_written_on() {
-        let page = CopilotPage {
-            id: 42,
-            title: "Flats \"Barcelona\"".into(),
-            url: "https://www.idealista.com/x".into(),
-        };
-        let sent = page_context(&page, "summarize this page");
-        assert!(sent.starts_with("<browser-context>\n"), "{sent}");
-        assert!(sent.contains("tab 42: \"Flats  Barcelona \" https://www.idealista.com/x"));
-        assert!(sent.contains("pass page 42"));
-        assert!(
-            sent.ends_with("</browser-context>\n\nsummarize this page"),
-            "{sent}"
-        );
-    }
-}
-
 /// What the empty chat asks of the shell.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CopilotHeroEvent {
@@ -189,5 +167,27 @@ impl Conversation {
             )
             .child(chips)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_names_the_tab_it_was_written_on() {
+        let page = CopilotPage {
+            id: 42,
+            title: "Flats \"Barcelona\"".into(),
+            url: "https://www.idealista.com/x".into(),
+        };
+        let sent = page_context(&page, "summarize this page");
+        assert!(sent.starts_with("<browser-context>\n"), "{sent}");
+        assert!(sent.contains("tab 42: \"Flats  Barcelona \" https://www.idealista.com/x"));
+        assert!(sent.contains("pass page 42"));
+        assert!(
+            sent.ends_with("</browser-context>\n\nsummarize this page"),
+            "{sent}"
+        );
     }
 }
