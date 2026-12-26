@@ -405,14 +405,15 @@ impl PluginsView {
         let (width, narrow) = self.measure(MAX_WIDTH);
         let lines = self.lines(cx);
         let suspects = crate::plugin_control::suspect_count(cx);
-        let searching = crate::plugin_control::searching(cx);
+        let held = self.held_note(ink, cx);
         let mut content = div().w(px(width)).pb(px(72.)).flex().flex_col().child(
             big_section(
                 "Plugin monitor",
                 "Since SOCode started. These numbers stay on this Mac.".into(),
                 ink,
             )
-            .when(suspects > 0 && !searching, |d| {
+            // The note about held plugins has the same button.
+            .when(suspects > 0 && held.is_none(), |d| {
                 d.child(
                     button(
                         "plugins-monitor-search",
@@ -430,7 +431,7 @@ impl PluginsView {
                 )
             }),
         );
-        if let Some(note) = self.held_note(ink, cx) {
+        if let Some(note) = held {
             content = content.child(note);
         }
         if lines.is_empty() {
@@ -655,7 +656,11 @@ impl PluginsView {
         let mut actions = vec![
             button(
                 "plugins-held-release",
-                "Turn plugins on",
+                if held == 1 {
+                    "Turn it on"
+                } else {
+                    "Turn plugins on"
+                },
                 Look::Plain,
                 false,
                 true,
@@ -690,7 +695,7 @@ impl PluginsView {
                     if searching {
                         "SOCode is looking for the plugin behind a problem. Your settings did not change."
                     } else {
-                        "They come back when you turn them on here or start SOCode again. Your settings did not change."
+                        "This ends when you turn plugins on here or start SOCode again. Your settings did not change."
                     },
                     actions,
                     ink,
