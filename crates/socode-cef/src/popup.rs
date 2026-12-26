@@ -214,6 +214,10 @@ fn string(value: Option<&CefString>) -> String {
     value.map(|s| s.to_string()).unwrap_or_default()
 }
 
+fn is_sealed(browser: i32) -> bool {
+    crate::dialogs::sealed_origin(browser).is_some()
+}
+
 /// `OnBeforePopup` for the page whose state is `state`. Returns CEF's
 /// answer: 1 cancels the popup, 0 lets CEF create it with `window_info`
 /// and `client` as set here. `scriptable`: CEF's `no_javascript_access` is
@@ -231,6 +235,12 @@ pub(crate) fn before_popup(
     client: Option<&mut Option<Client>>,
     scriptable: bool,
 ) -> std::os::raw::c_int {
+    // A sealed page (a plugin's) opens nothing: a new page would not carry
+    // its seal, and an address alone can take data out. Without a browser
+    // there is no telling, so nothing opens either.
+    if browser.as_ref().is_none_or(|b| is_sealed(b.identifier())) {
+        return 1;
+    }
     let url = string(target_url);
     let opened = Opened::from_disposition(disposition);
     let can_adopt =
@@ -279,6 +289,7 @@ pub(crate) fn before_popup(
 /// would otherwise follow in the same page. 1 cancels that navigation.
 pub(crate) fn open_url_from_tab(
     state: &PageState,
+    browser: Option<&mut Browser>,
     target_url: Option<&CefString>,
     disposition: WindowOpenDisposition,
     user_gesture: bool,
@@ -286,6 +297,9 @@ pub(crate) fn open_url_from_tab(
     let opened = Opened::from_disposition(disposition);
     if disposition == WindowOpenDisposition::CURRENT_TAB {
         return 0;
+    }
+    if browser.is_none_or(|b| is_sealed(b.identifier())) {
+        return 1;
     }
     // Never adopted: there is no popup, only an address.
     match plan(opened, user_gesture, false, || {

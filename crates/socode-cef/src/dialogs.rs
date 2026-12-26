@@ -223,7 +223,7 @@ wrap_request_handler! {
         // A middle or ⌘-click on a link opens a new page (crate::popup).
         fn on_open_urlfrom_tab(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
             target_url: Option<&CefString>,
             target_disposition: WindowOpenDisposition,
@@ -231,6 +231,7 @@ wrap_request_handler! {
         ) -> ::std::os::raw::c_int {
             crate::popup::open_url_from_tab(
                 &self.state,
+                browser,
                 target_url,
                 target_disposition,
                 user_gesture != 0,
@@ -392,6 +393,11 @@ wrap_resource_request_handler! {
             }
         }
     }
+}
+
+/// What cancels every request of a page or profile sealed to `origin`.
+pub(crate) fn sealed_requests(origin: String) -> ResourceRequestHandler {
+    SealedRequests::new(origin)
 }
 
 /// Pages that may load only their own origin, by browser id.

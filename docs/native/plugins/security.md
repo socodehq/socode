@@ -297,13 +297,19 @@ and storage), created on first use and kept in `<data>/Plugin Data/<key>/web/`.
 | Rule | Mechanism |
 |---|---|
 | Only its own files load | origin `socode-plugin://<key>/`; the scheme handler serves only files under the plugin's install folder, checked against the content hash, with `..` and symlinks refused |
-| No network | the request context's request handler cancels every request whose scheme is not `socode-plugin`, `data` or `blob` |
-| No popups | `OnBeforePopup` refuses; `window.open` returns null |
+| No network: requests | the page's and the request context's request handlers cancel everything but the plugin's own origin, `data:`, `blob:` and `about:blank`; the context's also sees the requests of shared and service workers |
+| No network: the rest | WebSocket, WebTransport, WebRTC, preconnects and DNS lookups reach no request handler, so the context's preferences cut them: a SOCKS proxy that does not exist for every address (this computer's too), WebRTC only through it, no network prediction (`cut_network` in `crates/socode-cef/src/profile.rs`). If they cannot be set, the page is not created |
+| No popups | `OnBeforePopup` and `OnOpenURLFromTab` refuse, and the app is not told the address; `window.open` returns null |
 | No navigation away | `OnBeforeBrowse` refuses any navigation off the origin |
 | No permissions | every permission request (camera, microphone, location, notifications, clipboard read, …) is denied without a prompt |
 | No downloads | `OnBeforeDownload` cancels |
 | No dialogs | `alert`, `confirm`, `prompt` and file pickers are suppressed |
-| CSP | each served HTML gets `default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'` |
+| CSP | every served file (a worker and an SVG document run scripts too) gets `default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; media-src 'self' data: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'` |
+
+`scripts/test-plugin-seal.sh` opens a hostile page in the real Chromium, without
+the CSP, and fails when a connection, a popup or a DNS lookup gets out. Run it
+after every CEF upgrade and every change to the seal; with `SEAL_CONTROL=1` the
+same page runs without its seal, to show that the test sees the leaks.
 
 The page reaches the host only through the document bridge
 (`window.socode.document`, and `window.orca.document` for Orca editors):

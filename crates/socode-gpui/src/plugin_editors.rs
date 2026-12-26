@@ -37,12 +37,20 @@ const MAX_PANEL_BODY: usize = MAX_PANEL_MESSAGE + 1024;
 /// Events kept for a page that does not poll; older ones are dropped.
 const MAX_QUEUED_EVENTS: usize = 1024;
 
-/// The content security policy of every plugin page: its own origin only,
-/// WebAssembly allowed (Excalidraw's font tools), no frames, no network.
+/// The content security policy of everything a plugin's origin serves (a
+/// worker follows its script's own policy, and an SVG opened as a page has
+/// scripts too): its own origin only, WebAssembly allowed (Excalidraw's font
+/// tools), no frames, no network. The profile's seal
+/// (`socode_cef::Profile::for_plugin`) holds without it.
 const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; \
     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; \
     connect-src 'self' data: blob:; worker-src 'self' blob:; media-src 'self' data: blob:; \
     frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+/// A response of a plugin's origin.
+fn head(status: i32, mime: &str) -> Head {
+    Head::new(status, mime).header("Content-Security-Policy", CSP)
+}
 
 /// The roots of active plugins with editors, by key.
 static SERVED: LazyLock<RwLock<HashMap<String, PathBuf>>> = LazyLock::new(Default::default);
@@ -274,7 +282,7 @@ fn bridge_script(key: &str, query: &str, responder: Responder) {
     };
     let body = format!("globalThis.__SOCODE_CFG = {config};\n{script}");
     responder.respond(
-        Head::new(200, "text/javascript").header("Cache-Control", "no-store"),
+        head(200, "text/javascript").header("Cache-Control", "no-store"),
         body.into_bytes(),
     );
 }
@@ -342,10 +350,7 @@ fn serve_file(key: &str, path: &str, query: &str, responder: Responder) {
     };
     let mime = mime(path);
     if mime != "text/html" {
-        return responder.respond(
-            Head::new(200, mime).header("Cache-Control", "no-cache"),
-            bytes,
-        );
+        return responder.respond(head(200, mime).header("Cache-Control", "no-cache"), bytes);
     }
     // An editor or panel page: only with an open session of this plugin, and with
     // the bridge as its first script.
@@ -356,9 +361,7 @@ fn serve_file(key: &str, path: &str, query: &str, responder: Responder) {
         return refuse(responder, 403);
     };
     responder.respond(
-        Head::new(200, "text/html")
-            .header("Content-Security-Policy", CSP)
-            .header("Cache-Control", "no-store"),
+        head(200, "text/html").header("Cache-Control", "no-store"),
         with_bridge(&bytes, &token),
     );
 }
@@ -443,7 +446,7 @@ pub(crate) fn locale() -> String {
 /// Plugin pages keep their own storage, apart from the browser's and from
 /// other plugins' (a plugin's editors and panels share one).
 pub(crate) fn profile(key: &str) -> socode_cef::Profile {
-    socode_cef::Profile::Isolated(format!("plugin-{key}"))
+    socode_cef::Profile::for_plugin(key)
 }
 
 /// The page's theme: dark or light, and the color tokens its CSS may use
@@ -509,6 +512,19 @@ mod tests {
         let bridge = page.find("__socode/bridge.js?socode-session=t").unwrap();
         assert!(bridge < page.find("a.js").unwrap());
         assert!(bridge > page.find("<head>").unwrap());
+    }
+
+    #[test]
+    fn everything_a_plugin_serves_carries_the_policy() {
+        // Not only pages: a worker and an SVG document run scripts too.
+        for mime in ["text/html", "text/javascript", "image/svg+xml"] {
+            let head = head(200, mime);
+            assert_eq!(head.mime, mime);
+            assert_eq!(
+                head.headers,
+                [("Content-Security-Policy".to_owned(), CSP.to_owned())]
+            );
+        }
     }
 
     #[test]

@@ -725,7 +725,13 @@ pub fn fetch(profile: Option<String>, spec: FetchSpec, sink: Box<dyn FetchSink>)
         request.set_flags(flags);
         let mut context = match &profile {
             None => None,
-            Some(id) => crate::profile::request_context(&crate::Profile::Isolated(id.clone())),
+            Some(id) => {
+                let profile = crate::Profile::Isolated(id.clone());
+                match crate::profile::context_or_refuse(&profile) {
+                    Ok(context) => context,
+                    Err(_) => return fail("net::ERR_FAILED"),
+                }
+            }
         };
         let mut client = FetchClient::new(sink.clone());
         match cef::urlrequest_create(Some(&mut request), Some(&mut client), context.as_mut()) {

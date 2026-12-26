@@ -87,7 +87,7 @@ impl FileEditor {
         });
         // Plugin pages keep their own storage, apart from the browser's
         // and from each other's.
-        let profile = socode_cef::Profile::Isolated(format!("plugin-{}", choice.key));
+        let profile = crate::plugin_editors::profile(&choice.key);
         // The page needs Chromium, which starts the first time anything
         // asks for it; the editor draws again once it runs. An editor that
         // waits in the view switch asks only when it is chosen.

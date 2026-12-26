@@ -659,7 +659,8 @@ impl BrowserView {
         }
         let (state, rx) = PageState::new(None);
         let mut client = page_client(state.clone());
-        let mut context = crate::profile::request_context(&options.profile);
+        let mut context =
+            crate::profile::context_or_refuse(&options.profile).map_err(|_| CreateError::Failed)?;
 
         let bounds = cef::Rect {
             x: 0,
@@ -702,7 +703,8 @@ impl BrowserView {
         let (mut state, rx) = PageState::new(None);
         state.top_level = true;
         let mut client = page_client(state.clone());
-        let mut context = crate::profile::request_context(&options.profile);
+        let mut context =
+            crate::profile::context_or_refuse(&options.profile).map_err(|_| CreateError::Failed)?;
         let window_info = cef::WindowInfo {
             runtime_style: cef::RuntimeStyle::ALLOY,
             bounds: cef::Rect {

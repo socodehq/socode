@@ -7,10 +7,16 @@
 //! Contexts are created once and reused; Chromium must never see two
 //! contexts on the same folder.
 //!
+//! A plugin's pages have an isolated profile too, and theirs is sealed: it
+//! reaches the plugin's own files and no network, whichever page, worker or
+//! part of Chromium asks (docs/native/plugins/security.md §9).
+//!
 //! An agent may also open a page in a throwaway profile: a request
 //! context with no folder, kept in memory until [`forget_profile`].
 
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
+
+use cef::*;
 
 /// Which profile a page browses with.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -29,7 +35,30 @@ impl Profile {
     pub fn for_project(path: &str) -> Self {
         Profile::Isolated(profile_id(path))
     }
+
+    /// The sealed profile of the pages of the plugin `key`
+    /// (`publisher.name`).
+    pub fn for_plugin(key: &str) -> Self {
+        Profile::Isolated(format!("{PLUGIN_PREFIX}{key}"))
+    }
+
+    /// The plugin whose sealed profile this is. A plugin's key always has a
+    /// dot and [`profile_id`] never does, so a project in a folder named
+    /// `plugin-x` is not taken for one.
+    fn plugin(&self) -> Option<&str> {
+        let Profile::Isolated(id) = self else {
+            return None;
+        };
+        id.strip_prefix(PLUGIN_PREFIX).filter(|k| k.contains('.'))
+    }
 }
+
+const PLUGIN_PREFIX: &str = "plugin-";
+
+/// A profile that must not be replaced by the global context could not be
+/// made.
+#[derive(Debug)]
+pub(crate) struct NotSealed;
 
 /// A stable folder name for a project's profile: the folder's name, for
 /// people looking in the cache, and a hash of the whole path, so that two
@@ -78,6 +107,83 @@ pub(crate) fn forget_all() {
     CONTEXTS.with(|c| c.borrow_mut().clear());
 }
 
+// Filters the requests no page's own handler sees: a shared or service
+// worker's, and those of a page made without its seal.
+wrap_request_context_handler! {
+    struct SealedContext {
+        origin: String,
+    }
+
+    impl RequestContextHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            _request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            Some(crate::dialogs::sealed_requests(self.origin.clone()))
+        }
+    }
+}
+
+/// Closes the ways out that are not requests, so no handler is asked: WebRTC,
+/// WebTransport, preconnects and DNS lookups. Everything goes to a proxy that
+/// does not exist (SOCKS 5, which also leaves names to the proxy), WebRTC may
+/// use nothing else, and Chromium predicts nothing.
+fn cut_network(context: &RequestContext) -> Result<(), String> {
+    let set = |name: &str, fill: &dyn Fn(&mut Value) -> i32| {
+        let mut value = value_create().ok_or("no value")?;
+        if fill(&mut value) == 0 {
+            return Err(format!("{name}: no value"));
+        }
+        // With storage: CEF fails the call when it has nowhere to write a
+        // reason.
+        let mut error = CefString::from("unknown error");
+        let done = context.set_preference(Some(&name.into()), Some(&mut value), Some(&mut error));
+        if done == 0 {
+            return Err(format!("{name}: {error}"));
+        }
+        Ok(())
+    };
+    set("proxy", &|value| {
+        let Some(mut proxy) = dictionary_value_create() else {
+            return 0;
+        };
+        for (key, text) in [
+            ("mode", "fixed_servers"),
+            ("server", "socks5://127.0.0.1:1"),
+            // Without this, addresses on this computer skip the proxy.
+            ("bypass_list", "<-loopback>"),
+        ] {
+            if proxy.set_string(Some(&key.into()), Some(&text.into())) == 0 {
+                return 0;
+            }
+        }
+        value.set_dictionary(Some(&mut proxy))
+    })?;
+    set("webrtc.ip_handling_policy", &|value| {
+        value.set_string(Some(&"disable_non_proxied_udp".into()))
+    })?;
+    // NetworkPredictionOptions::kDisabled
+    set("net.network_prediction_options", &|value| value.set_int(2))
+}
+
+/// [`request_context`] for something that sends requests: a plugin's profile
+/// that could not be made is an error, never the global context.
+pub(crate) fn context_or_refuse(
+    profile: &Profile,
+) -> Result<Option<cef::RequestContext>, NotSealed> {
+    let context = request_context(profile);
+    if context.is_none() && profile.plugin().is_some() {
+        return Err(NotSealed);
+    }
+    Ok(context)
+}
+
 /// The request context a page of `profile` is created with. `None` is the
 /// global context, which is the default profile.
 pub(crate) fn request_context(profile: &Profile) -> Option<cef::RequestContext> {
@@ -109,7 +215,16 @@ pub(crate) fn request_context(profile: &Profile) -> Option<cef::RequestContext> 
         persist_session_cookies: 1,
         ..Default::default()
     };
-    let context = cef::request_context_create_context(Some(&settings), None)?;
+    let mut handler = profile
+        .plugin()
+        .map(|key| SealedContext::new(format!("{}://{key}/", crate::extensions::PLUGIN_SCHEME)));
+    let context = cef::request_context_create_context(Some(&settings), handler.as_mut())?;
+    if handler.is_some()
+        && let Err(e) = cut_network(&context)
+    {
+        log::error!("browser: could not seal the profile {id}: {e}");
+        return None;
+    }
     crate::extensions::register_on(&context, profile);
     CONTEXTS.with(|c| c.borrow_mut().insert(key, context.clone()));
     Some(context)
@@ -152,6 +267,20 @@ mod tests {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-')
         );
+    }
+
+    #[test]
+    fn only_plugin_profiles_are_sealed() {
+        let plugin = Profile::for_plugin("socode.spreadsheet");
+        // Pinned: the id names a folder on disk.
+        assert_eq!(
+            plugin,
+            Profile::Isolated("plugin-socode.spreadsheet".into())
+        );
+        assert_eq!(plugin.plugin(), Some("socode.spreadsheet"));
+        assert_eq!(Profile::for_project("/Dev/plugin-a.b").plugin(), None);
+        assert_eq!(Profile::Isolated("user-profile-2".into()).plugin(), None);
+        assert_eq!(Profile::Default.plugin(), None);
     }
 
     #[test]
