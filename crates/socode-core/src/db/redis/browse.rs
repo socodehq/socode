@@ -103,7 +103,7 @@ impl Stats {
     /// Hits over lookups, 0–100; `None` before any lookup.
     pub fn hit_rate(&self) -> Option<f64> {
         let total = self.hits + self.misses;
-        (total > 0).then(|| self.hits as f64 / total as f64 * 100.)
+        (total > 0).then_some(self.hits as f64 / total as f64 * 100.)
     }
 }
 

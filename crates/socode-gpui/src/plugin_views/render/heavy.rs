@@ -38,10 +38,10 @@ use super::style;
 use crate::diff_view::{DiffEvent, DiffFile, DiffView};
 use crate::plugin_views::PluginView;
 use crate::plugin_views::streams::{self, Ended};
-use crate::syntax::{HighlightRequest, HighlightSpan};
+use crate::syntax::{HighlightRequest, KindSpan};
 use crate::terminal::Terminal;
 use crate::terminal::run::{Program, RunEvent};
-use crate::theme::{accent_color, content};
+use crate::theme::{accent_color, content, syntax_color};
 
 const LINE: f32 = 18.;
 const CODE_SIZE: f32 = 12.;
@@ -803,7 +803,7 @@ struct CodeState {
     seen: Option<CodeSeen>,
     hash: u64,
     lines: Rc<Vec<String>>,
-    spans: Option<Rc<Vec<Vec<HighlightSpan>>>>,
+    spans: Option<Rc<Vec<Vec<KindSpan>>>>,
     job: Option<Task<()>>,
     scroll: UniformListScrollHandle,
 }
@@ -995,7 +995,7 @@ fn code_view(
 struct CodeRows {
     path: String,
     lines: Rc<Vec<String>>,
-    spans: Option<Rc<Vec<Vec<HighlightSpan>>>>,
+    spans: Option<Rc<Vec<Vec<KindSpan>>>>,
     /// 1-based line numbers to mark.
     marked: Rc<HashSet<usize>>,
     gutter: Option<f32>,
@@ -1022,7 +1022,7 @@ fn code_row(rows: &CodeRows, i: usize, cx: &mut Context<PluginView>) -> AnyEleme
                         && text.is_char_boundary(s.range.start)
                         && text.is_char_boundary(s.range.end)
                 })
-                .map(|s| (s.range.clone(), color_run(rgb(s.color).into())))
+                .map(|s| (s.range.clone(), color_run(syntax_color(s.kind))))
                 .collect()
         })
         .unwrap_or_default();

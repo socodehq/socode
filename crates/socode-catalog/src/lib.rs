@@ -276,7 +276,7 @@ fn publish(
         out.write(&url, &bytes)?;
         Ok(url)
     };
-    let icon = manifest.icon.as_deref().map(&image).transpose()?;
+    let icon = manifest.icon.as_deref().map(image).transpose()?;
     let images = manifest
         .screenshots
         .iter()

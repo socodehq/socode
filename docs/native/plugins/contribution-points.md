@@ -128,7 +128,7 @@ without being rewritten, so re-enabling restores it.
 |---|---|
 | `themeVersion` | `1` |
 | `variants` | `dark`, `light` or both. A theme with one variant is offered only in that appearance; the app follows the system setting with the other variant from `default`. |
-| `app` | all five required: `surface`, `panel`, `solid`, `content`, `accent`, the fields of `settings::palettes::Palette` (`crates/socode-gpui/src/settings/palettes.rs`) |
+| `app` | all five required: `surface`, `panel`, `solid`, `content`, `accent`, the fields of `settings::palettes::Palette` (`crates/socode-gpui/src/settings/palettes.rs`). In light mode `surface` is the background of the window and its content, until the user moves the hue or saturation slider; in dark mode it sets the sliders. |
 | `syntax` | optional; when present, all eleven keys of `SYNTAX_KEYS` in `theme.rs` (`keyword`, `callable`, `string`, `type`, `tag`, `number`, `comment`, `property`, `meta`, `invalid`, `heading`). Missing → the `default` palette's syntax for that variant. |
 | `terminal` | optional; `foreground`, `background`, `cursor`, `selection` and `ansi` (exactly 16: black, red, green, yellow, blue, magenta, cyan, white, then the bright eight). Missing → derived from `app`. |
 | colors | `#rrggbb` or `#rrggbbaa` |
