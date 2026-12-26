@@ -34,19 +34,18 @@ editor, debugger, databases and browser as you, in one native window.
 
 | Feature | What you get |
 | --- | --- |
-| **11 agents, one window** | Claude Code, Codex, Cursor, Grok Build, OpenCode, Antigravity (Gemini), Pi, omp, fx, Hermes Agent and Devin |
-| **Agents use the IDE too** | Built-in MCP to set breakpoints, query data and test pages; you approve the risky steps |
-| **Databases** | PostgreSQL, MongoDB, SQLite and Redis, with row editing, query plans and tunnels |
-| **Full Chromium browser** | Shared with your agents, with separate users, passwords, passkeys and Chrome extensions |
+| **Multiple agents** | 11 agents: Claude Code, Codex, Cursor, Grok Build, OpenCode, Antigravity (Gemini), Pi, omp, fx, Hermes Agent and Devin |
+| **Built-in MCP** | Agents set breakpoints, query data and test pages; you approve the risky steps |
+| **Database client** | PostgreSQL, MongoDB, SQLite and Redis, with row editing, query plans and tunnels |
+| **Chromium browser** | Shared with your agents, with separate users, passwords, passkeys and Chrome extensions |
 | **Integrations** | GitHub, GitLab, Azure DevOps, Linear, Jira and monday.com in one inbox |
-| **Sprints and kanban** | Turn a monday.com, Linear, GitHub Projects or Jira card into a branch and a chat |
-| **Plugin network** | Official and community themes, editors, panels and agent tools, or build your own |
+| **Sprint board and kanban** | Turn a monday.com, Linear, GitHub Projects or Jira card into a branch and a chat |
+| **Plugins** | Official and community themes, editors, panels and agent tools, or build your own |
 | **Debugger** | Python, Go and Node.js |
-| **Truly native** | Rust + GPUI, with a native code editor |
-| **Many projects at once** | Splits, tabs and separate windows |
-| **Parallel work** | A Git worktree for each task |
+| **Native app** | Rust + GPUI, with a native code editor |
+| **Multiple projects** | Splits, tabs and separate windows |
+| **Git worktrees** | A separate branch and folder for each task |
 | **Sessions** | Resume from the terminal, fork any reply, undo any turn |
-| **Remote Control** | Continue a Claude Code conversation from your phone with `/rc` |
 | **Git** | Commit, review, history and 3-way merge |
 | **Mobile Emulator** | iOS and Android beside your code |
 | **API client** | Postman collections in your repo, with environments, scripts and cURL |
