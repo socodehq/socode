@@ -16,7 +16,7 @@ const MAX_SHOWN_CHARS: usize = 20_000;
 pub(super) struct PendingAsk {
     pub ask: Ask,
     /// The statement, formatted, one entry per line with its colours.
-    lines: Vec<(String, Vec<crate::syntax::HighlightSpan>)>,
+    lines: Vec<(String, Vec<crate::syntax::KindSpan>)>,
     cut: bool,
 }
 
@@ -268,27 +268,10 @@ impl Shell {
 
     /// The statement, formatted and coloured, in a scrolling code box.
     fn database_ask_statement(&self, pending: &PendingAsk) -> AnyElement {
-        let light = crate::theme::is_light();
         let rows = pending.lines.iter().map(|(line, spans)| {
-            let styles: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = if light {
-                // The highlighter's palette is a dark theme's.
-                Vec::new()
-            } else {
-                spans
-                    .iter()
-                    .map(|span| {
-                        (
-                            span.range.clone(),
-                            gpui::HighlightStyle {
-                                color: Some(gpui::rgb(span.color).into()),
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .collect()
-            };
             div().min_h(px(18.)).whitespace_nowrap().child(
-                gpui::StyledText::new(SharedString::from(line.clone())).with_highlights(styles),
+                gpui::StyledText::new(SharedString::from(line.clone()))
+                    .with_highlights(crate::syntax::styles(spans)),
             )
         });
         div()

@@ -104,8 +104,14 @@ pub(crate) fn configure_project(
     };
     let palette = crate::settings::palette(workspace_theme, light);
     let glass = window_glass(p, system_light);
+    // A plugin theme's light variant paints with its own surface; the saved
+    // tint is its dark one's.
+    let light_surface: Option<Hsla> = light
+        .then(|| crate::settings::palettes::plugin_light_surface(workspace_theme, hue, saturation))
+        .flatten()
+        .map(|surface| rgb(surface).into());
     // Both layouts derive their surface roles from the same saved settings.
-    let shell = gpui::hsla(
+    let shell = light_surface.unwrap_or(gpui::hsla(
         hue.min(360) as f32 / 360.,
         saturation.min(100) as f32 / 100.,
         if light {
@@ -118,14 +124,17 @@ pub(crate) fn configure_project(
         } else {
             1.
         },
-    );
+    ));
     let mut pane = shell;
     pane.a = if glass && p.body_glass { 0.28 } else { 1. };
     // The window already paints its glass tint. A glass content card reveals
     // that layer directly; adding another tint would hide the desktop twice.
-    // Solid content keeps its deeper dark tone or white light appearance.
+    // Solid content keeps its deeper dark tone or white light appearance; a
+    // plugin's light surface is the content's own background.
     let mut inset_pane = shell;
-    inset_pane.l = if light { 1. } else { shell.l * 0.45 };
+    if light_surface.is_none() {
+        inset_pane.l = if light { 1. } else { shell.l * 0.45 };
+    }
     inset_pane.a = if glass && p.body_glass { 0. } else { 1. };
     let custom = accent_color
         .filter(|s| s.len() == 7)
@@ -826,6 +835,122 @@ mod composer_tests {
         assert!(configure_project(&preferences, None, false, false));
         assert!(!tweening());
         assert_eq!(accent_color(), app_accent);
+    }
+
+    /// Themes as a plugin contributes them: a cream light variant beside a
+    /// blue-green dark one, and one without a light variant.
+    fn plugin_themes() {
+        use crate::settings::palettes::{Palette, PluginTheme, PluginVariant, set_plugin_themes};
+        let variant = |surface, content| {
+            Some(PluginVariant {
+                palette: Palette {
+                    surface,
+                    panel: surface,
+                    solid: surface,
+                    content,
+                    accent: 0x268bd2,
+                },
+                syntax: None,
+                ansi: None,
+            })
+        };
+        set_plugin_themes(vec![
+            PluginTheme {
+                id: "plugin:test/cream".into(),
+                label: "Cream".into(),
+                dark: variant(0x002b36, 0x839496),
+                light: variant(0xfdf6e3, 0x657b83),
+            },
+            PluginTheme {
+                id: "plugin:test/night".into(),
+                label: "Night".into(),
+                dark: variant(0x002b36, 0x839496),
+                light: None,
+            },
+        ]);
+    }
+
+    #[test]
+    fn a_plugins_light_variant_paints_its_own_surface() {
+        plugin_themes();
+        let cream: Hsla = rgb(0xfdf6e3).into();
+        // As saved before the light surface was used: the dark one's tint.
+        let mut preferences = crate::settings::Preferences {
+            theme: "light".into(),
+            workspace_theme: "plugin:test/cream".into(),
+            theme_hue: 192,
+            theme_saturation: 100,
+            theme_dark_lightness: 11,
+            ..Default::default()
+        };
+        configure(&preferences, false);
+        for fill in [shell_fill(), pane_fill(), inset_pane_fill()] {
+            assert_eq!(fill, cream);
+        }
+        // Picking it saves the same values.
+        let mut picked = crate::settings::Preferences::default();
+        picked.apply_workspace_theme("plugin:test/cream".into());
+        assert_eq!(picked.project_theme(), preferences.project_theme());
+
+        // The dark-mode slider leaves light mode alone; dark mode follows
+        // the sliders as ever.
+        preferences.theme_dark_lightness = 20;
+        configure(&preferences, false);
+        assert_eq!(shell_fill(), cream);
+        preferences.theme = "dark".into();
+        preferences.body_glass = false;
+        configure(&preferences, false);
+        let dark = shell_fill();
+        assert_eq!((dark.h, dark.s, dark.l), (192. / 360., 1., 0.2));
+        assert_eq!(inset_pane_fill().l, 0.2 * 0.45);
+
+        // A hue or saturation the user set wins over the theme's surface.
+        preferences.theme = "light".into();
+        preferences.theme_hue = 30;
+        configure(&preferences, false);
+        assert_eq!(shell_fill(), gpui::hsla(30. / 360., 1., 0.97, 1.));
+        assert_eq!(inset_pane_fill().l, 1.);
+    }
+
+    #[test]
+    fn themes_without_a_plugin_light_variant_keep_the_near_white_tint() {
+        plugin_themes();
+        for id in ["harbor", "dune", "default", "plugin:test/night"] {
+            let mut preferences = crate::settings::Preferences {
+                theme: "light".into(),
+                ..Default::default()
+            };
+            preferences.apply_workspace_theme(id.into());
+            configure(&preferences, false);
+            let tint = gpui::hsla(
+                preferences.theme_hue as f32 / 360.,
+                preferences.theme_saturation as f32 / 100.,
+                0.97,
+                1.,
+            );
+            assert_eq!(shell_fill(), tint, "{id}");
+            assert_eq!(inset_pane_fill().l, 1., "{id}");
+        }
+    }
+
+    #[test]
+    fn a_projects_own_plugin_theme_paints_its_light_surface() {
+        plugin_themes();
+        let preferences = crate::settings::Preferences {
+            theme: "light".into(),
+            ..Default::default()
+        };
+        let mut project = socode_core::project_appearance::ProjectTheme {
+            workspace_theme: "plugin:test/cream".into(),
+            hue: 192,
+            saturation: 100,
+            ..Default::default()
+        };
+        configure_project(&preferences, Some(&project), false, false);
+        assert_eq!(shell_fill(), rgb(0xfdf6e3).into());
+        project.saturation = 40;
+        configure_project(&preferences, Some(&project), false, false);
+        assert_eq!(shell_fill(), gpui::hsla(192. / 360., 0.4, 0.97, 1.));
     }
 
     #[test]
