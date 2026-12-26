@@ -115,8 +115,26 @@ impl Plan {
 
 /// Extended JSON from the shell into BSON.
 pub fn to_bson(value: &serde_json::Value) -> Result<Bson, DbError> {
-    Bson::try_from(value.clone())
-        .map_err(|e| DbError::plain(format!("Not a valid BSON value: {e}")))
+    let mut value = value.clone();
+    restore_ejson(&mut value)?;
+    Bson::try_from(value).map_err(|e| DbError::plain(format!("Not a valid BSON value: {e}")))
+}
+
+/// Puts what `EJSON.parse` was given in place of the object it made, which
+/// may have its fields in another order.
+fn restore_ejson(value: &mut serde_json::Value) -> Result<(), DbError> {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            if let (1, Some(Value::String(text))) = (map.len(), map.get("$socodeEjson")) {
+                *value = serde_json::from_str(text).map_err(|e| DbError::plain(e.to_string()))?;
+                return Ok(());
+            }
+            map.values_mut().try_for_each(restore_ejson)
+        }
+        Value::Array(items) => items.iter_mut().try_for_each(restore_ejson),
+        _ => Ok(()),
+    }
 }
 
 struct Job {

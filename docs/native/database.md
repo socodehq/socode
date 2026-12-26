@@ -1,15 +1,15 @@
 # Database
 
-The **Database** view (left menu) is a PostgreSQL and MongoDB client modelled
-on IntelliJ's Database tool: the data source tree on the left, SQL consoles at
+The **Database** view (left menu) is a PostgreSQL, MongoDB and SQLite client
+modelled on IntelliJ's Database tool: the data source tree on the left, SQL consoles at
 the top right and the result grid at the bottom right.
 
 ## Data sources
 
 - Add, edit, remove and **Test Connection** a data source from the tree. A new
   source is **read-only** by default (`default_transaction_read_only=on` for
-  PostgreSQL; MongoDB rejects write methods); turning that off is a deliberate
-  choice in the dialog.
+  PostgreSQL; MongoDB rejects write methods; a SQLite file is opened
+  read-only); turning that off is a deliberate choice in the dialog.
 - Fields: name, host, port, database, user, password (optionally saved in the
   keychain), read-only, color (for example red for production), comment, and
   under Advanced `application_name`, `statement_timeout` and `search_path`.
@@ -17,6 +17,10 @@ the top right and the result grid at the bottom right.
   columns, loaded when a node is expanded, with Refresh in each node's context
   menu. Introspection uses its own connection, so it never touches a console's
   transaction.
+- A **SQLite** source is a file: **Choose…** picks one, **New…** makes an empty
+  database (a file that exists is never replaced), and there is no host, user,
+  password or tunnel. Connecting never creates a file. An encrypted file does
+  not open. Attached files show as schemas beside `main`.
 
 ## Consoles and results
 
@@ -31,6 +35,22 @@ the top right and the result grid at the bottom right.
   consoles: the `CREATE` script with columns, constraints, indexes and
   triggers. Names are links once the source is connected. A name several
   schemas have is taken from the source's `search_path`, then from `public`.
+  It works the same in a SQLite console, and in a MongoDB console on a
+  collection's name (`db.orders`, `getCollection("orders")`,
+  `from: "orders"`), which opens the calls that make it again, with its
+  validator and indexes.
+- **Parameters** in a statement are asked for before it runs, and the values
+  are remembered: `$1`, `:name` in PostgreSQL; `?`, `?1`, `:name`, `@name`,
+  `$name` in SQLite; `{{name}}` in MongoDB, where `$name` is an operator. A
+  value is written as the console's language has it (`'text'`, `"text"`, 42).
+- **Explain** shows the plan as a tree, and **Analyze** runs the statement and
+  adds what was measured. Only the columns the server fills are drawn:
+  MongoDB estimates no costs, and SQLite gives neither costs nor times per
+  step, only the whole statement's time and rows. Analyze takes only
+  statements that read, except in MongoDB, whose explain never applies a write.
+- **Export** writes CSV, TSV, JSON, Markdown and inserts: `INSERT` statements,
+  or `insertOne` calls for MongoDB. Every row of a SQLite or MongoDB result is
+  exported with its stored types.
 - The grid shows up to the chosen row limit (100, 500, 1000 or 5000; 500 by
   default) and says when there is more. `NULL` is shown dimmed, numbers are
   right-aligned, double-click or `Space` previews a cell (JSON pretty-printed).
@@ -53,9 +73,11 @@ the top right and the result grid at the bottom right.
 
 ## Editing rows
 
-A PostgreSQL result can be edited in the grid when the data source is "Read &
-write", every column comes from one table and the result shows the table's
-whole primary key. Nothing is written until **Submit**; until then the changes
+A PostgreSQL or SQLite result can be edited in the grid when the data source is
+not read-only, every column comes from one table and the result shows the
+table's whole primary key; a MongoDB result when it holds documents as they are
+stored, with their `_id` (see [MongoDB](#mongodb) and [SQLite](#sqlite) for
+what differs). Nothing is written until **Submit**; until then the changes
 are staged on the result, and running, paging, sorting or closing the console
 is refused while any result tab holds some.
 
@@ -109,18 +131,59 @@ is refused while any result tab holds some.
   the console; such a tab can be closed, and edited like any other.
 - **Go to row in table…** in the cell menu does the same without a foreign
   key, for any cell that is not NULL and any result, also on read-only
-  sources. It lists the tables and views (type to filter; the arrows, `Enter`
+  sources. In MongoDB the value is matched in every type it can be read as. It lists the tables and views (type to filter; the arrows, `Enter`
   and `Esc` work) and opens the row whose primary key holds the cell's value.
   When the table has no primary key or one of several columns, it asks for
   the column to match. An error, such as text looked for in a number column,
   is shown as a notice and leaves an open transaction as it was.
 - **Copy row as** in the cell menu puts every row the selection touches on
-  the clipboard as **SQL INSERT**, **SQL UPDATE**, **JSON**, **CSV**, **TSV**
+  the clipboard as **SQL INSERT**, **SQL UPDATE** (MongoDB: **insertOne**,
+  **updateOne**), **JSON**, **CSV**, **TSV**
   or **Markdown**, with staged values as the grid shows them. The statements
   need a result that comes from one table and name the columns that can be
   written; the other formats work for any result and hold all its columns.
   One row as JSON is an object, several are an array. CSV, TSV and Markdown
   start with the column names. All of it works on read-only sources as well.
+
+### SQLite
+
+- A table without a primary key can be edited when the result shows its
+  `rowid` (`select rowid, * from log`). The rows of a `UNION`, `INTERSECT` or
+  `EXCEPT` cannot.
+- SQLite stores a type per value, and the grid shows text. A column holding
+  something its text does not say exactly (a blob over 4 KB, text that is not
+  UTF-8, text that reads like a number in a column that takes both) is not
+  edited and not compared; the rest of the row still is. Undoing a delete
+  restores such values exactly.
+- `CHECK (status IN ('new', 'sent'))` makes a column's values a list to pick
+  from. **Set DEFAULT** writes the column's default expression.
+- SQLite has no routines or sequences, so the tree shows none.
+
+### MongoDB
+
+- The rows of a `find`, a `findOne` or an `aggregate` whose stages only filter,
+  sort, skip and limit can be edited; a view's, a time series collection's and
+  grouped or projected documents' cannot. Fields whose names hold a dot or
+  start with `$` are not edited.
+- A value keeps the BSON type it had, and a field that held nothing takes the
+  type it mostly has in the collection: `5` typed over a `NumberLong` stays a
+  long. Text that is no value of that type is refused by the shell, not stored
+  as a string. A type can be named: `NumberDecimal("1.50")`, `ISODate("…")`.
+- **Remove field**, in place of Set DEFAULT, takes the field out of the
+  document. A missing field and `null` both show as NULL; an undo restores
+  which of the two it was.
+- **Submit** runs in one transaction on a replica set or a sharded cluster. A
+  standalone server has none: every document is checked before the first
+  write, and when a later one fails the earlier ones are taken back in reverse.
+  If that fails too, the panel says that some changes were saved. A
+  transaction opened in the console with a session is not joined.
+- MongoDB has no foreign keys. A field leads to another document when it is a
+  `DBRef`, or when its name says which collection its value is an `_id` of
+  (`owner_id` and `ownerId` lead to `owners`, and so does an `owner` that holds
+  an ObjectId).
+- It has no routines or sequences either.
+
+### Keys
 
 | Shortcut (grid focused) | Action |
 |---|---|
@@ -175,7 +238,8 @@ the project's sources whose agent access is not Off. Its tools are
 `db_list_sources`, `db_list_databases`, `db_list_schemas`, `db_list_tables`,
 `db_describe_table`, `db_search`, `db_query`, `db_explain` and `db_execute`.
 Reads always run read-only, one statement at a time, limited in rows, time and
-size. `db_execute` works only on **Read & write** sources.
+size. `db_execute` works only on **Read & write** sources. A SQLite source gives
+agents its one file: another `database` and `ATTACH` are refused.
 
 SOCode asks the user itself, in a dialog over the window, whatever the
 session's permission mode (Full access included):

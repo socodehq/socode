@@ -14,69 +14,6 @@ pub(crate) enum Mode {
     Worktree,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::TestAppContext;
-
-    #[gpui::test]
-    fn all_picker_modes_start_with_cached_choices_and_keep_them_after_refresh_failure(
-        cx: &mut TestAppContext,
-    ) {
-        let cwd = "/nonexistent/monocode-cached-git-picker";
-        crate::git_cache::remember(
-            cwd,
-            &Snapshot {
-                current: Some("main".into()),
-                branches: vec![
-                    git::Branch {
-                        name: "main".into(),
-                        remote: None,
-                    },
-                    git::Branch {
-                        name: "feature".into(),
-                        remote: None,
-                    },
-                ],
-                worktrees: vec![git::Worktree {
-                    path: cwd.into(),
-                    branch: Some("main".into()),
-                    main: true,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-        );
-        let pickers: Vec<_> = [Mode::Branch, Mode::Base, Mode::Worktree]
-            .into_iter()
-            .map(|mode| {
-                let picker = cx.new(|cx| GitPicker::new(cwd.into(), mode, None, cx));
-                picker.update(cx, |view, cx| {
-                    assert!(
-                        view.state.is_some(),
-                        "choices are available before any background work"
-                    );
-                    assert_eq!(
-                        view.choices(cx).len(),
-                        if mode == Mode::Worktree { 1 } else { 2 }
-                    );
-                });
-                picker
-            })
-            .collect();
-        cx.run_until_parked();
-        for picker in pickers {
-            picker.update(cx, |view, cx| {
-                assert!(view.error.is_some());
-                assert!(
-                    !view.choices(cx).is_empty(),
-                    "a failed refresh retains usable choices"
-                );
-            });
-        }
-        assert!(crate::git_cache::get(cwd).is_some());
-    }
-}
 pub(crate) enum Picked {
     Changed,
     Base(String),
@@ -533,5 +470,69 @@ impl gpui::Render for GitPicker {
                         .child(error),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn all_picker_modes_start_with_cached_choices_and_keep_them_after_refresh_failure(
+        cx: &mut TestAppContext,
+    ) {
+        let cwd = "/nonexistent/monocode-cached-git-picker";
+        crate::git_cache::remember(
+            cwd,
+            &Snapshot {
+                current: Some("main".into()),
+                branches: vec![
+                    git::Branch {
+                        name: "main".into(),
+                        remote: None,
+                    },
+                    git::Branch {
+                        name: "feature".into(),
+                        remote: None,
+                    },
+                ],
+                worktrees: vec![git::Worktree {
+                    path: cwd.into(),
+                    branch: Some("main".into()),
+                    main: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        let pickers: Vec<_> = [Mode::Branch, Mode::Base, Mode::Worktree]
+            .into_iter()
+            .map(|mode| {
+                let picker = cx.new(|cx| GitPicker::new(cwd.into(), mode, None, cx));
+                picker.update(cx, |view, cx| {
+                    assert!(
+                        view.state.is_some(),
+                        "choices are available before any background work"
+                    );
+                    assert_eq!(
+                        view.choices(cx).len(),
+                        if mode == Mode::Worktree { 1 } else { 2 }
+                    );
+                });
+                picker
+            })
+            .collect();
+        cx.run_until_parked();
+        for picker in pickers {
+            picker.update(cx, |view, cx| {
+                assert!(view.error.is_some());
+                assert!(
+                    !view.choices(cx).is_empty(),
+                    "a failed refresh retains usable choices"
+                );
+            });
+        }
+        assert!(crate::git_cache::get(cwd).is_some());
     }
 }

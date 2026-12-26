@@ -474,7 +474,7 @@ impl CMTime {
     fn seconds(self) -> Option<f64> {
         // kCMTimeFlags_Valid
         (self.flags & 1 == 1 && self.timescale > 0)
-            .then(|| self.value as f64 / self.timescale as f64)
+            .then_some(self.value as f64 / self.timescale as f64)
     }
 }
 

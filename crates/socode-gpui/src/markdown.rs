@@ -993,18 +993,8 @@ pub(crate) fn code_lines_selected(
             let line = &fence.code[fence.lines[ix].clone()];
             let styles = highlighted
                 .and_then(|h| h.lines.get(ix))
-                .into_iter()
-                .flatten()
-                .map(|span| {
-                    (
-                        span.range.clone(),
-                        HighlightStyle {
-                            color: Some(rgb(span.color).into()),
-                            ..Default::default()
-                        },
-                    )
-                })
-                .collect();
+                .map(|spans| crate::syntax::styles(spans))
+                .unwrap_or_default();
             // A find's match is counted across the lines of the row.
             let (styles, passed) = mark_styles_counted(line, styles, marks);
             marks = marks.map(|marks| marks.after(passed));
@@ -1028,6 +1018,7 @@ pub(crate) fn code_lines_selected(
                 .min_w_full()
                 .line_height(px(20.))
                 .text_size(px(12.))
+                .text_color(content(1.))
                 .font_family(crate::fonts::mono())
                 .when(fence.numbered, |d| {
                     d.child(
@@ -1191,8 +1182,7 @@ mod fence_highlight_tests {
             .unwrap();
             assert_eq!(result.lines.len(), 2);
             for line in result.lines {
-                assert!(!line.is_empty());
-                assert!(line.iter().all(|span| span.color == 0xD4D4D4));
+                assert!(line.is_empty(), "prose keeps the text colour");
             }
         }
         assert_eq!(Fence::new("javascript", source).language, "javascript");

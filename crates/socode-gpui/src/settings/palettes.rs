@@ -280,6 +280,29 @@ fn plugin_theme<T>(id: &str, read: impl FnOnce(&PluginTheme) -> T) -> Option<T> 
     themes.iter().find(|t| t.id == id).map(read)
 }
 
+/// The hue, saturation and dark-mode lightness settings that picking a theme
+/// sets: its dark surface, as the Color sliders spell it.
+pub(crate) fn theme_tint(id: &str) -> (u32, u32, u32) {
+    let color: gpui::Hsla = gpui::rgb(palette(id, false).surface).into();
+    (
+        (color.h * 360.).round() as u32,
+        (color.s * 100.).round() as u32,
+        ((color.l * 100.).round() as u32).min(30),
+    )
+}
+
+/// The surface a plugin theme's light variant paints the window with. `None`
+/// for built-in themes, for a theme without a light variant, and once the
+/// user moved the hue or saturation away from what picking the theme set:
+/// those keep the near-white tint the sliders describe.
+pub(crate) fn plugin_light_surface(id: &str, hue: u32, saturation: u32) -> Option<u32> {
+    let surface = plugin_theme(id, |t| t.light.as_ref().map(|v| v.palette.surface)).flatten()?;
+    let (own_hue, own_saturation, _) = theme_tint(id);
+    // Without saturation the hue changes nothing on screen.
+    let untouched = saturation == own_saturation && (hue == own_hue || saturation == 0);
+    untouched.then_some(surface)
+}
+
 /// The syntax colors of a plugin theme's variant, when it has them.
 pub(crate) fn plugin_syntax(id: &str, light: bool) -> Option<[u32; 11]> {
     plugin_theme(id, |t| t.variant(light).and_then(|v| v.syntax)).flatten()

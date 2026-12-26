@@ -65,7 +65,17 @@
   ObjectId.createFromTime = (seconds) => new ObjectId(hex(Math.floor(seconds), 8) + "0".repeat(16));
 
   function ISODate(text) {
-    const date = text === undefined ? new Date() : new Date(text);
+    // Only ISO dates: JavaScript would read "5" as a year. Without a time
+    // zone it is UTC, as in mongosh.
+    const iso = /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?)\s*(Z|[+-]\d\d:?\d\d)?)?$/i;
+    let source = text;
+    if (typeof text === "string") {
+      const parts = iso.exec(text.trim());
+      if (!parts) fail(`ISODate(): ${JSON.stringify(text)} is not a date`);
+      const zone = (parts[3] || "Z").replace(/^([+-]\d\d):?(\d\d)$/, "$1:$2").toUpperCase();
+      source = `${parts[1]}T${parts[2] || "00:00"}${zone}`;
+    }
+    const date = source === undefined ? new Date() : new Date(source);
     if (isNaN(date.getTime())) fail(`ISODate(): ${JSON.stringify(text)} is not a date`);
     return date;
   }
@@ -93,11 +103,15 @@
     return tagged({ $numberInt: n }, `Int32(${n})`);
   };
   const NumberDecimal = (v = "0") => {
-    const n = String(v);
+    const n = String(v).trim();
+    if (!/^[+-]?(\d+\.?\d*(e[+-]?\d+)?|\.\d+(e[+-]?\d+)?|inf(inity)?|nan)$/i.test(n)) {
+      fail("NumberDecimal() takes a number");
+    }
     return tagged({ $numberDecimal: n }, `Decimal128("${n}")`);
   };
   const Double = (v = 0) => {
-    const n = Number(v);
+    const n = typeof v === "string" && v.trim() === "" ? NaN : Number(v);
+    if (Number.isNaN(n) && !["NaN", "undefined"].includes(String(v))) fail("Double() takes a number");
     const text = Number.isFinite(n) ? String(n) : n > 0 ? "Infinity" : n < 0 ? "-Infinity" : "NaN";
     const json = Number.isInteger(n) && Math.abs(n) < 1e21 ? `${text}.0` : text;
     return tagged({ $numberDouble: json }, `Double(${text})`);
@@ -120,6 +134,23 @@
   };
   const MinKey = () => tagged({ $minKey: 1 }, "MinKey()");
   const MaxKey = () => tagged({ $maxKey: 1 }, "MaxKey()");
+
+  const BSONRegExp = (pattern, options = "") =>
+    tagged({ $regularExpression: { pattern: String(pattern), options: String(options) } }, `/${pattern}/${options}`);
+  const Code = (code, scope) =>
+    tagged(scope === undefined ? { $code: String(code) } : { $code: String(code), $scope: scope }, `Code(${JSON.stringify(String(code))})`);
+  const BSONSymbol = (text) => tagged({ $symbol: String(text) }, String(text));
+  const DBRef = (collection, id, db) => ({ $ref: collection, $id: id, ...(db === undefined ? {} : { $db: db }) });
+  // Extended JSON. The object keeps its text for the server: JavaScript
+  // moves fields named by a number (`{ b: 1, "2": 2 }`) to the front.
+  const EJSON = {
+    parse: (text) => {
+      const value = JSON.parse(text);
+      if (value === null || typeof value !== "object") return value;
+      return Object.defineProperty(value, "toJSON", { value: () => ({ $socodeEjson: String(text) }) });
+    },
+    stringify: (value, ...rest) => JSON.stringify(value, ...rest),
+  };
 
   // Dates and regular expressions keep their BSON type.
   Object.defineProperty(Date.prototype, "toJSON", {
@@ -301,7 +332,7 @@
 
   Object.assign(global, {
     ObjectId, ISODate, NumberLong, NumberInt, NumberDecimal, Double, Timestamp, BinData, UUID,
-    MinKey, MaxKey,
+    MinKey, MaxKey, BSONRegExp, Code, BSONSymbol, DBRef, EJSON,
     Long: NumberLong, Int32: NumberInt, Decimal128: NumberDecimal,
     print, printjson, console: { log: print, info: print, warn: print, error: print },
   });

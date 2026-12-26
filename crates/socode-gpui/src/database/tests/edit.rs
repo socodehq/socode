@@ -56,6 +56,7 @@ fn items() -> EditTarget {
                 on_update: None,
             }],
         },
+        ..EditTarget::default()
     }
 }
 
@@ -482,7 +483,7 @@ fn applied(rows: Vec<Vec<Option<String>>>) -> Applied {
     let names: Vec<String> = COLUMNS.iter().map(|c| (*c).to_owned()).collect();
     Applied {
         rows: rows.into_iter().map(|row| (names.clone(), row)).collect(),
-        in_transaction: false,
+        ..Applied::default()
     }
 }
 
@@ -500,9 +501,7 @@ fn a_submit_shows_what_was_stored_and_can_be_undone(cx: &mut TestAppContext) {
             let failed = WriteError {
                 at: Some(1),
                 matched: Some(0),
-                message: String::new(),
-                detail: None,
-                hint: None,
+                ..WriteError::default()
             };
             view.finish_submit(0, batch, Some(Err(failed)), cx);
             assert_eq!(view.consoles[0].staged.failed, Some(0));
@@ -1141,7 +1140,7 @@ fn a_refused_submit_is_explained_under_the_strip(cx: &mut TestAppContext) {
                 matched: None,
                 message: "update or delete on table \"items\" violates a constraint".into(),
                 detail: Some("Key (id)=(3) is still referenced from table \"uses\".".into()),
-                hint: None,
+                ..WriteError::default()
             };
             view.finish_submit(0, batch, Some(Err(refused)), cx);
         })

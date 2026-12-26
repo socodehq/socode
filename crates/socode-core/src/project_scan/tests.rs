@@ -549,3 +549,45 @@ fn print_scan() {
         started.elapsed()
     );
 }
+
+#[test]
+fn sqlite_files_the_project_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "api/prisma/dev.db", "");
+    write(
+        root,
+        "api/.env",
+        "DATABASE_URL=\"file:./dev.db\"\nICON=file:./logo.png\n",
+    );
+    write(root, "app/db.sqlite3", "");
+    write(
+        root,
+        "app/.env",
+        "A=sqlite:///db.sqlite3\nB=sqlite+aiosqlite:///./db.sqlite3\n",
+    );
+    write(
+        root,
+        "app/.env.local",
+        "C=sqlite:///missing.db\nD=sqlite://:memory:\n",
+    );
+    write(root, "php/database/database.sqlite", "");
+    write(root, "php/.env", "DB_CONNECTION=sqlite\n");
+    let found = scan_of(root).databases;
+    let shown: Vec<(&str, &str)> = (found.iter())
+        .map(|f| (f.source.name.as_str(), f.origin.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("dev", "api/.env · DATABASE_URL"),
+            ("db", "app/.env · A"),
+            ("database", "php/.env · DB_CONNECTION"),
+        ]
+    );
+    assert!(found
+        .iter()
+        .all(|f| f.source.kind == DbKind::Sqlite && f.missing.is_empty()));
+    let file = root.join("api/prisma/dev.db");
+    assert_eq!(found[0].source.database, file.to_string_lossy());
+}

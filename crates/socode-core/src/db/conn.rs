@@ -2,9 +2,10 @@
 //! dispatches to the server's kind. [`PgConnection`] runs PostgreSQL
 //! statements over the simple query protocol: the server sends every value as
 //! text, so no per-type decoding is needed and any column type (json, arrays,
-//! enums, ranges…) just works. MongoDB lives in [`super::mongo`], Redis in
-//! [`super::redis`].
+//! enums, ranges…) just works. MongoDB lives in [`super::mongo`], SQLite in
+//! [`super::sqlite`], Redis in [`super::redis`].
 
+use super::edit::{Applied, EditTarget, WriteError};
 use super::introspect::{
     CatalogEntry, ColumnInfo, SchemaObjects, TableDetails, TableInfo, TableKind,
 };
@@ -12,6 +13,7 @@ use super::mongo::MongoConnection;
 use super::redis::RedisConnection;
 use super::runtime::runtime;
 use super::source::{DataSource, DbKind};
+use super::sqlite::SqliteConnection;
 use futures_util::StreamExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -333,11 +335,12 @@ impl PgConnection {
     }
 }
 
-/// A connection to a data source of either kind.
+/// A connection to a data source of any kind.
 pub enum Connection {
     Postgres(PgConnection),
     Mongo(MongoConnection),
     Redis(RedisConnection),
+    Sqlite(SqliteConnection),
 }
 
 fn postgres_only(what: &str) -> DbError {
@@ -386,6 +389,7 @@ impl Connection {
             DbKind::Postgres => Self::Postgres(PgConnection::connect(source, password).await?),
             DbKind::MongoDb => Self::Mongo(MongoConnection::connect(source, password).await?),
             DbKind::Redis => Self::Redis(RedisConnection::connect(source, password).await?),
+            DbKind::Sqlite => Self::Sqlite(SqliteConnection::connect(source).await?),
         })
     }
 
@@ -394,6 +398,7 @@ impl Connection {
             Self::Postgres(_) => DbKind::Postgres,
             Self::Mongo(_) => DbKind::MongoDb,
             Self::Redis(_) => DbKind::Redis,
+            Self::Sqlite(_) => DbKind::Sqlite,
         }
     }
 
@@ -402,6 +407,7 @@ impl Connection {
             Self::Postgres(c) => c.is_closed(),
             Self::Mongo(c) => c.is_closed(),
             Self::Redis(c) => c.is_closed(),
+            Self::Sqlite(c) => c.is_closed(),
         }
     }
 
@@ -411,6 +417,7 @@ impl Connection {
             Self::Postgres(c) => c.cancel(),
             Self::Mongo(c) => c.cancel(),
             Self::Redis(c) => c.cancel(),
+            Self::Sqlite(c) => c.cancel(),
         }
     }
 
@@ -421,6 +428,7 @@ impl Connection {
             Self::Postgres(c) => c.execute(statement, max_rows).await,
             Self::Mongo(c) => c.execute(statement, max_rows).await,
             Self::Redis(c) => c.execute(statement, max_rows).await,
+            Self::Sqlite(c) => c.execute(statement, max_rows).await,
         }
     }
 
@@ -436,6 +444,7 @@ impl Connection {
             Self::Postgres(c) => c.export(statement, path, format, options).await,
             Self::Mongo(c) => c.export(statement, path, format, options).await,
             Self::Redis(c) => c.export(statement, path, format, options).await,
+            Self::Sqlite(c) => c.export(statement, path, format, options).await,
         }
     }
 
@@ -451,6 +460,7 @@ impl Connection {
             }
             Self::Mongo(c) => c.version().await,
             Self::Redis(c) => c.version().await,
+            Self::Sqlite(c) => c.version().await,
         }
     }
 
@@ -472,12 +482,14 @@ impl Connection {
                     .join("\n"))
             }
             Self::Mongo(c) => c.explain(statement, analyze).await,
+            Self::Sqlite(c) => Ok(c.explain_plan(statement, analyze).await?.text()),
             Self::Redis(_) => Err(not_for_redis("A plan")),
         }
     }
 
-    /// The plan of `statement` as a tree, from `EXPLAIN (FORMAT JSON)`.
-    /// `analyze` runs it and adds buffers. PostgreSQL only.
+    /// The plan of `statement` as a tree: `EXPLAIN (FORMAT JSON)`, SQLite's
+    /// `EXPLAIN QUERY PLAN`, or MongoDB's winning plan. `analyze` runs it
+    /// and adds what it measured.
     pub async fn explain_plan(
         &self,
         statement: &str,
@@ -498,9 +510,9 @@ impl Connection {
                     .join("\n");
                 super::plan::Plan::parse(&json).map_err(DbError::plain)
             }
-            Self::Mongo(_) | Self::Redis(_) => {
-                Err(DbError::plain("A plan tree is only made for PostgreSQL"))
-            }
+            Self::Mongo(c) => c.explain_plan(statement, analyze).await,
+            Self::Sqlite(c) => c.explain_plan(statement, analyze).await,
+            Self::Redis(_) => Err(not_for_redis("A plan")),
         }
     }
 
@@ -508,6 +520,7 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.catalog().await,
             Self::Mongo(c) => c.catalog().await,
+            Self::Sqlite(c) => c.catalog().await,
             // Completion reads the keys the tree has scanned instead.
             Self::Redis(_) => Ok(Vec::new()),
         }
@@ -520,6 +533,7 @@ impl Connection {
             Self::Postgres(c) => c.schemas(system).await,
             Self::Mongo(c) => c.databases(system).await,
             Self::Redis(c) => c.database_names(system).await,
+            Self::Sqlite(c) => c.schemas(system).await,
         }
     }
 
@@ -528,30 +542,31 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.tables(schema).await,
             Self::Mongo(c) => c.collections(schema).await,
+            Self::Sqlite(c) => c.tables(schema).await,
             // Keys are scanned by the tree (`RedisConnection::scan`).
             Self::Redis(_) => Ok(Vec::new()),
         }
     }
 
-    /// Routines and sequences; MongoDB has none.
+    /// Routines and sequences; only PostgreSQL has them.
     pub async fn schema_objects(&self, schema: &str) -> Result<SchemaObjects, DbError> {
         match self {
             Self::Postgres(c) => c.schema_objects(schema).await,
-            Self::Mongo(_) | Self::Redis(_) => Ok(SchemaObjects::default()),
+            Self::Mongo(_) | Self::Sqlite(_) | Self::Redis(_) => Ok(SchemaObjects::default()),
         }
     }
 
     pub async fn routine_ddl(&self, oid: &str) -> Result<String, DbError> {
         match self {
             Self::Postgres(c) => c.routine_ddl(oid).await,
-            Self::Mongo(_) | Self::Redis(_) => Err(postgres_only("A routine")),
+            Self::Mongo(_) | Self::Sqlite(_) | Self::Redis(_) => Err(postgres_only("A routine")),
         }
     }
 
     pub async fn sequence_ddl(&self, schema: &str, name: &str) -> Result<String, DbError> {
         match self {
             Self::Postgres(c) => c.sequence_ddl(schema, name).await,
-            Self::Mongo(_) | Self::Redis(_) => Err(postgres_only("A sequence")),
+            Self::Mongo(_) | Self::Sqlite(_) | Self::Redis(_) => Err(postgres_only("A sequence")),
         }
     }
 
@@ -561,6 +576,7 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.table_details(schema, table).await,
             Self::Mongo(c) => c.collection_details(schema, table).await,
+            Self::Sqlite(c) => c.table_details(schema, table).await,
             Self::Redis(_) => Ok(TableDetails::default()),
         }
     }
@@ -571,6 +587,7 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.ddl(schema, table, kind).await,
             Self::Mongo(c) => c.collection_script(schema, table).await,
+            Self::Sqlite(c) => c.ddl(schema, table).await,
             Self::Redis(_) => Err(not_for_redis("A creation script")),
         }
     }
@@ -580,7 +597,52 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.columns(schema, table).await,
             Self::Mongo(c) => c.fields(schema, table).await,
+            Self::Sqlite(c) => c.columns(schema, table).await,
             Self::Redis(_) => Ok(Vec::new()),
+        }
+    }
+
+    /// The columns of `statement`'s result that hold booleans, and the table
+    /// its rows can be written back to (looked up only when `writable`), or
+    /// why they cannot. SQLite and MongoDB answer for the statement that ran
+    /// last, from what it returned.
+    pub async fn describe_result(
+        &self,
+        statement: &str,
+        writable: bool,
+    ) -> (Vec<usize>, Result<EditTarget, &'static str>) {
+        match self {
+            Self::Postgres(c) => c.describe_result(statement, writable).await,
+            Self::Mongo(_) | Self::Sqlite(_) if !writable => {
+                (Vec::new(), Err("Read-only data source"))
+            }
+            Self::Mongo(c) => (Vec::new(), c.edit_target(statement).await),
+            Self::Sqlite(c) => (Vec::new(), c.edit_target(statement).await),
+            Self::Redis(_) => (Vec::new(), Err("Redis results are not edited here")),
+        }
+    }
+
+    /// Runs what an [`EditTarget`] wrote, all or nothing; each statement must
+    /// change exactly one row.
+    pub async fn write_statements(&self, statements: &[String]) -> Result<Applied, WriteError> {
+        match self {
+            Self::Postgres(c) => c.write_statements(statements).await,
+            Self::Mongo(c) => c.write_statements(statements).await,
+            Self::Sqlite(c) => c.write_statements(statements).await,
+            Self::Redis(_) => Err(WriteError {
+                message: "Redis results are not edited here".into(),
+                ..WriteError::default()
+            }),
+        }
+    }
+
+    /// Runs a statement the user did not type. When it fails inside the
+    /// user's open transaction, that transaction goes on as it was.
+    pub async fn look_up(&self, statement: &str, max_rows: usize) -> Result<QueryResult, DbError> {
+        match self {
+            Self::Postgres(c) => c.look_up(statement, max_rows).await,
+            // A failed read ends no transaction here.
+            _ => self.execute(statement, max_rows).await,
         }
     }
 

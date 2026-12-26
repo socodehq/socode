@@ -1,7 +1,8 @@
 //! What a statement would do, from its text alone: whether it writes, and
 //! whether it is the kind of write that is easy to regret (no `WHERE`).
 
-use super::lexer::{lex, Kind};
+use super::lexer::{lex, lex_for, Kind, Token};
+use super::source::DbKind;
 
 /// Statements that only read.
 const READ_VERBS: [&str; 9] = [
@@ -74,10 +75,94 @@ pub fn classify(statement: &str) -> Impact {
     Impact { writes, sweeping }
 }
 
+/// [`classify`] for SQLite, whose `PRAGMA`, `ATTACH` and `REPLACE` have no
+/// PostgreSQL counterpart.
+pub fn classify_sqlite(statement: &str) -> Impact {
+    let tokens = lex_for(DbKind::Sqlite, statement).tokens;
+    let words: Vec<&str> = (tokens.iter())
+        .filter(|t| t.kind == Kind::Word)
+        .map(|t| t.upper.as_str())
+        .collect();
+    let first = (tokens.iter().find(|t| t.text != "(")).map_or("", |t| t.upper.as_str());
+    let writes = match first {
+        "" | "SELECT" | "VALUES" | "EXPLAIN" | "BEGIN" | "COMMIT" | "END" | "ROLLBACK"
+        | "SAVEPOINT" | "RELEASE" | "ATTACH" | "DETACH" => false,
+        // `replace(` is a function, `REPLACE INTO` a statement.
+        "WITH" => words
+            .iter()
+            .any(|w| matches!(*w, "INSERT" | "UPDATE" | "DELETE" | "INTO")),
+        "PRAGMA" => pragma_writes(&tokens),
+        _ => true,
+    };
+    let sweeping = match first {
+        "UPDATE" | "DELETE" => !words.contains(&"WHERE"),
+        "DROP" => true,
+        "ALTER" => words.contains(&"DROP"),
+        _ => false,
+    };
+    Impact { writes, sweeping }
+}
+
+/// Settings of the connection alone, and pragmas that only look; what a
+/// pragma stores in the file (`user_version = 3`) is a write.
+fn pragma_writes(tokens: &[Token]) -> bool {
+    const HARMLESS: [&str; 24] = [
+        "TABLE_INFO",
+        "TABLE_XINFO",
+        "TABLE_LIST",
+        "INDEX_LIST",
+        "INDEX_INFO",
+        "INDEX_XINFO",
+        "FOREIGN_KEY_LIST",
+        "FOREIGN_KEY_CHECK",
+        "INTEGRITY_CHECK",
+        "QUICK_CHECK",
+        "FOREIGN_KEYS",
+        "BUSY_TIMEOUT",
+        "CACHE_SIZE",
+        "CASE_SENSITIVE_LIKE",
+        "DEFER_FOREIGN_KEYS",
+        "MMAP_SIZE",
+        "QUERY_ONLY",
+        "READ_UNCOMMITTED",
+        "RECURSIVE_TRIGGERS",
+        "REVERSE_UNORDERED_SELECTS",
+        "SYNCHRONOUS",
+        "TEMP_STORE",
+        "THREADS",
+        "TRUSTED_SCHEMA",
+    ];
+    // `PRAGMA schema.name`.
+    let name = match tokens.get(2) {
+        Some(dot) if dot.text == "." => tokens.get(3),
+        _ => tokens.get(1),
+    };
+    let Some(name) = name.map(|t| t.upper.as_str()) else {
+        return false;
+    };
+    let given = tokens.iter().any(|t| matches!(t.text.as_str(), "=" | "("));
+    (given && !HARMLESS.contains(&name))
+        || matches!(name, "INCREMENTAL_VACUUM" | "WAL_CHECKPOINT" | "OPTIMIZE")
+}
+
 /// The table a query reads (`from schema.name`), as written, for naming
 /// where exported rows would be inserted.
 pub fn table_of(statement: &str) -> Option<String> {
-    let tokens = lex(statement).tokens;
+    table_of_for(DbKind::Postgres, statement)
+}
+
+/// [`table_of`] for a server of `kind`.
+pub fn table_of_for(kind: DbKind, statement: &str) -> Option<String> {
+    if kind == DbKind::MongoDb {
+        // The collection as the call names it: `db.users`.
+        let end = ([".find(", ".findOne(", ".aggregate(", ".distinct("].iter())
+            .filter_map(|call| statement.find(call))
+            .min()?;
+        let name = statement[..end].trim();
+        let plain = name.starts_with("db.") && !name.contains(['\n', ';', '=']);
+        return plain.then(|| name.to_owned());
+    }
+    let tokens = lex_for(kind, statement).tokens;
     let from = tokens
         .iter()
         .position(|t| t.kind == Kind::Word && t.upper == "FROM")?;
@@ -199,6 +284,54 @@ mod tests {
         assert!(
             classify("delete from t -- where id = 1").sweeping,
             "a commented WHERE does not protect"
+        );
+    }
+
+    #[test]
+    fn sqlite_statements_are_judged_by_their_own_rules() {
+        for sql in [
+            "select replace(a, 'x', 'y') from t",
+            "with x as (select 1) select * from x",
+            "pragma table_info(t)",
+            "pragma main.user_version",
+            "pragma foreign_keys = off",
+            "explain query plan delete from t",
+            "attach 'other.db' as other",
+            "begin immediate",
+            "values (1)",
+        ] {
+            assert!(!classify_sqlite(sql).writes, "{sql}");
+        }
+        for sql in [
+            "replace into t values (1)",
+            "with x as (select 1) insert into t select * from x",
+            "pragma user_version = 3",
+            "pragma journal_mode(wal)",
+            "vacuum",
+            "reindex",
+            "create table t (a)",
+            "alter table t add column b",
+        ] {
+            let impact = classify_sqlite(sql);
+            assert!(impact.writes && !impact.sweeping, "{sql}");
+        }
+        for sql in [
+            "delete from t",
+            "update t set a = 1",
+            "drop table t",
+            "alter table t drop column b",
+        ] {
+            assert!(classify_sqlite(sql).sweeping, "{sql}");
+        }
+        assert!(!classify_sqlite("delete from t where a = 1").sweeping);
+        assert_eq!(
+            table_of_for(DbKind::MongoDb, "db.getCollection('a b').find({})").as_deref(),
+            Some("db.getCollection('a b')")
+        );
+        assert_eq!(table_of_for(DbKind::MongoDb, "[1, 2]"), None);
+        assert_eq!(
+            table_of_for(DbKind::Sqlite, "select * from [my table] where a = ?").as_deref(),
+            Some("[my table]")
         );
     }
 }

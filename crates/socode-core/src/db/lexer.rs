@@ -1,6 +1,10 @@
-//! A PostgreSQL lexer for the console: words, quoted identifiers, strings
-//! (including `$tag$…$tag$` and `E'…'`), numbers, parameters and punctuation,
-//! with comments kept apart. Offsets are byte offsets.
+//! The SQL lexer of the console: words, quoted identifiers, strings, numbers,
+//! parameters and punctuation, with comments kept apart. Offsets are byte
+//! offsets. PostgreSQL has `$tag$…$tag$` and `E'…'` strings and comments that
+//! nest; SQLite has `[…]` and backtick identifiers, `x'…'` blobs, and `?`,
+//! `?1`, `:name`, `@name` and `$name` parameters.
+
+use super::source::DbKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -8,7 +12,7 @@ pub enum Kind {
     Quoted,
     String,
     Number,
-    /// `$1` or `:name`.
+    /// `$1` or `:name`; in SQLite also `?`, `?1`, `@name` and `$name`.
     Param,
     Punct,
 }
@@ -36,6 +40,7 @@ pub struct Lexed {
 }
 
 const TWO_CHAR: [&str; 9] = ["::", "<=", ">=", "<>", "!=", "||", "->", "=>", ":="];
+const SQLITE_OPERATORS: [&str; 10] = ["->>", "<=", ">=", "<>", "!=", "||", "->", "==", "<<", ">>"];
 
 fn word_start(c: char) -> bool {
     c.is_alphabetic() || c == '_'
@@ -45,7 +50,14 @@ fn word_part(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
+/// `text` as PostgreSQL reads it.
 pub fn lex(text: &str) -> Lexed {
+    lex_for(DbKind::Postgres, text)
+}
+
+/// `text` as a server of `kind` reads it.
+pub fn lex_for(kind: DbKind, text: &str) -> Lexed {
+    let sqlite = kind == DbKind::Sqlite;
     let bytes = text.as_bytes();
     let mut out = Lexed::default();
     let mut i = 0;
@@ -94,7 +106,7 @@ pub fn lex(text: &str) -> Lexed {
             let mut depth = 0;
             let mut j = i;
             while j < bytes.len() {
-                if text[j..].starts_with("/*") {
+                if text[j..].starts_with("/*") && !(sqlite && depth > 0) {
                     depth += 1;
                     j += 2;
                 } else if text[j..].starts_with("*/") {
@@ -111,17 +123,19 @@ pub fn lex(text: &str) -> Lexed {
             out.comments.push(Comment { from: i, to: end });
             i = end;
         } else if c == '\'' {
+            let prefix = if sqlite { b"xX" } else { b"eE" };
             let escapes = i > 0
-                && matches!(bytes[i - 1], b'e' | b'E')
+                && prefix.contains(&bytes[i - 1])
                 && out
                     .tokens
                     .last()
                     .is_some_and(|t| t.kind == Kind::Word && t.to == i);
             if escapes {
-                // `E'…'` is one string token including its prefix.
+                // `E'…'` (and SQLite's `x'…'`) is one string token
+                // including its prefix.
                 out.tokens.pop();
                 let from = i - 1;
-                let to = quoted(i, b'\'', true);
+                let to = quoted(i, b'\'', !sqlite);
                 push(&mut out, Kind::String, from, to);
                 i = to;
             } else {
@@ -133,6 +147,34 @@ pub fn lex(text: &str) -> Lexed {
             let to = quoted(i, b'"', false);
             push(&mut out, Kind::Quoted, i, to);
             i = to;
+        } else if sqlite && c == '`' {
+            let to = quoted(i, b'`', false);
+            push(&mut out, Kind::Quoted, i, to);
+            i = to;
+        } else if sqlite && c == '[' {
+            let to = text[i..].find(']').map_or(text.len(), |n| i + n + 1);
+            push(&mut out, Kind::Quoted, i, to);
+            i = to;
+        } else if sqlite && matches!(c, '?' | '$' | '@' | ':') {
+            let mut j = i + 1;
+            while let Some(ch) = text[j..].chars().next() {
+                let part = if c == '?' {
+                    ch.is_ascii_digit()
+                } else {
+                    ch.is_alphanumeric() || ch == '_'
+                };
+                if !part {
+                    break;
+                }
+                j += ch.len_utf8();
+            }
+            let kind = if c == '?' || j > i + 1 {
+                Kind::Param
+            } else {
+                Kind::Punct
+            };
+            push(&mut out, kind, i, j);
+            i = j;
         } else if c == '$' {
             let tag_end = {
                 let mut j = i + 1;
@@ -195,12 +237,10 @@ pub fn lex(text: &str) -> Lexed {
             push(&mut out, Kind::Param, i, j);
             i = j;
         } else {
-            let two = text.get(i..i + 2).unwrap_or("");
-            let len = if TWO_CHAR.contains(&two) {
-                2
-            } else {
-                c.len_utf8()
-            };
+            let operators: &[&str] = if sqlite { &SQLITE_OPERATORS } else { &TWO_CHAR };
+            let len = (operators.iter())
+                .find(|o| text[i..].starts_with(**o))
+                .map_or(c.len_utf8(), |o| o.len());
             push(&mut out, Kind::Punct, i, i + len);
             i += len;
         }
@@ -265,6 +305,34 @@ mod tests {
         ] {
             for t in lex(sql).tokens {
                 assert!(t.to <= sql.len(), "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn sqlite_has_its_own_identifiers_blobs_parameters_and_comments() {
+        let sql = "select [a;b], `c`, x'0aff', j ->> '$.x', ?, ?2, :n, @m, $v /* a /* b */ from t";
+        let lexed = lex_for(DbKind::Sqlite, sql);
+        let of = |kind: Kind| -> Vec<&str> {
+            (lexed.tokens.iter())
+                .filter(|t| t.kind == kind)
+                .map(|t| t.text.as_str())
+                .collect()
+        };
+        assert_eq!(of(Kind::Quoted), ["[a;b]", "`c`"]);
+        assert_eq!(of(Kind::String), ["x'0aff'", "'$.x'"]);
+        assert_eq!(of(Kind::Param), ["?", "?2", ":n", "@m", "$v"]);
+        assert!(of(Kind::Punct).contains(&"->>"));
+        assert_eq!(lexed.comments.len(), 1);
+        assert!(of(Kind::Word).contains(&"from"), "comments do not nest");
+        assert_eq!(
+            lex_for(DbKind::Sqlite, r"'a\', 'b'").tokens.len(),
+            3,
+            "a backslash is a character"
+        );
+        for open in ["select [open", "select `open", "x'open", "?", "$"] {
+            for t in lex_for(DbKind::Sqlite, open).tokens {
+                assert!(t.to <= open.len(), "{open}");
             }
         }
     }

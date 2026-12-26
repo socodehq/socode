@@ -404,7 +404,7 @@ struct Console {
     widths: Vec<f32>,
     numeric: Vec<bool>,
     error: Option<(DbError, String)>,
-    /// A PostgreSQL plan shown in place of the result, until the next run.
+    /// A plan shown in place of the result, until the next run.
     plan: Option<plan::PlanView>,
     running: bool,
     /// The grid's cursor cell.
@@ -423,12 +423,6 @@ struct Console {
     task: Option<Task<()>>,
     saver: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
-}
-
-/// What an explain returned.
-enum Explained {
-    Text(String),
-    Tree(Box<socode_core::db::Plan>),
 }
 
 /// A statement to run and where it sits in the editor (to mark its outcome).
@@ -553,7 +547,7 @@ fn next_sort(current: Option<(String, bool)>, clicked: String) -> Option<(String
 /// The statement for one page, in the console language of `kind`.
 fn page_statement(kind: DbKind, paging: &Paging, limit: usize) -> String {
     match kind {
-        DbKind::Postgres => page_sql(paging, limit),
+        DbKind::Postgres | DbKind::Sqlite => page_sql(paging, limit),
         DbKind::MongoDb => mongo::page_statement(
             &paging.schema,
             &paging.table,
@@ -568,7 +562,7 @@ fn page_statement(kind: DbKind, paging: &Paging, limit: usize) -> String {
 /// The whole table or collection, for exporting every row.
 fn table_statement(kind: DbKind, paging: &Paging) -> String {
     match kind {
-        DbKind::Postgres => table_sql(paging),
+        DbKind::Postgres | DbKind::Sqlite => table_sql(paging),
         DbKind::MongoDb => mongo::collection_statement(&paging.schema, &paging.table, &paging.sort),
         DbKind::Redis => redis::all_statement(paging),
     }
@@ -1103,7 +1097,7 @@ impl DatabaseView {
     /// Statements of `text` in the console language of `kind`.
     fn split_for(kind: DbKind, text: &str) -> Vec<split::Statement> {
         match kind {
-            DbKind::Postgres => split::split(text),
+            DbKind::Postgres | DbKind::Sqlite => split::split_for(kind, text),
             DbKind::MongoDb => socode_core::db::mongo::script::split(text),
             DbKind::Redis => socode_core::db::redis::parse::split(text),
         }
@@ -1112,7 +1106,7 @@ impl DatabaseView {
     /// The statement at `cursor` in the console language of `kind`.
     fn at_cursor_for(kind: DbKind, text: &str, cursor: usize) -> Option<split::Statement> {
         match kind {
-            DbKind::Postgres => split::at_cursor(text, cursor),
+            DbKind::Postgres | DbKind::Sqlite => split::at_cursor_for(kind, text, cursor),
             DbKind::MongoDb => socode_core::db::mongo::script::at_cursor(text, cursor),
             DbKind::Redis => socode_core::db::redis::parse::at_cursor(text, cursor),
         }
@@ -1122,6 +1116,7 @@ impl DatabaseView {
     fn colours(kind: DbKind, text: &str) -> crate::editor_analysis::Analysis {
         match kind {
             DbKind::Postgres => sql::analyse(text),
+            DbKind::Sqlite => sql::analyse_sqlite(text),
             DbKind::MongoDb => mongo::analyse(text),
             DbKind::Redis => redis::analyse(text),
         }
@@ -1207,7 +1202,7 @@ impl DatabaseView {
         PasswordLookup {
             session: self.passwords.get(&source.id).cloned(),
             id: source.id.clone(),
-            saved: source.save_password,
+            saved: source.keeps_password(),
         }
     }
 
@@ -1335,7 +1330,7 @@ impl DatabaseView {
             .map(socode_core::db::redis::default_db)
             .unwrap_or_default();
         let editor = cx.new(Input::editor);
-        let links = (kind == DbKind::Postgres).then(|| Self::table_links(source, cx));
+        let links = (kind != DbKind::Redis).then(|| Self::table_links(source, cx));
         editor.update(cx, |input, cx| {
             if let Some(links) = links {
                 input.set_editor_providers(links, cx);
@@ -1344,6 +1339,7 @@ impl DatabaseView {
             input.set_editor_completer(Arc::new(move |text, at, explicit| match catalog.read() {
                 Ok(catalog) => match kind {
                     DbKind::Postgres => sql::complete(&catalog, text, at, explicit),
+                    DbKind::Sqlite => sql::complete_sqlite(&catalog, text, at, explicit),
                     DbKind::MongoDb => mongo::complete(&catalog, &default_db, text, at, explicit),
                     DbKind::Redis => redis::complete(&catalog, redis_db, text, at, explicit),
                 },
@@ -1641,11 +1637,8 @@ impl DatabaseView {
             return;
         }
         let texts: Vec<String> = statements.iter().map(|s| s.text.clone()).collect();
-        // Parameters are SQL's; in a MongoDB console `$name` is an operator.
-        let names = match self.kind_of(source) {
-            DbKind::Postgres => params::names(&texts),
-            DbKind::MongoDb | DbKind::Redis => Vec::new(),
-        };
+        let kind = self.kind_of(source);
+        let names = params::names_for(kind, &texts);
         if names.is_empty() {
             self.vet(source, id, statements, paging, cx);
             return;
@@ -1657,7 +1650,11 @@ impl DatabaseView {
                 let input = cx.new(|cx| {
                     let mut input = Input::field(
                         name.clone(),
-                        "value (SQL, e.g. 'text' or 42)",
+                        if kind == DbKind::MongoDb {
+                            "value (JavaScript, e.g. \"text\" or 42)"
+                        } else {
+                            "value (SQL, e.g. 'text' or 42)"
+                        },
                         content(0.35),
                         cx,
                     );
@@ -1706,10 +1703,11 @@ impl DatabaseView {
         self.param_values.extend(values.clone());
         self.param_inputs.clear();
         self.param_subscriptions.clear();
+        let kind = self.kind_of(&source);
         let bound = statements
             .into_iter()
             .map(|s| Stmt {
-                text: params::bind(&s.text, &|name| {
+                text: params::bind_for(kind, &s.text, &|name| {
                     values.get(name).cloned().unwrap_or_default()
                 }),
                 ..s
@@ -1737,6 +1735,7 @@ impl DatabaseView {
             .iter()
             .map(|s| match kind {
                 DbKind::Postgres => (analysis::classify(&s.text), None),
+                DbKind::Sqlite => (analysis::classify_sqlite(&s.text), None),
                 DbKind::MongoDb => {
                     let a = socode_core::db::mongo::script::assess(&s.text);
                     (a.impact, a.reason)
@@ -1947,12 +1946,11 @@ impl DatabaseView {
                 );
                 match outcome {
                     Ok(mut result) => {
-                        let (bools, target) = match conn.postgres() {
-                            Some(pg) if !result.columns.is_empty() => {
-                                let (bools, target) = pg.describe_result(&stmt.text, true).await;
-                                (bools, Some(target))
-                            }
-                            _ => (Vec::new(), None),
+                        let (bools, target) = if kind.edits_rows() && !result.columns.is_empty() {
+                            let (bools, target) = conn.describe_result(&stmt.text, true).await;
+                            (bools, Some(target))
+                        } else {
+                            (Vec::new(), None)
                         };
                         for row in &mut result.rows {
                             spell_bools(row, &bools);
@@ -2122,10 +2120,10 @@ impl DatabaseView {
             }
             // One command per line: nothing to format.
             DbKind::Redis => return,
-            DbKind::Postgres => {}
+            DbKind::Postgres | DbKind::Sqlite => {}
         }
         let range = (!selection.is_empty()).then_some((selection.start, selection.end));
-        let edits = format::format_sql(&text, range);
+        let edits = format::format_sql_for(self.kind_of(&self.consoles[ix].source), &text, range);
         let (Some(first), Some(last)) = (edits.first(), edits.last()) else {
             return;
         };
@@ -2651,7 +2649,7 @@ impl DatabaseView {
                     copy.id = uuid_like();
                     copy.name = format!("{} (copy)", copy.name);
                     // A saved password is copied to the new entry's own slot.
-                    if copy.save_password
+                    if copy.keeps_password()
                         && let Some(password) = source::saved_password(id)
                     {
                         let _ = source::save_password(&copy.id, &password);
@@ -2681,7 +2679,9 @@ impl DatabaseView {
                 {
                     let source = source.as_deref().unwrap_or_default();
                     let text = match self.kind_of(source) {
-                        DbKind::Postgres => format!("select * from {name} limit 100;"),
+                        DbKind::Postgres | DbKind::Sqlite => {
+                            format!("select * from {name} limit 100;")
+                        }
                         DbKind::MongoDb => format!("{name}.find({{}}).limit(100)"),
                         DbKind::Redis => return,
                     };
@@ -2778,7 +2778,7 @@ impl DatabaseView {
             .to_lowercase();
         // MongoDB's explain never applies a write, even with execution statistics.
         if analyze
-            && kind == DbKind::Postgres
+            && kind.is_sql()
             && !matches!(first.as_str(), "select" | "with" | "values" | "table")
         {
             self.notice =
@@ -2806,15 +2806,7 @@ impl DatabaseView {
                     .map_err(|e| (None, e))?,
                 ),
             };
-            // PostgreSQL plans come as a tree; MongoDB's as text.
-            let plan = if kind == DbKind::Postgres {
-                conn.explain_plan(&statement, analyze)
-                    .await
-                    .map(|plan| Explained::Tree(Box::new(plan)))
-            } else {
-                conn.explain(&statement, analyze).await.map(Explained::Text)
-            };
-            match plan {
+            match conn.explain_plan(&statement, analyze).await {
                 Ok(plan) => Ok((conn, plan)),
                 Err(error) => Err((Some(conn), error)),
             }
@@ -2826,17 +2818,10 @@ impl DatabaseView {
             this.consoles[ix].running = false;
             this.consoles[ix].task = None;
             match out {
-                Some(Ok((conn, Explained::Text(plan)))) => {
-                    this.consoles[ix].conn = Some(conn);
-                    this.preview = Some((
-                        if analyze { "Plan (analyzed)" } else { "Plan" }.to_owned(),
-                        plan,
-                    ));
-                }
-                Some(Ok((conn, Explained::Tree(plan)))) => {
+                Some(Ok((conn, plan))) => {
                     this.consoles[ix].conn = Some(conn);
                     this.results_hidden = false;
-                    this.consoles[ix].plan = Some(plan::PlanView::new(*plan));
+                    this.consoles[ix].plan = Some(plan::PlanView::new(plan));
                 }
                 Some(Err((conn, error))) => {
                     if conn.is_some() {
@@ -3453,7 +3438,7 @@ impl DatabaseView {
         self.leave_definition();
         self.select_source(source, cx);
         let sql = match self.kind_of(source) {
-            DbKind::Postgres => format!(
+            DbKind::Postgres | DbKind::Sqlite => format!(
                 "select * from {}.{}",
                 quote_ident(schema),
                 quote_ident(table)
@@ -3489,7 +3474,7 @@ impl DatabaseView {
         cx: &mut Context<Self>,
     ) {
         let existing = editing.as_deref().and_then(|id| self.source(id)).cloned();
-        let has_saved = existing.as_ref().is_some_and(|s| s.save_password);
+        let has_saved = existing.as_ref().is_some_and(DataSource::keeps_password);
         let is_edit = existing.is_some();
         let data_source = existing.unwrap_or_else(|| {
             // A source made in a project's tab belongs to that project.
@@ -3538,7 +3523,7 @@ impl DatabaseView {
         let id = data_source.id.clone();
         // Only a source that kept a password has one to forget; asking the
         // keychain about any other would be a read (and a prompt) for nothing.
-        let had_saved = self.source(&id).is_some_and(|s| s.save_password);
+        let had_saved = self.source(&id).is_some_and(DataSource::keeps_password);
         if let Some(password) = password {
             if data_source.save_password {
                 if let Err(error) = source::save_password(&id, &password) {
@@ -3573,7 +3558,7 @@ impl DatabaseView {
     }
 
     fn remove_source(&mut self, id: &str, cx: &mut Context<Self>) {
-        let had_saved = self.source(id).is_some_and(|s| s.save_password);
+        let had_saved = self.source(id).is_some_and(DataSource::keeps_password);
         self.disconnect_source(id, cx);
         socode_core::db_bridge::forget_source(id);
         self.sources.retain(|s| s.id != id);
@@ -3640,10 +3625,9 @@ impl DatabaseView {
         }
         Some(
             self.edit_target(ix)?
-                .and_then(|target| match target.columns.get(col) {
-                    Some(Some(_)) if !target.writable(col) => Err("The column is generated"),
-                    Some(Some(_)) => Ok(()),
-                    _ => Err("Column is not from the table"),
+                .and_then(|target| match target.refusal(col) {
+                    Some(reason) => Err(reason),
+                    None => Ok(()),
                 }),
         )
     }
@@ -4116,16 +4100,21 @@ impl DatabaseView {
             } else {
                 table
             },
+            language: (self.active_console()).map_or(DbKind::Postgres, |c| self.kind_of(&c.source)),
             kinds: (self.active_index()).map_or_else(Vec::new, |ix| self.column_kinds(ix)),
         }
     }
 
-    /// Opens the export dialog, naming the table SQL inserts would target.
-    fn open_export(&mut self, cx: &mut Context<Self>) {
-        let table = self.active_console().and_then(|console| {
+    /// The table inserts of the shown result go to, as its console writes it.
+    fn export_table_name(&self) -> Option<String> {
+        self.active_console().and_then(|console| {
+            let kind = self.kind_of(&console.source);
             console
                 .page()
                 .map(|p| {
+                    if kind == DbKind::MongoDb {
+                        return mongo::collection_ref(&p.schema, &p.table);
+                    }
                     format!(
                         "{}.{}",
                         socode_core::db::introspect::quote(&p.schema),
@@ -4136,18 +4125,17 @@ impl DatabaseView {
                     console
                         .result
                         .as_ref()
-                        .and_then(|r| analysis::table_of(&r.statement))
+                        .and_then(|r| analysis::table_of_for(kind, &r.statement))
                 })
-        });
+        })
+    }
+
+    /// Opens the export dialog, naming the table inserts would target.
+    fn open_export(&mut self, cx: &mut Context<Self>) {
+        let table = self.export_table_name();
         self.export_table.update(cx, |input, cx| {
             input.set_text(table.unwrap_or_else(|| "table_name".into()), cx)
         });
-        let mongo = self
-            .active_console()
-            .is_some_and(|c| self.kind_of(&c.source) == DbKind::MongoDb);
-        if mongo && self.export_format == socode_core::db::ExportFormat::SqlInserts {
-            self.export_format = socode_core::db::ExportFormat::Json;
-        }
         self.export_menu = true;
         cx.notify();
     }
@@ -4158,13 +4146,26 @@ impl DatabaseView {
         };
         let options = self.export_options(cx);
         let columns: Vec<String> = result.columns.iter().map(|c| c.name.clone()).collect();
-        let text = socode_core::db::format_rows(format, &columns, &result.rows, &options);
+        // A collection's own documents keep the type of every value.
+        let exact = (self.active_index())
+            .filter(|_| {
+                format == socode_core::db::ExportFormat::SqlInserts
+                    && options.language == DbKind::MongoDb
+                    && self.export_table_name().as_ref() == Some(&options.table)
+            })
+            .and_then(|ix| self.table_target(ix));
+        let text = match exact {
+            Some(target) => (result.rows.iter())
+                .map(|row| target.row_insert_sql(row) + "\n")
+                .collect(),
+            None => socode_core::db::format_rows(format, &columns, &result.rows, &options),
+        };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         if let Some(ix) = self.active_index() {
             self.consoles[ix].note = Some(format!(
                 "Copied {} rows as {}",
                 result.rows.len(),
-                format.label()
+                format.label_for(options.language)
             ));
         }
         self.export_menu = false;
@@ -4189,7 +4190,7 @@ impl DatabaseView {
             .map(|home| PathBuf::from(home).join("Downloads"))
             .filter(|p| p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
-        let name = format!("result.{}", format.extension());
+        let name = format!("result.{}", format.extension_for(options.language));
         let picker = cx.prompt_for_new_path(&directory, Some(&name));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = picker.await else {

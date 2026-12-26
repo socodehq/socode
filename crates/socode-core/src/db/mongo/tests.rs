@@ -300,3 +300,299 @@ fn a_wrong_host_fails_with_a_clear_message() {
         assert!(started.elapsed() < Duration::from_secs(20));
     });
 }
+
+use crate::db::edit::{EditTarget, RowEdit, WriteError};
+
+fn text(cell: &str) -> Option<String> {
+    Some(cell.to_owned())
+}
+
+/// A result, the target its rows are written back to, and their order.
+async fn load(conn: &Connection, sql: &str) -> (QueryResult, EditTarget) {
+    let result = conn.execute(sql, 100).await.unwrap();
+    let (_, target) = conn.describe_result(sql, true).await;
+    (result, target.unwrap())
+}
+
+fn at(target: &EditTarget, name: &str) -> usize {
+    (target.columns.iter())
+        .position(|c| c.as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("no {name} in {:?}", target.columns))
+}
+
+fn edit(result: &QueryResult, row: usize, changes: Vec<(usize, Option<String>)>) -> RowEdit {
+    RowEdit {
+        row,
+        original: result.rows[row].clone(),
+        changes,
+    }
+}
+
+const PEOPLE: &str = "db.people.insertMany([
+    { _id: 1, name: 'ada', age: NumberLong('36'), price: NumberDecimal('1.50'), at: ISODate('2024-01-02T03:04:05Z'), address: { city: 'Rome', zip: NumberInt(5) }, team_id: ObjectId('65a000000000000000000001') },
+    { _id: 2, name: 'bob', age: NumberLong('25'), tags: ['x'], score: 2.5 },
+    { _id: 3, name: 'cy' }])";
+
+/// The types of a document's fields, as the server names them.
+async fn types(conn: &Connection, id: i32) -> String {
+    let sql = format!(
+        "db.people.aggregate([{{ $match: {{ _id: {id} }} }}, {{ $project: {{ _id: 0, t: {{ $reduce: \
+         {{ input: {{ $objectToArray: '$$ROOT' }}, initialValue: '', in: {{ $concat: ['$$value', '$$this.k', ':', \
+         {{ $type: '$$this.v' }}, ' '] }} }} }} }} }}])"
+    );
+    one(&conn.execute(&sql, 1).await.unwrap(), "t")
+}
+
+#[test]
+fn documents_are_edited_in_place_with_their_types() {
+    let db = format!("mc_edit_{}", std::process::id());
+    let Some(source) = test_source(&db) else {
+        return;
+    };
+    runtime().block_on(async {
+        let conn = Connection::connect(&source, None).await.unwrap();
+        conn.execute(PEOPLE, 1).await.unwrap();
+        conn.execute(
+            "db.teams.insertOne({ _id: ObjectId('65a000000000000000000001'), name: 'core' })",
+            1,
+        )
+        .await
+        .unwrap();
+        let all = "db.people.find().sort({ _id: 1 })";
+        let (before, target) = load(&conn, all).await;
+        let before_types = types(&conn, 1).await;
+        let (name, age, price) = (
+            at(&target, "name"),
+            at(&target, "age"),
+            at(&target, "price"),
+        );
+        let (address, score) = (at(&target, "address"), at(&target, "score"));
+
+        // Values keep the type the field has; a field is added and removed.
+        let first = edit(
+            &before,
+            0,
+            vec![
+                (age, text("37")),
+                (price, text("2.75")),
+                (address, text(r#"{"city":"Oslo","zip":7}"#)),
+                (score, text("9")),
+            ],
+        );
+        let second = edit(&before, 1, vec![(score, None), (name, None)]);
+        let statements = [
+            target.update_sql(&first),
+            target.update_sql_with(&second, &[score]),
+        ];
+        let applied = conn.write_statements(&statements).await.unwrap();
+        let after: Vec<_> = applied
+            .rows
+            .iter()
+            .zip([0, 1])
+            .map(|((columns, cells), row)| {
+                target.patch(&before.rows[row], target.returned(columns, cells.clone()))
+            })
+            .collect();
+        assert_eq!(after[0][age].as_deref(), Some("37"));
+        assert_eq!(
+            types(&conn, 1).await,
+            format!("{before_types}score:double ")
+        );
+        assert_eq!(
+            types(&conn, 2).await,
+            "_id:int name:null age:long tags:array "
+        );
+        let shown = conn.execute(all, 100).await.unwrap();
+        assert_eq!(one(&shown, "address"), r#"{"city":"Oslo","zip":7}"#);
+
+        // The loaded values are gone, so the same edits match nothing.
+        let error = conn.write_statements(&statements).await.unwrap_err();
+        assert_eq!((error.at, error.matched), (Some(0), Some(0)));
+
+        // Undo: the exact values, and no field where there was none.
+        let undo = [
+            target.undo_update_sql(&second, &after[1]),
+            target.undo_update_sql(&first, &after[0]),
+        ];
+        conn.write_statements(&undo).await.unwrap();
+        assert_eq!(conn.execute(all, 100).await.unwrap().rows, before.rows);
+        assert_eq!(types(&conn, 1).await, before_types);
+
+        // A row added, deleted and put back.
+        let insert = target.insert_sql(&[(name, text("dee")), (age, text("5"))]);
+        let applied = conn.write_statements(&[insert]).await.unwrap();
+        let (columns, cells) = applied.rows[0].clone();
+        let added = target.returned(&columns, cells);
+        let id = added[at(&target, "_id")].clone().unwrap();
+        assert!(id.starts_with("ObjectId") || id.len() == 24, "{id}");
+        conn.write_statements(&[target.undo_insert_sql(&added)])
+            .await
+            .unwrap();
+        let applied = conn
+            .write_statements(&[target.delete_sql(&before.rows[0])])
+            .await
+            .unwrap();
+        let (columns, cells) = &applied.rows[0];
+        let back = target.undo_delete_sql(columns, cells, None);
+        conn.write_statements(&[back]).await.unwrap();
+        assert_eq!(conn.execute(all, 100).await.unwrap().rows, before.rows);
+        assert_eq!(types(&conn, 1).await, before_types);
+
+        // A field named after a collection leads to its document.
+        let link = target.foreign_key(at(&target, "team_id")).unwrap().clone();
+        assert_eq!(link.table, "teams");
+        let sql = target.referenced_sql(&link, &before.rows[0]).unwrap();
+        assert_eq!(one(&conn.execute(&sql, 1).await.unwrap(), "name"), "core");
+        let sql = crate::db::edit::row_sql(
+            DbKind::MongoDb,
+            &db,
+            "teams",
+            "_id",
+            "65a000000000000000000001",
+        );
+        assert_eq!(one(&conn.execute(&sql, 1).await.unwrap(), "name"), "core");
+
+        conn.execute("db.dropDatabase()", 1).await.unwrap();
+    });
+}
+
+#[test]
+fn a_failed_edit_takes_back_the_ones_before_it() {
+    let db = format!("mc_undo_{}", std::process::id());
+    let Some(source) = test_source(&db) else {
+        return;
+    };
+    runtime().block_on(async {
+        let conn = Connection::connect(&source, None).await.unwrap();
+        conn.execute(PEOPLE, 1).await.unwrap();
+        conn.execute("db.people.createIndex({ name: 1 }, { unique: true })", 1)
+            .await
+            .unwrap();
+        let all = "db.people.find().sort({ _id: 1 })";
+        let (before, target) = load(&conn, all).await;
+        let name = at(&target, "name");
+        let written = conn
+            .write_statements(&[
+                target.update_sql(&edit(&before, 0, vec![(name, text("eve"))])),
+                target.delete_sql(&before.rows[1]),
+                target.insert_sql(&[(name, text("fay"))]),
+                target.update_sql(&edit(&before, 2, vec![(name, text("fay"))])),
+            ])
+            .await;
+        let error: WriteError = written.unwrap_err();
+        assert_eq!(error.at, Some(3));
+        assert!(!error.partly_written, "{error:?}");
+        assert!(error.message.contains("duplicate key"), "{error:?}");
+        assert_eq!(conn.execute(all, 100).await.unwrap().rows, before.rows);
+
+        // A value of the wrong type is refused before anything is written.
+        let age = at(&target, "age");
+        let error = conn
+            .write_statements(&[
+                target.update_sql(&edit(&before, 0, vec![(name, text("eve"))])),
+                target.update_sql(&edit(&before, 1, vec![(age, text("old"))])),
+            ])
+            .await
+            .unwrap_err();
+        assert_eq!(error.at, Some(1));
+        assert_eq!(conn.execute(all, 100).await.unwrap().rows, before.rows);
+        conn.execute("db.dropDatabase()", 1).await.unwrap();
+    });
+}
+
+#[test]
+fn results_that_are_not_documents_as_stored_are_not_edited() {
+    let db = format!("mc_refuse_{}", std::process::id());
+    let Some(source) = test_source(&db) else {
+        return;
+    };
+    runtime().block_on(async {
+        let conn = Connection::connect(&source, None).await.unwrap();
+        conn.execute(PEOPLE, 1).await.unwrap();
+        conn.execute(
+            "db.createView('named', 'people', [{ $match: { name: 'ada' } }])",
+            1,
+        )
+        .await
+        .unwrap();
+        for sql in [
+            "db.people.find({}, { _id: 0, name: 1 })",
+            "db.people.aggregate([{ $group: { _id: '$name' } }])",
+            "db.named.find()",
+            "db.people.countDocuments()",
+        ] {
+            conn.execute(sql, 10).await.unwrap();
+            let (_, target) = conn.describe_result(sql, true).await;
+            assert!(target.is_err(), "{sql}: {target:?}");
+        }
+        for sql in [
+            "db.people.find({}, { name: 1 })",
+            "db.people.findOne({ _id: 1 })",
+            "db.people.aggregate([{ $match: { _id: 1 } }, { $limit: 1 }])",
+        ] {
+            conn.execute(sql, 10).await.unwrap();
+            let (_, target) = conn.describe_result(sql, true).await;
+            assert_eq!(target.unwrap().table, "people", "{sql}");
+        }
+        conn.execute("db.dropDatabase()", 1).await.unwrap();
+    });
+}
+
+#[test]
+fn a_plan_tree_parameters_and_inserts_work_on_a_server() {
+    let db = format!("mc_plan_{}", std::process::id());
+    let Some(source) = test_source(&db) else {
+        return;
+    };
+    runtime().block_on(async {
+        let conn = Connection::connect(&source, None).await.unwrap();
+        conn.execute(PEOPLE, 1).await.unwrap();
+        let sql = "db.people.find({ age: { $gt: 1 } }).sort({ name: 1 })";
+        let plan = conn.explain_plan(sql, true).await.unwrap();
+        assert!(plan.analyzed, "{plan:#?}");
+        let mut steps = vec![&plan.root];
+        let mut names = Vec::new();
+        while let Some(step) = steps.pop() {
+            names.push(step.operation.clone());
+            steps.extend(&step.children);
+        }
+        assert!(names.iter().any(|n| n == "SORT"), "{names:?}");
+        assert!(names.iter().any(|n| n == "COLLSCAN"), "{names:?}");
+        let joined = "db.people.aggregate([{ $lookup: { from: 'teams', localField: 'team_id', \
+                      foreignField: '_id', as: 'team' } }, { $group: { _id: '$team' } }])";
+        assert!(conn.explain_plan(joined, true).await.is_ok());
+
+        let bound = crate::db::params::bind_for(
+            DbKind::MongoDb,
+            "db.people.find({ name: {{who}} })",
+            &|_| "\"ada\"".into(),
+        );
+        assert_eq!(conn.execute(&bound, 10).await.unwrap().rows.len(), 1);
+
+        // Exported inserts make the same documents again.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("people.js");
+        let options = crate::db::ExportOptions {
+            table: "db.again".into(),
+            language: DbKind::MongoDb,
+            ..Default::default()
+        };
+        conn.export(
+            "db.people.find()",
+            &path,
+            crate::db::ExportFormat::SqlInserts,
+            options,
+        )
+        .await
+        .unwrap();
+        for statement in super::script::split(&std::fs::read_to_string(&path).unwrap()) {
+            conn.execute(&statement.text, 1).await.unwrap();
+        }
+        let same =
+            "db.again.aggregate([{ $lookup: { from: 'people', let: { d: '$$ROOT' }, pipeline: \
+                    [{ $match: { $expr: { $eq: ['$$ROOT', '$$d'] } } }], as: 'same' } }, \
+                    { $match: { same: { $size: 1 } } }])";
+        assert_eq!(conn.execute(same, 10).await.unwrap().rows.len(), 3);
+        conn.execute("db.dropDatabase()", 1).await.unwrap();
+    });
+}

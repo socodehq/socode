@@ -4,6 +4,7 @@ use socode_core::db::{ResultColumn, edit::EditTarget};
 
 mod definition;
 mod edit;
+mod engines;
 mod lookup;
 
 fn open(cx: &mut TestAppContext, dir: &std::path::Path) -> WindowHandle<DatabaseView> {
@@ -1036,7 +1037,7 @@ fn orders() -> EditTarget {
         table: "orders".into(),
         columns: vec![Some("id".into()), Some("payload".into())],
         key: vec![0],
-        meta: Default::default(),
+        ..EditTarget::default()
     }
 }
 

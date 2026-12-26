@@ -1,4 +1,4 @@
-//! SQL for the console editor: a small PostgreSQL lexer for colours, and a
+//! SQL for the console editor: a small PostgreSQL and SQLite lexer for colours, and a
 //! catalog-aware completer (schemas, tables, aliases, columns, keywords,
 //! functions). Pure functions over text and a [`Catalog`] snapshot.
 
@@ -233,12 +233,198 @@ const FUNCTIONS: &[&str] = &[
     "bool_or",
 ];
 
+/// What SQLite adds to [`KEYWORDS`], and what it lacks of them.
+const SQLITE_KEYWORDS: &[&str] = &[
+    "pragma",
+    "attach",
+    "detach",
+    "glob",
+    "autoincrement",
+    "without",
+    "strict",
+    "replace",
+    "virtual",
+    "indexed",
+    "reindex",
+    "abort",
+    "fail",
+    "ignore",
+    "match",
+    "regexp",
+    "generated",
+    "always",
+    "stored",
+    "instead",
+    "before",
+    "after",
+    "each",
+    "row",
+    "deferred",
+    "immediate",
+    "exclusive",
+    "query",
+    "plan",
+];
+
+const NOT_SQLITE: &[&str] = &[
+    "ilike",
+    "schema",
+    "database",
+    "sequence",
+    "function",
+    "procedure",
+    "materialized",
+    "unlogged",
+    "truncate",
+    "grant",
+    "revoke",
+    "copy",
+    "lateral",
+    "only",
+    "share",
+    "nowait",
+    "skip",
+    "locked",
+    "any",
+    "some",
+    "array",
+    "interval",
+    "similar",
+    "show",
+    "reset",
+    "comment",
+    "tablesample",
+    "verbose",
+    "fetch",
+];
+
+const SQLITE_FUNCTIONS: &[&str] = &[
+    "count",
+    "sum",
+    "total",
+    "avg",
+    "min",
+    "max",
+    "group_concat",
+    "string_agg",
+    "coalesce",
+    "ifnull",
+    "iif",
+    "nullif",
+    "date",
+    "time",
+    "datetime",
+    "julianday",
+    "unixepoch",
+    "strftime",
+    "timediff",
+    "lower",
+    "upper",
+    "length",
+    "octet_length",
+    "substr",
+    "trim",
+    "ltrim",
+    "rtrim",
+    "replace",
+    "instr",
+    "printf",
+    "format",
+    "concat",
+    "concat_ws",
+    "quote",
+    "hex",
+    "unhex",
+    "char",
+    "unicode",
+    "typeof",
+    "round",
+    "abs",
+    "sign",
+    "random",
+    "randomblob",
+    "zeroblob",
+    "last_insert_rowid",
+    "changes",
+    "total_changes",
+    "json",
+    "json_extract",
+    "json_set",
+    "json_insert",
+    "json_replace",
+    "json_remove",
+    "json_patch",
+    "json_type",
+    "json_valid",
+    "json_array",
+    "json_array_length",
+    "json_object",
+    "json_quote",
+    "json_each",
+    "json_tree",
+    "json_group_array",
+    "json_group_object",
+    "row_number",
+    "rank",
+    "dense_rank",
+    "lag",
+    "lead",
+    "first_value",
+    "last_value",
+    "ntile",
+    "sqlite_version",
+    "exists",
+    "cast",
+];
+
+/// Whose SQL a console holds.
+#[derive(Clone, Copy, PartialEq)]
+enum Dialect {
+    Postgres,
+    Sqlite,
+}
+
+impl Dialect {
+    fn keywords(self) -> impl Iterator<Item = &'static str> {
+        let sqlite = self == Self::Sqlite;
+        let more = if sqlite { SQLITE_KEYWORDS } else { &[] };
+        (KEYWORDS.iter().copied())
+            .filter(move |w| !(sqlite && NOT_SQLITE.contains(w)))
+            .chain(more.iter().copied())
+    }
+
+    fn functions(self) -> &'static [&'static str] {
+        match self {
+            Self::Postgres => FUNCTIONS,
+            Self::Sqlite => SQLITE_FUNCTIONS,
+        }
+    }
+
+    /// The schema whose tables need no prefix.
+    fn home(self) -> &'static str {
+        match self {
+            Self::Postgres => "public",
+            Self::Sqlite => "main",
+        }
+    }
+}
+
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// Colours for `text`.
+/// Colours for PostgreSQL `text`.
 pub(super) fn analyse(text: &str) -> Analysis {
+    analyse_as(Dialect::Postgres, text)
+}
+
+/// Colours for SQLite `text`.
+pub(super) fn analyse_sqlite(text: &str) -> Analysis {
+    analyse_as(Dialect::Sqlite, text)
+}
+
+fn analyse_as(dialect: Dialect, text: &str) -> Analysis {
+    let sqlite = dialect == Dialect::Sqlite;
     let bytes = text.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -262,7 +448,8 @@ pub(super) fn analyse(text: &str) -> Analysis {
             let mut j = i;
             while j < bytes.len() {
                 if text[j..].starts_with("/*") {
-                    depth += 1;
+                    // SQLite's comments do not nest.
+                    depth = if sqlite { 1 } else { depth + 1 };
                     j += 2;
                 } else if text[j..].starts_with("*/") {
                     depth -= 1;
@@ -276,8 +463,12 @@ pub(super) fn analyse(text: &str) -> Analysis {
             }
             push(&mut tokens, i, j.min(text.len()), COMMENT);
             i = j.min(text.len());
-        } else if c == '\'' || c == '"' {
-            let escapes = c == '\'' && i > 0 && matches!(bytes[i - 1], b'e' | b'E');
+        } else if sqlite && c == '[' {
+            let end = rest.find(']').map_or(text.len(), |n| i + n + 1);
+            push(&mut tokens, i, end, PROPERTY);
+            i = end;
+        } else if c == '\'' || c == '"' || (sqlite && c == '`') {
+            let escapes = !sqlite && c == '\'' && i > 0 && matches!(bytes[i - 1], b'e' | b'E');
             let mut j = i + 1;
             while j < bytes.len() {
                 if escapes && bytes[j] == b'\\' {
@@ -302,7 +493,7 @@ pub(super) fn analyse(text: &str) -> Analysis {
                 if c == '\'' { STRING } else { PROPERTY },
             );
             i = end;
-        } else if c == '$' && dollar_tag_end(text, i).is_some() {
+        } else if !sqlite && c == '$' && dollar_tag_end(text, i).is_some() {
             let open = dollar_tag_end(text, i).unwrap_or(i + 1);
             let tag = &text[i..open];
             let end = text[open..]
@@ -334,8 +525,8 @@ pub(super) fn analyse(text: &str) -> Analysis {
             let call = text[j..].trim_start_matches([' ', '\t']).starts_with('(');
             let kind = if after_cast {
                 Some(TYPE)
-            } else if KEYWORDS.contains(&lower.as_str())
-                && !(call && FUNCTIONS.contains(&lower.as_str()))
+            } else if dialect.keywords().any(|w| w == lower)
+                && !(call && dialect.functions().contains(&lower.as_str()))
             {
                 Some(KEYWORD)
             } else if call {
@@ -421,14 +612,21 @@ impl Catalog {
 
 /// The table, view or alias named at byte `at` of `text`, as the catalog
 /// knows it: (schema, table, kind). A name several schemas have is taken from
-/// the first of `search_path` that has it, then from `public`.
+/// the first of `search_path` that has it, then from `public` (SQLite: `main`).
 pub(super) fn table_at(
     catalog: &Catalog,
     search_path: Option<&str>,
     text: &str,
     at: usize,
 ) -> Option<(String, String, TableKind)> {
-    let tokens = analyse(text).tokens;
+    // SQLite's quotes are read as well: PostgreSQL has them nowhere a table
+    // is named.
+    let sqlite = !catalog.schemas.contains_key("public") && catalog.schemas.contains_key("main");
+    let tokens = if sqlite {
+        analyse_sqlite(text).tokens
+    } else {
+        analyse(text).tokens
+    };
     let covering = |at: usize| tokens.iter().find(|t| t.from <= at && at < t.to);
     // The identifier around `at`: a quoted one whole, never a comment's or
     // a string's word.
@@ -462,8 +660,10 @@ pub(super) fn table_at(
             })
             .collect();
         let path = search_path.unwrap_or_default().split(',').map(str::trim);
-        let first = (path.map(unquote).chain(["public".to_owned()]))
-            .find_map(|s| found.iter().find(|(schema, ..)| **schema == s));
+        let first = (path
+            .map(unquote)
+            .chain(["public".to_owned(), "main".to_owned()]))
+        .find_map(|s| found.iter().find(|(schema, ..)| **schema == s));
         let (s, t, kind) = first.or(found.first())?;
         Some(((*s).clone(), (*t).clone(), *kind))
     };
@@ -487,7 +687,7 @@ pub(super) fn table_at(
 }
 
 fn unquote(word: &str) -> String {
-    word.trim_matches('"').to_owned()
+    word.trim_matches(['"', '`', '[', ']']).to_owned()
 }
 
 /// `schema.table alias` pairs introduced by FROM / JOIN / UPDATE / INTO in `statement`.
@@ -558,8 +758,28 @@ fn quote_if_needed(name: &str) -> String {
     }
 }
 
-/// Completions at byte offset `at` of `text`.
+/// Completions at byte offset `at` of PostgreSQL `text`.
 pub(crate) fn complete(
+    catalog: &Catalog,
+    text: &str,
+    at: usize,
+    explicit: bool,
+) -> Vec<Completion> {
+    complete_as(Dialect::Postgres, catalog, text, at, explicit)
+}
+
+/// Completions at byte offset `at` of SQLite `text`.
+pub(crate) fn complete_sqlite(
+    catalog: &Catalog,
+    text: &str,
+    at: usize,
+    explicit: bool,
+) -> Vec<Completion> {
+    complete_as(Dialect::Sqlite, catalog, text, at, explicit)
+}
+
+fn complete_as(
+    dialect: Dialect,
     catalog: &Catalog,
     text: &str,
     at: usize,
@@ -677,7 +897,7 @@ pub(crate) fn complete(
                         "view"
                     }
                 );
-                let insert = if schema == "public" {
+                let insert = if schema == dialect.home() {
                     quote_if_needed(name)
                 } else {
                     format!("{}.{}", quote_if_needed(schema), quote_if_needed(name))
@@ -702,10 +922,10 @@ pub(crate) fn complete(
                 }
             }
         }
-        for word in KEYWORDS.iter().filter(|w| matches(w)) {
+        for word in dialect.keywords().filter(|w| matches(w)) {
             out.push(item(word, "", "keyword", start, at, word.to_uppercase()));
         }
-        for word in FUNCTIONS.iter().filter(|w| matches(w)) {
+        for word in dialect.functions().iter().filter(|w| matches(w)) {
             out.push(item(
                 word,
                 "function",
@@ -797,6 +1017,51 @@ mod tests {
         for t in &tokens {
             assert!(t.from < t.to && t.to <= text.len());
         }
+    }
+
+    #[test]
+    fn sqlite_has_its_own_quotes_keywords_and_home_schema() {
+        let entry = |table: &str, column: &str| CatalogEntry {
+            schema: "main".into(),
+            table: table.into(),
+            kind: TableKind::Table,
+            column: column.into(),
+            type_name: "INTEGER".into(),
+        };
+        let catalog =
+            Catalog::from_entries(vec![entry("orders", "id"), entry("order items", "id")]);
+        let complete = |text: &str| complete_sqlite(&catalog, text, text.len(), false);
+        let orders = complete("select * from ord");
+        assert!(
+            orders.iter().any(|c| c.insert == "orders"),
+            "no schema before it"
+        );
+        assert!(complete("pra").iter().any(|c| c.insert == "PRAGMA"));
+        assert!(complete("ila").is_empty(), "ILIKE is PostgreSQL's");
+        assert!(
+            complete("json_ext")
+                .iter()
+                .any(|c| c.label == "json_extract")
+        );
+        let text = "select `a`, [b c] from [order items] -- /* x";
+        let kinds: Vec<&str> = (analyse_sqlite(text).tokens.iter())
+            .map(|t| match &*t.kind {
+                KEYWORD => "keyword",
+                PROPERTY => "name",
+                COMMENT => "comment",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            ["keyword", "name", "name", "keyword", "name", "comment"]
+        );
+        let at = text.find("items").unwrap();
+        let found = table_at(&catalog, None, text, at).unwrap();
+        assert_eq!(
+            (found.0.as_str(), found.1.as_str()),
+            ("main", "order items")
+        );
     }
 
     #[test]

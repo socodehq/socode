@@ -1,15 +1,44 @@
-//! Editing a PostgreSQL result in place: the table its rows come from, and
-//! the UPDATEs that write changed cells back.
+//! Editing a result in place: the table (or MongoDB collection) its rows
+//! come from, and the statements that write changed cells back. The view
+//! works with these statements as text, so what it previews is what runs;
+//! [`Dialect`] says in which language they are written.
 
 use super::conn::{DbError, PgConnection, QueryResult};
 use super::export::ColumnKind;
 use super::introspect::literal;
+use super::mongo::edit::Documents;
+use super::source::DbKind;
+use super::sqlite;
+use std::sync::Arc;
 use tokio_postgres::types::Type;
 
 const UNREAD: &str = "The result's table could not be read";
 
+/// How the statements of a target are written.
+#[derive(Debug, Clone, Default)]
+pub enum Dialect {
+    #[default]
+    Postgres,
+    Sqlite,
+    /// Shell calls. The documents the result was made of give each cell its
+    /// BSON type back.
+    Mongo(Arc<Documents>),
+}
+
+impl PartialEq for Dialect {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Mongo(a), Self::Mongo(b)) => Arc::ptr_eq(a, b),
+            (Self::Postgres, Self::Postgres) | (Self::Sqlite, Self::Sqlite) => true,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Dialect {}
+
 /// The table a result's rows can be written back to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EditTarget {
     pub schema: String,
     pub table: String,
@@ -20,6 +49,10 @@ pub struct EditTarget {
     /// What the catalog says of the table's columns and foreign keys; empty
     /// when it could not be read.
     pub meta: TableMeta,
+    pub dialect: Dialect,
+    /// The result columns whose text does not say what is stored (a long
+    /// blob, say): they are neither written nor compared.
+    pub locked: Vec<usize>,
 }
 
 /// A table as the catalog describes it.
@@ -166,10 +199,13 @@ pub struct Applied {
     pub rows: Vec<(Vec<String>, Vec<Option<String>>)>,
     /// They ran inside the user's own open transaction, which is still open.
     pub in_transaction: bool,
+    /// SQLite: the values of `rows` as literals that write them back exactly,
+    /// which the shown text does not always do.
+    pub literals: Vec<Vec<String>>,
 }
 
 /// Why nothing was written.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WriteError {
     /// The statement that failed.
     pub at: Option<usize>,
@@ -180,9 +216,21 @@ pub struct WriteError {
     /// still refers to.
     pub detail: Option<String>,
     pub hint: Option<String>,
+    /// Some of the changes before the failure are still written: a MongoDB
+    /// server without transactions refused to take them back.
+    pub partly_written: bool,
 }
 
 impl WriteError {
+    /// What the failure leaves in the database, as a sentence.
+    pub fn outcome(&self) -> &'static str {
+        if self.partly_written {
+            "Some of the other changes were saved and could not be taken back: refresh to see them."
+        } else {
+            "Nothing was saved."
+        }
+    }
+
     /// The failure in one line, for the row `what` names ("Row 3 (id = 7)").
     pub fn text(&self, what: &str) -> String {
         let failure = match self.matched {
@@ -193,7 +241,7 @@ impl WriteError {
             Some(_) => format!("{what} matched more than one row"),
             None => format!("{what}: {}", self.message),
         };
-        format!("{failure}. Nothing was saved.")
+        format!("{failure}. {}", self.outcome())
     }
 
     /// Why the statement failed, in words.
@@ -273,7 +321,7 @@ pub fn edit_target(origins: &[(u32, i16)], shape: &TableShape) -> Result<EditTar
         table: shape.table.clone(),
         columns,
         key,
-        meta: TableMeta::default(),
+        ..EditTarget::default()
     })
 }
 
@@ -294,15 +342,56 @@ fn select_from(schema: &str, table: &str, filter: &str) -> String {
     )
 }
 
-/// The statement that reads the rows of a table whose `column` holds `cell`.
-pub fn row_sql(schema: &str, table: &str, column: &str, cell: &str) -> String {
-    let filter = format!("{} = {}", quote_ident(column), value(Some(cell)));
+/// The statement that reads the rows of a table whose `column` holds `cell`,
+/// for a server of `kind`.
+pub fn row_sql(kind: DbKind, schema: &str, table: &str, column: &str, cell: &str) -> String {
+    let filter = match kind {
+        DbKind::MongoDb => return super::mongo::edit::find_by(schema, table, column, cell),
+        DbKind::Sqlite => {
+            // The column's type is not known here: `5` may be stored as a
+            // number or as text.
+            let text = sqlite::literal(Some(cell), "TEXT");
+            let bare = sqlite::literal(Some(cell), "");
+            if text == bare {
+                format!("{} = {text}", quote_ident(column))
+            } else {
+                format!("{} IN ({bare}, {text})", quote_ident(column))
+            }
+        }
+        DbKind::Postgres | DbKind::Redis => {
+            format!("{} = {}", quote_ident(column), value(Some(cell)))
+        }
+    };
     select_from(schema, table, &filter)
 }
 
 impl EditTarget {
     fn column(&self, ix: usize) -> String {
         quote_ident(self.columns[ix].as_deref().unwrap_or_default())
+    }
+
+    /// `cell` as a literal for the table column `name`.
+    fn literal(&self, name: &str, cell: Option<&str>) -> String {
+        match self.dialect {
+            Dialect::Sqlite => {
+                let column = self.meta.columns.iter().find(|c| c.name == name);
+                sqlite::literal(cell, column.map_or("TEXT", |c| &c.type_name))
+            }
+            _ => value(cell),
+        }
+    }
+
+    /// `cell` as a literal for result column `ix`.
+    fn value(&self, ix: usize, cell: Option<&str>) -> String {
+        self.literal(self.columns[ix].as_deref().unwrap_or_default(), cell)
+    }
+
+    /// `"id" = 7`, or for a SQLite key that may hold NULL, `"id" IS NULL`.
+    fn key_is(&self, ix: usize, cell: Option<&str>) -> String {
+        if cell.is_none() && self.dialect == Dialect::Sqlite {
+            return format!("{} IS NULL", self.column(ix));
+        }
+        format!("{} = {}", self.column(ix), self.value(ix, cell))
     }
 
     /// The UPDATE that writes `edit` and returns the row's table columns.
@@ -315,23 +404,26 @@ impl EditTarget {
     /// [`Self::update_sql`], with the changed columns in `defaults` set to
     /// `DEFAULT` instead of their value.
     pub fn update_sql_with(&self, edit: &RowEdit, defaults: &[usize]) -> String {
+        if let Dialect::Mongo(documents) = &self.dialect {
+            return documents.update(self, edit, defaults);
+        }
         let set: Vec<String> = edit
             .changes
             .iter()
             .map(|(ix, cell)| {
-                let new = if defaults.contains(ix) {
-                    "DEFAULT".to_owned()
+                let new = if !defaults.contains(ix) {
+                    self.value(*ix, cell.as_deref())
+                } else if self.dialect == Dialect::Sqlite {
+                    // SQLite's UPDATE has no DEFAULT: write what it stands for.
+                    let default = self.column_meta(*ix).and_then(|c| c.default.as_deref());
+                    default.map_or_else(|| "NULL".to_owned(), |d| format!("({d})"))
                 } else {
-                    value(cell.as_deref())
+                    "DEFAULT".to_owned()
                 };
                 format!("{} = {new}", self.column(*ix))
             })
             .collect();
-        let original = |ix: usize| value(edit.original[ix].as_deref());
-        let key = self
-            .key
-            .iter()
-            .map(|&ix| format!("{} = {}", self.column(ix), original(ix)));
+        let key = (self.key.iter()).map(|&ix| self.key_is(ix, edit.original[ix].as_deref()));
         let unchanged = (edit.changes.iter()).map(|(ix, _)| self.holds(*ix, &edit.original));
         let filter: Vec<String> = key.chain(unchanged).collect();
         format!(
@@ -346,6 +438,9 @@ impl EditTarget {
     /// The condition that column `ix` still holds what `row` loaded for it.
     fn holds(&self, ix: usize, row: &[Option<String>]) -> String {
         let column = self.column(ix);
+        if self.dialect == Dialect::Sqlite {
+            return self.key_is(ix, row.get(ix).and_then(|cell| cell.as_deref()));
+        }
         // The loaded value is what the type's output function wrote, as
         // format() does; a cast to text differs for some types (it drops
         // char(n)'s padding and adds inet's /32). A boolean is loaded as
@@ -361,6 +456,9 @@ impl EditTarget {
 
     /// `"schema"."table"`.
     pub fn name(&self) -> String {
+        if let Dialect::Mongo(_) = self.dialect {
+            return format!("{}.{}", self.schema, self.table);
+        }
         format!("{}.{}", quote_ident(&self.schema), quote_ident(&self.table))
     }
 
@@ -375,12 +473,23 @@ impl EditTarget {
     /// `key = value AND ...` for the primary key as `row` holds it.
     fn key_filter(&self, row: &[Option<String>]) -> String {
         let key: Vec<String> = (self.key.iter())
-            .map(|&ix| {
-                let cell = row.get(ix).and_then(|c| c.as_deref());
-                format!("{} = {}", self.column(ix), value(cell))
-            })
+            .map(|&ix| self.key_is(ix, row.get(ix).and_then(|c| c.as_deref())))
             .collect();
         key.join(" AND ")
+    }
+
+    /// A row a write gave back, in the order [`Self::patch`] takes: MongoDB
+    /// returns the document, whose fields may be any and in any order.
+    pub fn returned(&self, columns: &[String], cells: Vec<Option<String>>) -> Vec<Option<String>> {
+        if !matches!(self.dialect, Dialect::Mongo(_)) {
+            return cells;
+        }
+        (self.columns.iter().flatten())
+            .map(|name| {
+                let at = columns.iter().position(|c| c == name)?;
+                cells.get(at).cloned().flatten()
+            })
+            .collect()
     }
 
     /// `row` with the values an UPDATE returned in its table columns.
@@ -436,11 +545,42 @@ impl EditTarget {
     pub fn writable(&self, ix: usize) -> bool {
         matches!(self.columns.get(ix), Some(Some(_)))
             && !self.column_meta(ix).is_some_and(|c| c.generated)
+            && !self.locked.contains(&ix)
+    }
+
+    /// Why a cell of result column `ix` cannot be changed in a row that is
+    /// already stored; a new row may still hold a value there.
+    pub fn refusal(&self, ix: usize) -> Option<&'static str> {
+        if !matches!(self.columns.get(ix), Some(Some(_))) {
+            return Some("Column is not from the table");
+        }
+        if self.column_meta(ix).is_some_and(|c| c.generated) {
+            return Some("The column is generated");
+        }
+        if self.locked.contains(&ix) {
+            return Some("The column holds values the grid does not show exactly");
+        }
+        if matches!(self.dialect, Dialect::Mongo(_)) && self.key.contains(&ix) {
+            return Some("A document's _id cannot change");
+        }
+        None
+    }
+
+    /// What "set to its default" is called: a document has fields that are
+    /// left out instead of columns with a default.
+    pub fn default_label(&self) -> &'static str {
+        match self.dialect {
+            Dialect::Mongo(_) => "Remove field",
+            _ => "Set DEFAULT",
+        }
     }
 
     /// The INSERT of a row holding `values` (result column and value; a
     /// column left out takes its default) that returns the new row.
     pub fn insert_sql(&self, values: &[(usize, Option<String>)]) -> String {
+        if let Dialect::Mongo(documents) = &self.dialect {
+            return documents.insert(self, values);
+        }
         if values.is_empty() {
             return format!(
                 "INSERT INTO {} DEFAULT VALUES RETURNING {}",
@@ -450,7 +590,7 @@ impl EditTarget {
         }
         let columns: Vec<String> = values.iter().map(|(ix, _)| self.column(*ix)).collect();
         let cells: Vec<String> = (values.iter())
-            .map(|(_, cell)| value(cell.as_deref()))
+            .map(|(ix, cell)| self.value(*ix, cell.as_deref()))
             .collect();
         format!(
             "INSERT INTO {} ({}) VALUES ({}) RETURNING {}",
@@ -467,22 +607,49 @@ impl EditTarget {
     /// not deleted unseen, and neither is the row whose key a self-join
     /// shows beside another row's values.
     pub fn delete_sql(&self, original: &[Option<String>]) -> String {
+        if let Dialect::Mongo(documents) = &self.dialect {
+            return documents.delete(self, original);
+        }
         let shown = (0..self.columns.len())
-            .filter(|ix| self.columns[*ix].is_some() && !self.key.contains(ix))
+            .filter(|ix| {
+                self.columns[*ix].is_some() && !self.key.contains(ix) && !self.locked.contains(ix)
+            })
             .map(|ix| self.holds(ix, original));
         let filter: Vec<String> = std::iter::once(self.key_filter(original))
             .chain(shown)
             .collect();
         format!(
-            "DELETE FROM {} WHERE {} RETURNING *",
+            "DELETE FROM {} WHERE {} RETURNING {}",
             self.name(),
-            filter.join(" AND ")
+            filter.join(" AND "),
+            // `*` leaves SQLite's rowid out, and it is what finds the row.
+            if self.keyed_by_rowid() {
+                "rowid, *"
+            } else {
+                "*"
+            }
         )
+    }
+
+    /// A SQLite table without a primary key, whose rows are found by rowid.
+    fn keyed_by_rowid(&self) -> bool {
+        self.dialect == Dialect::Sqlite
+            && (self.key.first())
+                .and_then(|ix| self.columns.get(*ix)?.as_deref())
+                .is_some_and(|name| name == sqlite::ROWID)
+            && self
+                .meta
+                .columns
+                .last()
+                .is_some_and(|c| c.name == sqlite::ROWID)
     }
 
     /// Undoes [`Self::insert_sql`]: deletes the row that came back as `row`
     /// (in the result's columns).
     pub fn undo_insert_sql(&self, row: &[Option<String>]) -> String {
+        if let Dialect::Mongo(documents) = &self.dialect {
+            return documents.undo_insert(self, row);
+        }
         format!(
             "DELETE FROM {} WHERE {} RETURNING {}",
             self.name(),
@@ -494,6 +661,9 @@ impl EditTarget {
     /// Undoes an update: `edit`'s changed columns go back to what was
     /// loaded, on the row as it is `after` the write.
     pub fn undo_update_sql(&self, edit: &RowEdit, after: &[Option<String>]) -> String {
+        if let Dialect::Mongo(documents) = &self.dialect {
+            return documents.undo_update(self, edit, after);
+        }
         self.update_sql(&RowEdit {
             row: edit.row,
             original: after.to_vec(),
@@ -506,10 +676,26 @@ impl EditTarget {
     /// Undoes [`Self::delete_sql`]: inserts the whole row it returned, in
     /// the table's `columns`. Generated columns are left to the server, and
     /// an identity that is always generated takes the old value all the same.
-    pub fn undo_delete_sql(&self, columns: &[String], row: &[Option<String>]) -> String {
+    /// `literals` are [`Applied::literals`] of the row, when there are any.
+    pub fn undo_delete_sql(
+        &self,
+        columns: &[String],
+        row: &[Option<String>],
+        literals: Option<&Vec<String>>,
+    ) -> String {
+        if let Dialect::Mongo(documents) = &self.dialect {
+            return documents.undo_delete(self, columns, row);
+        }
         let meta = |name: &String| self.meta.columns.iter().find(|c| &c.name == name);
-        let kept: Vec<(&String, &Option<String>)> = (columns.iter().zip(row))
-            .filter(|(name, _)| !meta(name).is_some_and(|c| c.generated))
+        let kept: Vec<(&String, String)> = (columns.iter().zip(row).enumerate())
+            .filter(|(_, (name, _))| !meta(name).is_some_and(|c| c.generated))
+            .map(|(i, (name, cell))| {
+                let exact = literals.and_then(|l| l.get(i)).cloned();
+                (
+                    name,
+                    exact.unwrap_or_else(|| self.literal(name, cell.as_deref())),
+                )
+            })
             .collect();
         let overriding = if kept
             .iter()
@@ -520,9 +706,7 @@ impl EditTarget {
             ""
         };
         let names: Vec<String> = kept.iter().map(|(name, _)| quote_ident(name)).collect();
-        let cells: Vec<String> = (kept.iter())
-            .map(|(_, cell)| value(cell.as_deref()))
-            .collect();
+        let cells: Vec<&str> = kept.iter().map(|(_, cell)| cell.as_str()).collect();
         format!(
             "INSERT INTO {} ({}){overriding} VALUES ({}) RETURNING {}",
             self.name(),
@@ -539,7 +723,10 @@ impl EditTarget {
 
     /// A shown row as an INSERT, for the clipboard.
     pub fn row_insert_sql(&self, row: &[Option<String>]) -> String {
-        let cell = |ix: usize| value(row.get(ix).and_then(|c| c.as_deref()));
+        if let Dialect::Mongo(documents) = &self.dialect {
+            return documents.row_insert(self, row);
+        }
+        let cell = |ix: usize| self.value(ix, row.get(ix).and_then(|c| c.as_deref()));
         format!(
             "INSERT INTO {} ({}) VALUES ({});",
             self.name(),
@@ -552,7 +739,10 @@ impl EditTarget {
 
     /// A shown row as an UPDATE of its other columns by its primary key.
     pub fn row_update_sql(&self, row: &[Option<String>]) -> String {
-        let cell = |ix: usize| value(row.get(ix).and_then(|c| c.as_deref()));
+        if let Dialect::Mongo(documents) = &self.dialect {
+            return documents.row_update(self, row);
+        }
+        let cell = |ix: usize| self.value(ix, row.get(ix).and_then(|c| c.as_deref()));
         let mut set: Vec<usize> = self.copied().filter(|ix| !self.key.contains(ix)).collect();
         if set.is_empty() {
             set = self.copied().collect();
@@ -580,6 +770,9 @@ impl EditTarget {
     /// The statement that reads the row `key` refers to from `row`; `None`
     /// when a key column is NULL or not in the result.
     pub fn referenced_sql(&self, key: &ForeignKey, row: &[Option<String>]) -> Option<String> {
+        if let Dialect::Mongo(documents) = &self.dialect {
+            return documents.referenced(self, key, row);
+        }
         let mut filter = Vec::new();
         for (name, referenced) in key.columns.iter().zip(&key.ref_columns) {
             let ix = (self.columns.iter()).position(|c| c.as_ref() == Some(name))?;
@@ -587,7 +780,7 @@ impl EditTarget {
             filter.push(format!(
                 "{} = {}",
                 quote_ident(referenced),
-                value(Some(cell))
+                self.value(ix, Some(cell))
             ));
         }
         if filter.is_empty() {
@@ -659,6 +852,16 @@ impl EditTarget {
     /// Whether a row can be cloned: the result must show every column that
     /// is written, or the copy would lose the rest.
     pub fn can_clone(&self) -> Result<(), &'static str> {
+        if !self.locked.is_empty() {
+            return Err("Some values are not shown exactly, so a copy would differ");
+        }
+        if let Dialect::Mongo(documents) = &self.dialect {
+            return if documents.is_partial() {
+                Err("The projection leaves fields out, so a copy would lack them")
+            } else {
+                Ok(())
+            };
+        }
         if self.hidden().all(|c| c.generated) {
             Ok(())
         } else {
@@ -779,6 +982,7 @@ impl PgConnection {
             message: error.message,
             detail: error.detail,
             hint: error.hint,
+            ..WriteError::default()
         };
         let in_transaction = match self.execute("SAVEPOINT socode_edit", 0).await {
             Ok(_) => true,
@@ -800,9 +1004,7 @@ impl PgConnection {
                     failure = Some(WriteError {
                         at: Some(at),
                         matched: Some(result.rows.len()),
-                        message: String::new(),
-                        detail: None,
-                        hint: None,
+                        ..WriteError::default()
                     });
                 }
                 Err(DbError {
@@ -817,6 +1019,7 @@ impl PgConnection {
                         message,
                         detail,
                         hint,
+                        ..WriteError::default()
                     });
                 }
             }
@@ -838,6 +1041,7 @@ impl PgConnection {
         Ok(Applied {
             rows,
             in_transaction,
+            ..Applied::default()
         })
     }
 
@@ -1421,7 +1625,8 @@ mod tests {
         assert_eq!(
             target.undo_delete_sql(
                 &table,
-                &cells(&[Some("7"), Some("3"), None, Some("t"), Some("9")])
+                &cells(&[Some("7"), Some("3"), None, Some("t"), Some("9")]),
+                None
             ),
             format!(
                 "INSERT INTO \"shop\".\"items\" (\"order_id\", \"line\", \"note\", \"active\") \
@@ -1475,7 +1680,7 @@ mod tests {
         let empty = cells(&[Some("n"), Some("2"), None, Some("x"), Some("true")]);
         assert_eq!(target.referenced_sql(key, &empty), None);
         assert_eq!(
-            row_sql("shop", "Orders", "Order \"No\"", "o'neil"),
+            row_sql(DbKind::Postgres, "shop", "Orders", "Order \"No\"", "o'neil"),
             "SELECT * FROM \"shop\".\"Orders\" WHERE \"Order \"\"No\"\"\" = 'o''neil'"
         );
     }
@@ -1570,8 +1775,7 @@ mod tests {
             at: Some(0),
             matched,
             message: message.into(),
-            detail: None,
-            hint: None,
+            ..WriteError::default()
         };
         assert_eq!(
             failed(Some(2), "").reason(),
@@ -1732,7 +1936,7 @@ mod tests {
                     &edit,
                     &target.patch(&edit.original, applied.rows[1].1.clone()),
                 ),
-                target.undo_delete_sql(&applied.rows[0].0, &applied.rows[0].1),
+                target.undo_delete_sql(&applied.rows[0].0, &applied.rows[0].1, None),
             ];
             conn.write_statements(&undo).await.unwrap();
             assert_eq!(conn.execute(select, 100).await.unwrap().rows, base);

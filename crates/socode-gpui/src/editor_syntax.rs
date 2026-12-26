@@ -878,6 +878,13 @@ impl Session {
         self.update(text).cloned()
     }
 
+    /// The tokens of `text` and nothing else, for views that only paint a
+    /// document: the same tokens `analyze` gives the editor.
+    pub(crate) fn tokens(&mut self, text: &str) -> Option<&[Token]> {
+        self.update(text)?;
+        Some(&self.tokens)
+    }
+
     fn full_tokens(&self, tree: &Tree, text: &str) -> Vec<Token> {
         let mut tokens = highlight(self.grammar, tree, text, 0..text.len());
         if self.lang == Lang::Html {
