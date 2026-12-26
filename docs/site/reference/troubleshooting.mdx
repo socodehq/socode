@@ -1,25 +1,11 @@
 ---
 title: Troubleshooting
-description: Fix the first launch, missing agents and tools, browser and emulator problems, and find the logs.
+description: Fix missing agents and tools, browser and emulator problems, and find the logs.
 ---
 
 ## Installing and starting
 
-### macOS blocks the first launch
-
-SOCode is not notarized by Apple yet, so macOS stops it once.
-
-1. Move SOCode to **Applications** and open it. Close the warning.
-2. Open **System Settings → Privacy & Security**, scroll down and choose
-   **Open Anyway** next to SOCode.
-3. Confirm, and SOCode opens. macOS does not ask again.
-
-If the button does not appear, remove the download mark in Terminal and open
-SOCode again:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/SOCode.app
-```
+### SOCode does not open
 
 SOCode needs a Mac with Apple silicon and macOS 14 or later.
 
