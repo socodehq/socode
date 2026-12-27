@@ -80,6 +80,15 @@ impl HarnessUpdates {
         cx.emit(HarnessUpdatesEvent::Changed);
         cx.notify();
     }
+    #[cfg(test)]
+    pub(crate) fn set_updates(&mut self, updates: Vec<Update>, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.checking = false;
+        self.updates = updates;
+        self.rows.clear();
+        cx.emit(HarnessUpdatesEvent::Changed);
+        cx.notify();
+    }
     fn start(&mut self, targets: Vec<Update>, cx: &mut Context<Self>) {
         for update in targets {
             let kind = update.harness;

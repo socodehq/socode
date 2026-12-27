@@ -876,6 +876,11 @@ impl Shell {
     }
     /// The usage chips with the terminal controls at the far end.
     fn footer_row(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        // Fits the provider icon (12), usage bar (32), refresh button and
+        // surrounding gaps/padding across both layouts; rounded is the wider
+        // one: 8 + 12 + 6 + 32 + 6 + 8 + 6 - 4 + 20 = 94 (classic uses 80,
+        // leaving room for an ellipsis).
+        const USAGE_FOOTER_MIN_WIDTH: f32 = 94.;
         let height = if self.workspace.boxy_layout() {
             28.
         } else {
@@ -890,18 +895,15 @@ impl Shell {
             })
             .flex()
             .items_center()
-            // In a narrow window the usage is cut off, never under the buttons.
+            // In a narrow window the usage text shortens, never under the buttons.
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(height))
-                    .overflow_hidden()
-                    .child(
-                        self.usage_footer
-                            .clone()
-                            .cached(StyleRefinement::default().w_full().h(px(height))),
-                    ),
+                self.usage_footer.clone().cached(
+                    StyleRefinement::default()
+                        .flex_1()
+                        .min_w(px(USAGE_FOOTER_MIN_WIDTH))
+                        .mr(px(super::terminal_dock::FOOTER_GAP))
+                        .h(px(height)),
+                ),
             )
             .map(|d| {
                 let harness = self.harness_updates_button(cx);

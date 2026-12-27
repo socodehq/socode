@@ -244,6 +244,11 @@ impl UsageFooter {
     pub(crate) fn kind(&self) -> Kind {
         self.kind
     }
+    #[cfg(test)]
+    pub(crate) fn set_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        self.cache[index(self.kind)].complete(Ok(snapshot));
+        cx.notify();
+    }
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             self.dismiss(window, cx);
@@ -389,6 +394,7 @@ impl UsageFooter {
             });
             return div()
                 .id("usage-details-content")
+                .debug_selector(|| "usage-details-content".into())
                 .role(Role::Dialog)
                 .aria_label(format!("{} usage details", self.kind.label()))
                 .track_focus(&self.details)
@@ -424,6 +430,7 @@ impl UsageFooter {
             .is_some_and(|s| !s.windows.is_empty());
         div()
             .id("usage-details-content")
+            .debug_selector(|| "usage-details-content".into())
             .role(Role::Dialog)
             .aria_label(format!("{} usage details", self.kind.label()))
             .track_focus(&self.details)
@@ -1003,6 +1010,7 @@ impl Render for UsageFooter {
         let classic = self.classic;
         div()
             .id("usage-footer")
+            .debug_selector(|| "usage-footer".into())
             .role(Role::Group)
             .aria_label("Provider usage")
             .h(px(if classic { 28. } else { 30. }))
@@ -1017,6 +1025,7 @@ impl Render for UsageFooter {
             .child(
                 div()
                     .id("usage-provider-chip")
+                    .debug_selector(|| "usage-provider-chip".into())
                     .role(Role::Button)
                     .aria_label(format!("{} usage details", self.kind.label()))
                     .aria_description(description)
@@ -1032,7 +1041,7 @@ impl Render for UsageFooter {
                             d.px(px(8.)).rounded_full()
                         }
                     })
-                    .flex_shrink_0()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -1045,6 +1054,7 @@ impl Render for UsageFooter {
                             div()
                                 .w(px(32.))
                                 .h(px(4.))
+                                .flex_shrink_0()
                                 .rounded_full()
                                 .bg(content(0.1))
                                 .overflow_hidden()
@@ -1057,7 +1067,7 @@ impl Render for UsageFooter {
                                 ),
                         )
                     })
-                    .child(label)
+                    .child(div().min_w_0().truncate().child(label))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx)))
                     .on_action(
                         cx.listener(|this, _: &ToggleUsage, window, cx| this.toggle(window, cx)),
@@ -1066,6 +1076,7 @@ impl Render for UsageFooter {
             .child(
                 div()
                     .id("refresh-usage")
+                    .debug_selector(|| "refresh-usage".into())
                     .role(Role::Button)
                     .aria_label("Refresh usage")
                     .track_focus(&self.refresh_focus)

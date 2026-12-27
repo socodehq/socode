@@ -2292,6 +2292,7 @@ impl Shell {
         Some(
             div()
                 .id("footer-git-branch")
+                .debug_selector(|| "footer-git-branch".into())
                 .role(Role::Button)
                 .aria_label(SharedString::from(format!(
                     "Branch {branch}. Switch branch"
@@ -9837,6 +9838,371 @@ mod tests {
         visual.run_until_parked();
         assert!(visual.debug_bounds("memory-panel").is_none());
         assert!(visual.debug_bounds("footer-memory").is_some());
+    }
+    fn two_window_usage_snapshot() -> socode_core::usage::Snapshot {
+        let now = socode_core::usage::now_ms();
+        socode_core::usage::Snapshot {
+            windows: vec![
+                socode_core::usage::Window {
+                    used_percent: 5.,
+                    minutes: 300,
+                    resets_at: Some(now + 4 * 3_600_000 + 7 * 60_000),
+                },
+                socode_core::usage::Window {
+                    used_percent: 18.,
+                    minutes: 10_080,
+                    resets_at: Some(now + 3 * 86_400_000 + 2 * 3_600_000),
+                },
+            ],
+            updated_at: now,
+            ..Default::default()
+        }
+    }
+    fn waiting_harness_update() -> Vec<socode_core::harness_updates::Update> {
+        vec![socode_core::harness_updates::Update {
+            harness: Kind::Claude,
+            installed: "1.0.0".into(),
+            latest: "1.1.0".into(),
+        }]
+    }
+    #[gpui::test]
+    fn footer_usage_does_not_overlap_updates_chip_in_narrow_row(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        for classic in [true, false] {
+            for width in [1040., 860.] {
+                visual.simulate_resize(gpui::size(px(width), px(600.)));
+                window
+                    .update(visual, |shell, w, cx| {
+                        shell.workspace.classic_layout = classic;
+                        shell.workspace.new_layout_boxy = false;
+                        shell.workspace.sidebar_visible = true;
+                        shell.workspace.sidebar_width = 240.;
+                        if !shell.workspace.right_panel_open {
+                            shell.toggle_right_panel(w, cx);
+                        }
+                        shell.workspace.right_panel_width = 200.;
+                        shell.layout_changed(cx);
+                        shell.usage_footer.update(cx, |footer, cx| {
+                            footer.set_snapshot(two_window_usage_snapshot(), cx);
+                        });
+                        shell.notification_state.harness.update(cx, |notice, cx| {
+                            notice.set_updates(waiting_harness_update(), cx);
+                        });
+                    })
+                    .unwrap();
+                visual.run_until_parked();
+                visual.refresh().unwrap();
+                let chip = visual.debug_bounds("usage-provider-chip").unwrap();
+                let refresh = visual.debug_bounds("refresh-usage").unwrap();
+                let updates = visual.debug_bounds("footer-harness-updates").unwrap();
+                assert!(
+                    refresh.right() <= updates.left(),
+                    "classic={classic} width={width}: refresh right ({:?}) must be at or before updates left ({:?})",
+                    refresh.right(),
+                    updates.left(),
+                );
+                let margin = if classic { px(4.) } else { px(0.) };
+                assert!(
+                    chip.right() <= refresh.left() + margin,
+                    "classic={classic} width={width}: chip right ({:?}) must be at or before refresh left ({:?})",
+                    chip.right(),
+                    refresh.left(),
+                );
+            }
+        }
+    }
+    #[gpui::test]
+    fn footer_usage_does_not_overlap_keep_awake_without_updates_chip(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(px(1400.), px(600.)));
+        window
+            .update(visual, |shell, w, cx| {
+                shell.workspace.classic_layout = true;
+                shell.workspace.new_layout_boxy = false;
+                shell.workspace.sidebar_visible = true;
+                shell.workspace.sidebar_width = 240.;
+                if shell.workspace.right_panel_open {
+                    shell.toggle_right_panel(w, cx);
+                }
+                shell.layout_changed(cx);
+                shell.usage_footer.update(cx, |footer, cx| {
+                    footer.set_snapshot(two_window_usage_snapshot(), cx);
+                });
+                // The process's first window looks for real updates: drop them.
+                shell.notification_state.harness.update(cx, |notice, cx| {
+                    notice.set_updates(Vec::new(), cx);
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let full_chip_width = visual
+            .debug_bounds("usage-provider-chip")
+            .unwrap()
+            .size
+            .width;
+
+        visual.simulate_resize(gpui::size(px(860.), px(600.)));
+        window
+            .update(visual, |shell, w, cx| {
+                shell.workspace.sidebar_visible = true;
+                shell.workspace.sidebar_width = 240.;
+                if !shell.workspace.right_panel_open {
+                    shell.toggle_right_panel(w, cx);
+                }
+                shell.workspace.right_panel_width = 200.;
+                shell.layout_changed(cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("footer-harness-updates").is_none());
+        let chip = visual.debug_bounds("usage-provider-chip").unwrap();
+        let refresh = visual.debug_bounds("refresh-usage").unwrap();
+        let keep_awake = visual.debug_bounds("footer-keep-awake").unwrap();
+        assert!(
+            chip.size.width < full_chip_width,
+            "narrow chip ({:?}) should shorten below full width ({:?})",
+            chip.size.width,
+            full_chip_width,
+        );
+        assert!(
+            refresh.right() <= keep_awake.left(),
+            "refresh right ({:?}) must be at or before keep awake left ({:?})",
+            refresh.right(),
+            keep_awake.left(),
+        );
+        assert!(
+            chip.right() <= refresh.left() + px(4.),
+            "chip right ({:?}) must be at or before refresh left ({:?})",
+            chip.right(),
+            refresh.left(),
+        );
+    }
+    #[gpui::test]
+    fn footer_usage_keeps_full_width_and_unchanged_bounds_in_wide_row(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |shell, w, cx| {
+                shell.workspace.classic_layout = true;
+                shell.workspace.new_layout_boxy = false;
+                shell.workspace.sidebar_visible = true;
+                shell.workspace.sidebar_width = 240.;
+                if shell.workspace.right_panel_open {
+                    shell.toggle_right_panel(w, cx);
+                }
+                shell.layout_changed(cx);
+                shell.usage_footer.update(cx, |footer, cx| {
+                    footer.set_snapshot(two_window_usage_snapshot(), cx);
+                });
+                shell.notification_state.harness.update(cx, |notice, cx| {
+                    notice.set_updates(waiting_harness_update(), cx);
+                });
+                shell.git.update(cx, |git, cx| {
+                    git.index = Some(socode_core::scm::DiffIndex {
+                        branch: Some("main".into()),
+                        ..Default::default()
+                    });
+                    cx.notify();
+                });
+            })
+            .unwrap();
+
+        let measure = |visual: &mut gpui::VisualTestContext, width: f32| {
+            visual.simulate_resize(gpui::size(px(width), px(600.)));
+            visual.run_until_parked();
+            visual.refresh().unwrap();
+            (
+                visual.debug_bounds("usage-footer").unwrap(),
+                visual.debug_bounds("usage-provider-chip").unwrap(),
+                visual.debug_bounds("refresh-usage").unwrap(),
+                visual.debug_bounds("footer-harness-updates").unwrap(),
+                visual.debug_bounds("footer-keep-awake").unwrap(),
+                visual.debug_bounds("footer-memory").unwrap(),
+                visual.debug_bounds("footer-plugins").unwrap(),
+                visual.debug_bounds("footer-databases").unwrap(),
+                visual.debug_bounds("footer-git-branch").unwrap(),
+                visual.debug_bounds("footer-action-menu").unwrap(),
+            )
+        };
+        let (
+            usage,
+            chip,
+            refresh,
+            updates,
+            keep_awake,
+            memory,
+            plugins,
+            databases,
+            branch,
+            actions,
+        ) = measure(visual, 1400.);
+        let (
+            _,
+            wide_chip,
+            _,
+            wide_updates,
+            wide_keep_awake,
+            wide_memory,
+            wide_plugins,
+            wide_databases,
+            wide_branch,
+            wide_actions,
+        ) = measure(visual, 1800.);
+
+        assert_eq!(chip.size.width, wide_chip.size.width);
+        assert!(chip.size.width > px(150.));
+        assert_eq!(chip.left(), usage.left() - px(4.));
+        assert_eq!(chip.size.height, px(20.));
+        assert_eq!(refresh.left(), chip.right() + px(2.));
+        assert_eq!(refresh.size, gpui::size(px(18.), px(18.)));
+        assert!(refresh.right() < updates.left());
+
+        let gap = px(terminal_dock::FOOTER_GAP);
+        for (left, right) in [
+            (updates, keep_awake),
+            (keep_awake, memory),
+            (memory, plugins),
+            (plugins, databases),
+            (databases, branch),
+            (branch, actions),
+        ] {
+            assert_eq!(right.left() - left.right(), gap);
+        }
+        assert_eq!(actions.right(), px(1400. - 12.));
+        assert_eq!(updates.size, wide_updates.size);
+        assert_eq!(keep_awake.size, wide_keep_awake.size);
+        assert_eq!(memory.size, wide_memory.size);
+        assert_eq!(plugins.size, wide_plugins.size);
+        assert_eq!(databases.size, wide_databases.size);
+        assert_eq!(branch.size, wide_branch.size);
+        assert_eq!(actions.size, wide_actions.size);
+    }
+    #[gpui::test]
+    fn showing_and_dismissing_updates_chip_restores_usage_width(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(px(1080.), px(600.)));
+        window
+            .update(visual, |shell, w, cx| {
+                shell.workspace.classic_layout = true;
+                shell.workspace.new_layout_boxy = false;
+                shell.workspace.sidebar_visible = true;
+                shell.workspace.sidebar_width = 240.;
+                if !shell.workspace.right_panel_open {
+                    shell.toggle_right_panel(w, cx);
+                }
+                shell.workspace.right_panel_width = 200.;
+                shell.layout_changed(cx);
+                shell.usage_footer.update(cx, |footer, cx| {
+                    footer.set_snapshot(two_window_usage_snapshot(), cx);
+                });
+                // The process's first window looks for real updates: drop them.
+                shell.notification_state.harness.update(cx, |notice, cx| {
+                    notice.set_updates(Vec::new(), cx);
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("footer-harness-updates").is_none());
+        let before = visual.debug_bounds("usage-provider-chip").unwrap();
+
+        window
+            .update(visual, |shell, _, cx| {
+                shell.notification_state.harness.update(cx, |notice, cx| {
+                    notice.set_updates(waiting_harness_update(), cx);
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let with_updates = visual.debug_bounds("usage-provider-chip").unwrap();
+        let refresh = visual.debug_bounds("refresh-usage").unwrap();
+        let updates = visual.debug_bounds("footer-harness-updates").unwrap();
+        assert!(
+            with_updates.size.width < before.size.width,
+            "updates chip should narrow usage from {:?} to {:?}",
+            before.size.width,
+            with_updates.size.width,
+        );
+        assert!(refresh.right() <= updates.left());
+
+        window
+            .update(visual, |shell, w, cx| {
+                shell.run_harness_updates_menu("dismiss", w, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("footer-harness-updates").is_none());
+        let after = visual.debug_bounds("usage-provider-chip").unwrap();
+        assert_eq!(after.size.width, before.size.width);
+    }
+    #[gpui::test]
+    fn clicking_narrow_usage_chip_opens_unclipped_popover_above_footer(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            crate::popover::bind(cx);
+            crate::usage_footer::bind(cx);
+        });
+        let (window, _, _) = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(px(860.), px(600.)));
+        window
+            .update(visual, |shell, w, cx| {
+                shell.workspace.classic_layout = true;
+                shell.workspace.new_layout_boxy = false;
+                shell.workspace.sidebar_visible = true;
+                shell.workspace.sidebar_width = 240.;
+                if !shell.workspace.right_panel_open {
+                    shell.toggle_right_panel(w, cx);
+                }
+                shell.workspace.right_panel_width = 200.;
+                shell.layout_changed(cx);
+                shell.usage_footer.update(cx, |footer, cx| {
+                    footer.set_snapshot(two_window_usage_snapshot(), cx);
+                });
+                shell.notification_state.harness.update(cx, |notice, cx| {
+                    notice.set_updates(waiting_harness_update(), cx);
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let chip = visual.debug_bounds("usage-provider-chip").unwrap();
+        let viewport = window.update(visual, |_, w, _| w.viewport_size()).unwrap();
+
+        visual.simulate_click(chip.center(), Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let popover = visual.debug_bounds("usage-details-content").unwrap();
+        assert!(
+            popover.bottom() <= chip.top(),
+            "popover bottom ({:?}) should open above chip top ({:?})",
+            popover.bottom(),
+            chip.top(),
+        );
+        assert!(
+            popover.size.width >= px(250.),
+            "popover ({:?}) must not be clipped to the narrow usage chip ({:?})",
+            popover.size.width,
+            chip.size.width,
+        );
+        assert!(popover.size.height > px(100.));
+        assert!(popover.left() >= px(0.) && popover.right() <= viewport.width);
+        assert!(popover.top() >= px(0.));
+
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("usage-details-content").is_none());
     }
     #[gpui::test]
     fn usage_footer_follows_active_tabs_and_provider_changes(cx: &mut TestAppContext) {
