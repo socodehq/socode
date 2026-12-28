@@ -89,12 +89,21 @@ impl Shell {
         &self,
         cx: &App,
     ) -> Vec<(&'static str, &'static str, &'static str, RightTab)> {
+        self.host_items(ToolHost::Panel, cx)
+    }
+
+    /// The same for any host.
+    pub(super) fn host_items(
+        &self,
+        host: ToolHost,
+        cx: &App,
+    ) -> Vec<(&'static str, &'static str, &'static str, RightTab)> {
         let extras = self.active_extra_keys(cx);
         let extra_tabs = crate::code_shell::panel_tabs::tabs(cx);
         let tools_usable = self.tools_usable(cx);
         self.workspace
             .panel_places
-            .tools_in(ToolHost::Panel, &extras)
+            .tools_in(host, &extras)
             .into_iter()
             .filter_map(|key| {
                 let tab = tab_from_key(key, &extras)?;
@@ -176,12 +185,8 @@ impl Shell {
     }
 
     pub(super) fn tool_bar_item_menu(&self, cx: &App) -> Vec<MenuItem> {
-        let mut items = vec![
-            MenuAction::new("move-tool", "Move to Sidebar")
-                .icon("sidebar")
-                .into(),
-            MenuItem::Separator,
-        ];
+        let mut items = super::move_items(ToolHost::Panel);
+        items.push(MenuItem::Separator);
         items.extend(self.tool_bar_menu(cx));
         items
     }

@@ -296,7 +296,7 @@ pub(crate) struct RightPanel {
     tab: RightTab,
     /// The selected tool of each open panel (`[left, right]`). Both enabled
     /// views read and poll simultaneously when both panels are open.
-    active_tabs: [Option<RightTab>; 2],
+    active_tabs: [Option<RightTab>; 3],
     order: Vec<RightTab>,
     shown: bool,
     sidebar_tab: Option<RightTab>,
@@ -363,7 +363,7 @@ impl RightPanel {
             history,
             worktrees,
             tab,
-            active_tabs: [None, None],
+            active_tabs: [None; 3],
             order: RightTab::normalize(&order),
             shown: false,
             sidebar_tab: None,
@@ -555,16 +555,17 @@ impl RightPanel {
         self.active_tabs[1] = shown.then_some(self.tab);
         self.sync_panes(cx);
     }
-    /// Sets which tool each host (`[sidebar, panel]`) currently shows so both
-    /// visible tools read and refresh simultaneously.
+    /// Sets which tool each host (`[sidebar, panel, column]`) currently shows
+    /// so every visible tool reads and refreshes at the same time.
     pub(crate) fn set_active_tabs(
         &mut self,
         sidebar: Option<RightTab>,
         panel: Option<RightTab>,
+        column: Option<RightTab>,
         cx: &mut Context<Self>,
     ) {
-        let next = [sidebar, panel];
-        let shown = sidebar.is_some() || panel.is_some();
+        let next = [sidebar, panel, column];
+        let shown = next.iter().any(Option::is_some);
         if self.active_tabs == next && self.shown == shown {
             return;
         }

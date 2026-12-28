@@ -119,7 +119,10 @@ fn a_heading_drags_only_its_section_to_the_closed_and_open_panel_and_back(cx: &m
             shell.panel_header_keys(cx)[..2],
             [RailSection::Groups.key(), TOOL_FILES]
         );
-        assert_eq!(shell.drawn_panel_section(cx), Some(RailSection::Groups));
+        assert_eq!(
+            shell.drawn_section(ToolHost::Panel, cx),
+            Some(RailSection::Groups)
+        );
     });
 
     // Dropped where it already is, a section changes nothing.
@@ -167,7 +170,10 @@ fn the_sections_stay_in_reach_in_chats_and_without_git(cx: &mut TestAppContext) 
     visual.simulate_click(tab, Default::default());
     draw(visual);
     change(&win, visual, |shell, window, cx| {
-        assert_eq!(shell.drawn_panel_section(cx), Some(RailSection::Chats));
+        assert_eq!(
+            shell.drawn_section(ToolHost::Panel, cx),
+            Some(RailSection::Chats)
+        );
         shell.open_tool(RightTab::Graph, false, window, cx);
         shell.select_project(CHATS.into(), window, cx);
     });
@@ -178,7 +184,10 @@ fn the_sections_stay_in_reach_in_chats_and_without_git(cx: &mut TestAppContext) 
     assert!(in_panel(visual, "rail-heading-chats"));
     change(&win, visual, |shell, _, cx| {
         assert!(shell.workspace.in_chats());
-        assert_eq!(shell.drawn_panel_section(cx), Some(RailSection::Chats));
+        assert_eq!(
+            shell.drawn_section(ToolHost::Panel, cx),
+            Some(RailSection::Chats)
+        );
         // The tool is only out of sight.
         let places = &shell.workspace.panel_places;
         assert_eq!(places.selected(ToolHost::Panel), Some(TOOL_GRAPH));
@@ -337,7 +346,10 @@ fn all_sections_move_and_one_without_rows_comes_back_to_its_place(cx: &mut TestA
     assert!(visual.debug_bounds("sidebar-tab-projects").is_some());
     change(&win, visual, |shell, _, cx| {
         let list = &shell.project_rail_list;
-        assert_eq!(shell.drawn_panel_section(cx), Some(RailSection::Pinned));
+        assert_eq!(
+            shell.drawn_section(ToolHost::Panel, cx),
+            Some(RailSection::Pinned)
+        );
         assert!(matches!(
             list.rows[..],
             [
@@ -381,7 +393,7 @@ fn the_menus_move_a_section_reset_returns_it_and_its_place_is_saved(cx: &mut Tes
     change(&win, visual, |shell, window, cx| {
         assert!(shell.menu_open(&target));
         shell.close_menu(cx);
-        shell.run_menu(target.clone(), "move-section", None, window, cx);
+        shell.run_menu(target.clone(), "move-to-panel", None, window, cx);
         assert_eq!(shell.section_host(RailSection::Pinned), ToolHost::Panel);
         let saved = shell.workspace.saved_json();
         let restored = Workspace::restore(Some(&saved), &[], "/work/monocode");
@@ -390,13 +402,13 @@ fn the_menus_move_a_section_reset_returns_it_and_its_place_is_saved(cx: &mut Tes
         let host = ToolHost::Panel;
         shell.run_menu(
             MenuTarget::PanelTab { host, key },
-            "move-tool",
+            "move-to-sidebar",
             None,
             window,
             cx,
         );
         assert_eq!(shell.section_host(RailSection::Pinned), ToolHost::Sidebar);
-        shell.run_menu(target, "move-section", None, window, cx);
+        shell.run_menu(target, "move-to-panel", None, window, cx);
         shell.reset_panel_layout(window, cx);
         for section in RailSection::ALL {
             assert_eq!(shell.section_host(section), ToolHost::Sidebar);

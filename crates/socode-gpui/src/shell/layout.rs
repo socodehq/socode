@@ -418,6 +418,7 @@ impl Shell {
             .flatten();
         let on_right = self.sidebar_on_right();
         let right_bar = self.tool_bar(cx);
+        let left_column = self.left_column(window, cx);
         let body = div()
             .flex_1()
             .min_h_0()
@@ -473,6 +474,7 @@ impl Shell {
                         ),
                 )
             })
+            .children(left_column)
             .child(
                 div()
                     .id("main-pane-frame")

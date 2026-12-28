@@ -379,6 +379,69 @@ impl Shell {
             .into_any()
     }
 
+    /// The session list as a section of its own, in the tool panel or the left
+    /// column: the project's sessions with their search and "New session".
+    pub(super) fn sessions_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.refresh_sidebar_structure(cx);
+        div()
+            .id("monocode-sidebar")
+            .debug_selector(|| "sessions-section".into())
+            .track_focus(&self.sidebar_focus)
+            .key_context("SessionSidebar")
+            .on_action(
+                cx.listener(|this, _: &session_groups::RenameSidebarItem, window, cx| {
+                    this.rename_sidebar_item(window, cx)
+                }),
+            )
+            .on_action(cx.listener(
+                |this, _: &session_groups::DeleteSidebarSelection, window, cx| {
+                    this.delete_sidebar_selection(window, cx)
+                },
+            ))
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(34.))
+                    .flex_shrink_0()
+                    .pl_3()
+                    .pr_2()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(content(0.5))
+                            .child(self.project_label(&self.workspace.project)),
+                    )
+                    .child(
+                        icon_button("sessions-section-new", "New session", "plus")
+                            .debug_selector(|| "sessions-section-new".into())
+                            .size(px(20.))
+                            .on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))),
+                    ),
+            )
+            .child(self.classic_conversation_search(cx))
+            .child(self.virtual_sidebar(cx))
+            .into_any()
+    }
+
+    /// The width the session list is drawn at.
+    pub(super) fn session_list_width(&self) -> f32 {
+        use super::panel_places::{RailSection, ToolHost};
+        match self.section_host(RailSection::Sessions) {
+            ToolHost::Sidebar => self.workspace.sidebar_width,
+            ToolHost::Panel => self.right_panel_width(),
+            ToolHost::Column => self.column_width(),
+        }
+    }
+
     fn classic_workspace_picker(&self, cx: &Context<Self>) -> AnyElement {
         if self.workspace.project.is_empty() || self.workspace.project == "~" {
             return div()

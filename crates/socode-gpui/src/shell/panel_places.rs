@@ -5,13 +5,16 @@
 //! placement, fallback, persistence and column geometry can be tested on their
 //! own. The shell asks them; nothing else decides where a tool or button lives.
 //!
-//! There are two hosts for tools and the sidebar's sections:
+//! There are three hosts for tools and the sidebar's sections:
 //! `ToolHost::Sidebar` (inside the project rail on whichever side of the window
-//! the sidebar sits) and `ToolHost::Panel` (the single right-hand tool panel).
+//! the sidebar sits), `ToolHost::Panel` (the right-hand tool panel) and
+//! `ToolHost::Column` (a column at the workspace's left, there only while it
+//! holds something, without an icon bar of its own).
 //!
-//! A section (Chats, Pinned, Groups, Projects) is in the panel when its key is
-//! in `panel_order`, and otherwise in the sidebar's own list, where its place
-//! is fixed. Callers pass the sections that have rows with the registered
+//! A section (Sessions, Chats, Pinned, Groups, Projects) is in the panel or
+//! the column when its key is in that host's order, and otherwise in the
+//! sidebar, where its place is fixed: the Sessions button of the compact rail,
+//! and the headings of the open one's list. Callers pass the sections that have rows with the registered
 //! feature tabs (`active_extras`), so one without rows has no tab but keeps
 //! its place.
 use crate::right_panel::{ExtraTab, RightTab, WIDTH_DEFAULT, WIDTH_MAX, WIDTH_MIN};
@@ -23,10 +26,12 @@ pub(crate) const TOOL_WORKTREES: &str = "worktrees";
 pub(crate) const TOOL_CHANGES: &str = "changes";
 const BUILTIN_TOOLS: [&str; 4] = [TOOL_FILES, TOOL_GRAPH, TOOL_WORKTREES, TOOL_CHANGES];
 
-/// One heading of the sidebar's list with its rows, which can move to the
-/// tool panel on its own.
+/// One part of the sidebar which can move to the tool panel or the left column
+/// on its own: a heading of its list with its rows, or the session list that
+/// the compact rail's Sessions button stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RailSection {
+    Sessions,
     Chats,
     Pinned,
     Groups,
@@ -34,12 +39,20 @@ pub(crate) enum RailSection {
 }
 
 impl RailSection {
-    /// In the order the sidebar lists them.
-    pub(crate) const ALL: [Self; 4] = [Self::Chats, Self::Pinned, Self::Groups, Self::Projects];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Sessions,
+        Self::Chats,
+        Self::Pinned,
+        Self::Groups,
+        Self::Projects,
+    ];
+    /// Those with a heading in the sidebar's list, in its order.
+    pub(crate) const LISTED: [Self; 4] = [Self::Chats, Self::Pinned, Self::Groups, Self::Projects];
 
     /// The saved key. The prefix keeps it apart from tools and feature tabs.
     pub(crate) fn key(self) -> &'static str {
         match self {
+            Self::Sessions => "section:sessions",
             Self::Chats => "section:chats",
             Self::Pinned => "section:pinned",
             Self::Groups => "section:groups",
@@ -55,14 +68,14 @@ impl RailSection {
         Self::from_key(tab.key())
     }
 
-    /// The section as a tab of the panel.
-    #[cfg(test)]
+    /// The section as a tab of the panel or the column.
     pub(crate) fn tab(self) -> RightTab {
         RightTab::Extra(ExtraTab(self.key()))
     }
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Sessions => "Sessions",
             Self::Chats => crate::chats::NAME,
             Self::Pinned => "Pinned",
             Self::Groups => "Groups",
@@ -78,6 +91,7 @@ impl RailSection {
 
     pub(crate) fn icon(self) -> &'static str {
         match self {
+            Self::Sessions => "chatting",
             Self::Chats => "chat",
             Self::Pinned => "pin",
             Self::Groups => "folder-tree",
@@ -88,6 +102,7 @@ impl RailSection {
     /// The id of its tab in the panel's header.
     pub(crate) fn tab_id(self) -> &'static str {
         match self {
+            Self::Sessions => "right-panel-section-sessions",
             Self::Chats => "right-panel-section-chats",
             Self::Pinned => "right-panel-section-pinned",
             Self::Groups => "right-panel-section-groups",
@@ -119,21 +134,33 @@ impl PanelSide {
     }
 }
 
-/// Which of the two hosts currently holds a tool or a sidebar section.
+/// Which of the hosts currently holds a tool or a sidebar section.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ToolHost {
     Sidebar,
     #[default]
     Panel,
+    /// The column at the workspace's left.
+    Column,
 }
 
 impl ToolHost {
-    pub(crate) fn other(self) -> Self {
+    pub(crate) const ALL: [Self; 3] = [Self::Sidebar, Self::Column, Self::Panel];
+
+    /// The menu action that moves an item here, with its label and icon.
+    pub(crate) fn move_action(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Sidebar => Self::Panel,
-            Self::Panel => Self::Sidebar,
+            Self::Sidebar => ("move-to-sidebar", "Move to Sidebar", "sidebar"),
+            Self::Column => ("move-to-column", "Move to Left Column", "panel-left"),
+            Self::Panel => ("move-to-panel", "Move to Panel", "panel-right"),
         }
+    }
+
+    pub(crate) fn from_move_action(action: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|host| host.move_action().0 == action)
     }
 }
 
@@ -231,6 +258,16 @@ pub(crate) struct PanelPlaces {
     pub sidebar_order: Vec<String>,
     #[serde(default = "default_panel_order", alias = "right_order")]
     pub panel_order: Vec<String>,
+    /// The left column. It is drawn while it is open and holds something that
+    /// can show in the project in front.
+    #[serde(default)]
+    pub column_open: bool,
+    #[serde(default = "default_panel_width")]
+    pub column_width: f32,
+    #[serde(default)]
+    pub column_tab: Option<String>,
+    #[serde(default)]
+    pub column_order: Vec<String>,
     #[serde(default)]
     pub left_buttons: Vec<String>,
     #[serde(default = "default_right_buttons")]
@@ -247,6 +284,10 @@ impl Default for PanelPlaces {
             panel_tab: default_panel_tab(),
             sidebar_order: Vec::new(),
             panel_order: default_panel_order(),
+            column_open: false,
+            column_width: default_panel_width(),
+            column_tab: None,
+            column_order: Vec::new(),
             left_buttons: Vec::new(),
             right_buttons: default_right_buttons(),
         }
@@ -328,28 +369,23 @@ impl PanelPlaces {
     /// unknown tool and button keys intact.
     pub(crate) fn normalize(&mut self) {
         self.panel_width = clamp_panel_width(self.panel_width);
+        self.column_width = clamp_panel_width(self.column_width);
 
         // A section in the sidebar is in its list, never among its tool tabs.
         self.sidebar_order.retain(|key| !is_section(key));
 
-        // Deduplicate tools across both hosts; every item lives in one host.
+        // Deduplicate tools across the hosts; every item lives in one host.
         let mut seen_tools = Vec::new();
-        self.sidebar_order.retain(|key| {
-            if seen_tools.contains(key) {
-                false
-            } else {
-                seen_tools.push(key.clone());
-                true
-            }
-        });
-        self.panel_order.retain(|key| {
-            if seen_tools.contains(key) {
-                false
-            } else {
-                seen_tools.push(key.clone());
-                true
-            }
-        });
+        for host in ToolHost::ALL {
+            self.raw_order_mut(host).retain(|key| {
+                if seen_tools.contains(key) {
+                    false
+                } else {
+                    seen_tools.push(key.clone());
+                    true
+                }
+            });
+        }
         for builtin in BUILTIN_TOOLS {
             if !seen_tools.iter().any(|k| k == builtin) {
                 self.panel_order.push(builtin.to_owned());
@@ -393,6 +429,11 @@ impl PanelPlaces {
             && !self.panel_order.contains(tab)
         {
             self.panel_tab = None;
+        }
+        if let Some(tab) = &self.column_tab
+            && !self.column_order.contains(tab)
+        {
+            self.column_tab = None;
         }
     }
 
@@ -449,6 +490,7 @@ impl PanelPlaces {
         match host {
             ToolHost::Sidebar => &self.sidebar_order,
             ToolHost::Panel => &self.panel_order,
+            ToolHost::Column => &self.column_order,
         }
     }
 
@@ -456,6 +498,7 @@ impl PanelPlaces {
         match host {
             ToolHost::Sidebar => &mut self.sidebar_order,
             ToolHost::Panel => &mut self.panel_order,
+            ToolHost::Column => &mut self.column_order,
         }
     }
 
@@ -463,6 +506,7 @@ impl PanelPlaces {
         match host {
             ToolHost::Sidebar => self.sidebar_tab.as_deref(),
             ToolHost::Panel => self.panel_tab.as_deref(),
+            ToolHost::Column => self.column_tab.as_deref(),
         }
     }
 
@@ -470,7 +514,33 @@ impl PanelPlaces {
         match host {
             ToolHost::Sidebar => self.sidebar_tab = key,
             ToolHost::Panel => self.panel_tab = key,
+            ToolHost::Column => self.column_tab = key,
         }
+    }
+
+    /// Closes the panel or the column. The sidebar has its own list to show.
+    fn close(&mut self, host: ToolHost) {
+        match host {
+            ToolHost::Sidebar => {}
+            ToolHost::Panel => self.panel_open = false,
+            ToolHost::Column => self.column_open = false,
+        }
+    }
+
+    pub(crate) fn is_column_open(&self) -> bool {
+        self.column_open
+    }
+
+    pub(crate) fn set_column_open(&mut self, open: bool) {
+        self.column_open = open;
+    }
+
+    pub(crate) fn column_width(&self) -> f32 {
+        self.column_width
+    }
+
+    pub(crate) fn set_column_width(&mut self, width: f32) {
+        self.column_width = clamp_panel_width(width);
     }
 
     /// Returns the sidebar to its own Projects list without closing it.
@@ -481,18 +551,14 @@ impl PanelPlaces {
     /// Which host currently holds `key`. A section is in the sidebar until it
     /// is moved; unknown tools default to Panel.
     pub(crate) fn host_of(&self, key: &str) -> ToolHost {
-        if is_section(key) {
-            return if self.panel_order.iter().any(|k| k == key) {
-                ToolHost::Panel
-            } else {
+        ToolHost::ALL
+            .into_iter()
+            .find(|host| self.raw_order(*host).iter().any(|k| k == key))
+            .unwrap_or(if is_section(key) {
                 ToolHost::Sidebar
-            };
-        }
-        if self.sidebar_order.iter().any(|k| k == key) {
-            ToolHost::Sidebar
-        } else {
-            ToolHost::Panel
-        }
+            } else {
+                ToolHost::Panel
+            })
     }
 
     /// All currently registered tools placed in `host`, in order (including
@@ -521,8 +587,8 @@ impl PanelPlaces {
     /// Visible header tabs for `host`, in order.
     ///
     /// In the panel header Changes has no tab (the diff stat opens it). In the
-    /// sidebar tab row Changes gets its own tab beside "Projects" so the user
-    /// can switch back and drag it out.
+    /// sidebar's and the column's tab row it has one, so the user can switch
+    /// back and drag it out.
     pub(crate) fn visible_tabs<'a>(
         &'a self,
         host: ToolHost,
@@ -533,22 +599,23 @@ impl PanelPlaces {
             .iter()
             .map(String::as_str)
             .filter(|key| {
-                let allowed_in_header = host == ToolHost::Sidebar || *key != TOOL_CHANGES;
+                let allowed_in_header = host != ToolHost::Panel || *key != TOOL_CHANGES;
                 allowed_in_header && is_visible_tool(key, active_extras, hidden)
             })
             .collect()
     }
 
-    /// The panel's items that show in the current project, in order. Where the
-    /// project has no tools (`tools_usable` is false: Chats, a folder without
-    /// Git) only the sections are left.
-    pub(crate) fn panel_items_here<'a>(
+    /// The items of the panel or the column that show in the current project,
+    /// in order. Where the project has no tools (`tools_usable` is false:
+    /// Chats, a folder without Git) only the sections are left.
+    pub(crate) fn items_here<'a>(
         &'a self,
+        host: ToolHost,
         tools_usable: bool,
         active_extras: &[&str],
         hidden: &[&str],
     ) -> Vec<&'a str> {
-        self.panel_order
+        self.raw_order(host)
             .iter()
             .map(String::as_str)
             .filter(|key| is_visible_tool(key, active_extras, hidden))
@@ -556,17 +623,18 @@ impl PanelPlaces {
             .collect()
     }
 
-    /// The item the panel shows in the current project: the selected one, or
+    /// The item the host shows in the current project: the selected one, or
     /// the first section while the selected one cannot show here. The saved
     /// selection stays, so the tool is back in a project that has tools.
-    pub(crate) fn panel_item_here(
+    pub(crate) fn item_here(
         &self,
+        host: ToolHost,
         tools_usable: bool,
         active_extras: &[&str],
         hidden: &[&str],
     ) -> Option<&str> {
-        let items = self.panel_items_here(tools_usable, active_extras, hidden);
-        let selected = self.panel_tab.as_deref();
+        let items = self.items_here(host, tools_usable, active_extras, hidden);
+        let selected = self.selected(host);
         match items.iter().copied().find(|key| Some(*key) == selected) {
             Some(key) => Some(key),
             None => items.into_iter().find(|key| is_section(key)),
@@ -648,8 +716,9 @@ impl PanelPlaces {
     ///   to its Projects list.
     pub(crate) fn sync_extras(&mut self, active_extras: &[&str], hidden: &[&str]) {
         for &extra in active_extras.iter().filter(|key| !is_section(key)) {
-            let known = self.sidebar_order.iter().any(|k| k == extra)
-                || self.panel_order.iter().any(|k| k == extra);
+            let known = ToolHost::ALL
+                .into_iter()
+                .any(|host| self.raw_order(host).iter().any(|k| k == extra));
             if !known {
                 if self.panel_order.last().map(String::as_str) == Some(TOOL_CHANGES) {
                     let at = self.panel_order.len() - 1;
@@ -662,47 +731,29 @@ impl PanelPlaces {
         self.reconcile_selections(active_extras, hidden);
     }
 
-    /// Reconciles both hosts after hidden tabs or registered extras change.
+    /// Reconciles every host after hidden tabs or registered extras change.
     pub(crate) fn reconcile_selections(&mut self, active_extras: &[&str], hidden: &[&str]) {
-        // 1. Panel host.
-        if !self.has_visible_tools(ToolHost::Panel, active_extras, hidden) {
-            self.panel_open = false;
-            self.panel_tab = None;
-        } else {
-            let selected_valid = self.panel_tab.as_deref().is_some_and(|key| {
-                self.panel_order.iter().any(|k| k == key)
+        for host in ToolHost::ALL {
+            if !self.has_visible_tools(host, active_extras, hidden) {
+                self.set_selected_raw(host, None);
+                self.close(host);
+                continue;
+            }
+            let selected = self.selected(host);
+            // No selection in the sidebar is its Projects list.
+            if host == ToolHost::Sidebar && selected.is_none() {
+                continue;
+            }
+            let valid = selected.is_some_and(|key| {
+                self.raw_order(host).iter().any(|k| k == key)
                     && is_visible_tool(key, active_extras, hidden)
             });
-            if !selected_valid {
-                let fallback = self.next_visible_after_raw(
-                    ToolHost::Panel,
-                    self.panel_tab.as_deref(),
-                    active_extras,
-                    hidden,
-                );
-                match fallback {
-                    Some(next) => self.panel_tab = Some(next),
-                    None => {
-                        self.panel_open = false;
-                        self.panel_tab = None;
-                    }
+            if !valid {
+                let next = self.next_visible_after_raw(host, selected, active_extras, hidden);
+                if next.is_none() {
+                    self.close(host);
                 }
-            }
-        }
-
-        // 2. Sidebar host (`None` = Projects list, always valid).
-        if !self.has_visible_tools(ToolHost::Sidebar, active_extras, hidden) {
-            self.sidebar_tab = None;
-        } else if let Some(key) = self.sidebar_tab.as_deref() {
-            let selected_valid = self.sidebar_order.iter().any(|k| k == key)
-                && is_visible_tool(key, active_extras, hidden);
-            if !selected_valid {
-                self.sidebar_tab = self.next_visible_after_raw(
-                    ToolHost::Sidebar,
-                    Some(key),
-                    active_extras,
-                    hidden,
-                );
+                self.set_selected_raw(host, next);
             }
         }
     }
@@ -753,8 +804,8 @@ impl PanelPlaces {
     /// sidebar tab row, or icon bar). When `None`, `key` is appended last.
     ///
     /// If `key` was selected in `from_host` and leaves it, the next visible
-    /// tool in `from_host`'s order is selected; if none is left, `Panel`
-    /// closes and `Sidebar` returns to its Projects list.
+    /// tool in `from_host`'s order is selected; if none is left, `Panel` and
+    /// `Column` close and `Sidebar` returns to its Projects list.
     pub(crate) fn move_tool(
         &mut self,
         key: &str,
@@ -790,9 +841,10 @@ impl PanelPlaces {
             None
         };
 
-        // Remove `key` from both orders (guarantees uniqueness).
-        self.sidebar_order.retain(|k| k != key);
-        self.panel_order.retain(|k| k != key);
+        // Remove `key` from every order (guarantees uniqueness).
+        for host in ToolHost::ALL {
+            self.raw_order_mut(host).retain(|k| k != key);
+        }
 
         // Insert `key` into `to_host`. A section has its own place in the
         // sidebar's list, so there it needs no entry.
@@ -812,17 +864,13 @@ impl PanelPlaces {
                 match fallback {
                     Some(next) => self.set_selected_raw(from_host, Some(next)),
                     None => {
-                        if from_host == ToolHost::Panel {
-                            self.panel_open = false;
-                        }
+                        self.close(from_host);
                         self.set_selected_raw(from_host, None);
                     }
                 }
             }
             if !self.has_visible_tools(from_host, active_extras, hidden) {
-                if from_host == ToolHost::Panel {
-                    self.panel_open = false;
-                }
+                self.close(from_host);
                 self.set_selected_raw(from_host, None);
             }
         }
@@ -904,7 +952,10 @@ impl PanelPlaces {
         let mut panel_tab = self.panel_tab.clone();
 
         let mut unknown_tools = Vec::new();
-        for key in self.sidebar_order.iter().chain(&self.panel_order) {
+        for key in (self.sidebar_order.iter())
+            .chain(&self.panel_order)
+            .chain(&self.column_order)
+        {
             if !is_section(key)
                 && !is_available_tool(key, active_extras)
                 && !unknown_tools.contains(key)
@@ -945,6 +996,9 @@ impl PanelPlaces {
         self.panel_tab = panel_tab;
         self.sidebar_order.clear();
         self.panel_order = panel_order;
+        self.column_open = false;
+        self.column_tab = None;
+        self.column_order.clear();
         self.left_buttons.clear();
         self.right_buttons = right_buttons;
         self.reconcile_selections(active_extras, hidden);
@@ -982,6 +1036,7 @@ pub(crate) struct ColumnsInput {
     pub sidebar_side: PanelSide,
     pub sidebar_width: f32,
     pub session_sidebar_width: f32,
+    pub left_column_width: f32,
     pub right_panel_width: f32,
     pub right_bar_width: f32,
     /// Right edge of the top-left chrome (traffic lights + sidebar toggle +
@@ -995,11 +1050,12 @@ pub(crate) struct ColumnsInput {
 }
 
 /// Exact horizontal edges of all columns from left to right:
-/// `[left_sidebar, workspace, right_panel, right_bar, right_sidebar]`.
+/// `[left_sidebar, left_column, workspace, right_panel, right_bar, right_sidebar]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct WindowColumns {
     pub window_width: f32,
     pub left_sidebar: Column,
+    pub left_column: Column,
     pub workspace: Column,
     pub right_panel: Column,
     pub right_bar: Column,
@@ -1040,7 +1096,11 @@ impl WindowColumns {
             width: i.right_panel_width,
         };
 
-        let workspace_left = left_sidebar.right();
+        let left_column = Column {
+            left: left_sidebar.right(),
+            width: i.left_column_width,
+        };
+        let workspace_left = left_column.right();
         let workspace_width = (right_panel.left - workspace_left).max(0.);
         let workspace = Column {
             left: workspace_left,
@@ -1057,6 +1117,7 @@ impl WindowColumns {
         Self {
             window_width: i.window_width,
             left_sidebar,
+            left_column,
             workspace,
             right_panel,
             right_bar,
@@ -1195,6 +1256,12 @@ pub(crate) enum LayoutDropTarget {
     PanelBody,
     /// A 120px strip at the workspace's right end when the panel is closed.
     PanelEdgeStrip,
+    /// The left column's tab row, with insertion index and x line.
+    ColumnTabs { index: usize, line_x: f32 },
+    /// The left column's body (appends the item last).
+    ColumnBody,
+    /// A 120px strip at the workspace's left end when the column is closed.
+    ColumnEdgeStrip,
     /// The icon bar, with insertion index and y line.
     IconBar { index: usize, line_y: f32 },
     /// Left or right half of the title bar for a corner button.
@@ -1211,6 +1278,7 @@ pub(crate) struct LayoutDragState {
     pub(crate) kind: Option<DragKind>,
     pub(crate) target: Option<LayoutDropTarget>,
     pub(crate) sidebar_tabs_bar: crate::popover::AnchorSlot,
+    pub(crate) column_tabs_bar: crate::popover::AnchorSlot,
     pub(crate) tab_bounds: std::cell::RefCell<
         std::collections::HashMap<(ToolHost, String), crate::popover::AnchorSlot>,
     >,
@@ -1274,7 +1342,7 @@ impl super::Shell {
         }
     }
 
-    /// The key a drag moves between the two hosts, for tools and sections.
+    /// The key a drag moves between the hosts, for tools and sections.
     fn dragged_key(kind: &DragKind) -> Option<&str> {
         match kind {
             DragKind::Tool { key } => Some(key),
@@ -1361,14 +1429,30 @@ impl super::Shell {
                     }
                     return Some(LayoutDropTarget::PanelBody);
                 }
-                // 3. The sidebar (open or closed), with insertion line on its
+                // 3. The left column's tab row and body.
+                if cols.left_column.contains(x) {
+                    if let Some(bar) =
+                        (self.layout_drag.column_tabs_bar.get()).filter(|bar| bar.contains(&pos))
+                    {
+                        let keys = self.column_items_here(cx);
+                        let (index, line_x) = self.tab_insert_point(
+                            ToolHost::Column,
+                            &keys,
+                            x,
+                            bar.left().as_f32() + 6.,
+                        );
+                        return Some(LayoutDropTarget::ColumnTabs { index, line_x });
+                    }
+                    return Some(LayoutDropTarget::ColumnBody);
+                }
+                // 4. The sidebar (open or closed), with insertion line on its
                 //    tab row when drawn.
                 let sb_col = cols.sidebar(self.sidebar_side());
                 if sb_col.contains(x) {
                     if let DragKind::Section(section) = kind {
                         // Its place in the list is fixed, so one that is
                         // already there has nowhere to go.
-                        return (self.section_host(*section) == ToolHost::Panel)
+                        return (self.section_host(*section) != ToolHost::Sidebar)
                             .then_some(LayoutDropTarget::SidebarBody);
                     }
                     if self.sidebar_tool_tabs_shown(cx)
@@ -1380,8 +1464,14 @@ impl super::Shell {
                     }
                     return Some(LayoutDropTarget::SidebarBody);
                 }
-                // 4. 120px edge strip at the workspace's panel end when the
-                //    panel is closed. Nothing on the other side takes a drop.
+                // 5. A 120px edge strip at each end of the workspace that has
+                //    no panel or column open.
+                if self.column_edge_strip_shown(&cols, cx)
+                    && x >= cols.workspace.left
+                    && x <= cols.workspace.left + EDGE_STRIP_WIDTH
+                {
+                    return Some(LayoutDropTarget::ColumnEdgeStrip);
+                }
                 if cols.right_panel.width <= 0.
                     && x >= cols.workspace.right() - EDGE_STRIP_WIDTH
                     && x <= cols.workspace.right()
@@ -1393,15 +1483,28 @@ impl super::Shell {
         }
     }
 
-    fn panel_tab_insert_point(&self, x: f32, cols: &WindowColumns, cx: &gpui::App) -> (usize, f32) {
-        let keys = self.panel_header_keys(cx);
-        let mut last_right = cols.right_panel.left + 6.;
+    /// Whether a drag can open the left column with a drop at the workspace's
+    /// left end.
+    fn column_edge_strip_shown(&self, cols: &WindowColumns, cx: &gpui::App) -> bool {
+        cols.left_column.width <= 0. && self.column_usable(cx)
+    }
+
+    /// Where a drop at `x` lands among the tabs `keys` of `host`: the index and
+    /// the insertion line. `start` is where the line is without tabs.
+    fn tab_insert_point(
+        &self,
+        host: ToolHost,
+        keys: &[String],
+        x: f32,
+        start: f32,
+    ) -> (usize, f32) {
+        let mut last_right = start;
         for (ix, key) in keys.iter().enumerate() {
             if let Some(bounds) = self
                 .layout_drag
                 .tab_bounds
                 .borrow()
-                .get(&(ToolHost::Panel, (*key).to_owned()))
+                .get(&(host, key.clone()))
                 .and_then(|s| s.get())
             {
                 if x < bounds.center().x.as_f32() {
@@ -1413,6 +1516,11 @@ impl super::Shell {
         (keys.len(), last_right)
     }
 
+    fn panel_tab_insert_point(&self, x: f32, cols: &WindowColumns, cx: &gpui::App) -> (usize, f32) {
+        let keys = self.panel_header_keys(cx);
+        self.tab_insert_point(ToolHost::Panel, &keys, x, cols.right_panel.left + 6.)
+    }
+
     fn sidebar_tab_insert_point(
         &self,
         x: f32,
@@ -1421,27 +1529,16 @@ impl super::Shell {
     ) -> (usize, f32) {
         let extras = self.active_extra_keys(cx);
         let hidden = self.hidden_tab_keys();
-        let keys = self
+        let keys: Vec<String> = self
             .workspace
             .panel_places
-            .visible_tabs(ToolHost::Sidebar, &extras, &hidden);
+            .visible_tabs(ToolHost::Sidebar, &extras, &hidden)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         // Tool tabs sit after the non-draggable "Projects" tab.
-        let mut last_right = bar_bounds.left().as_f32() + 34.;
-        for (ix, key) in keys.iter().enumerate() {
-            if let Some(bounds) = self
-                .layout_drag
-                .tab_bounds
-                .borrow()
-                .get(&(ToolHost::Sidebar, (*key).to_owned()))
-                .and_then(|s| s.get())
-            {
-                if x < bounds.center().x.as_f32() {
-                    return (ix, bounds.left().as_f32() - 1.);
-                }
-                last_right = bounds.right().as_f32() + 1.;
-            }
-        }
-        (keys.len(), last_right)
+        let start = bar_bounds.left().as_f32() + 34.;
+        self.tab_insert_point(ToolHost::Sidebar, &keys, x, start)
     }
 
     fn icon_bar_insert_point(&self, y: f32, cx: &gpui::App) -> (usize, f32) {
@@ -1532,6 +1629,12 @@ impl super::Shell {
                 LayoutDropTarget::PanelBody | LayoutDropTarget::PanelEdgeStrip => {
                     (ToolHost::Panel, None, Vec::new())
                 }
+                LayoutDropTarget::ColumnTabs { index, .. } => {
+                    (ToolHost::Column, Some(index), self.column_items_here(cx))
+                }
+                LayoutDropTarget::ColumnBody | LayoutDropTarget::ColumnEdgeStrip => {
+                    (ToolHost::Column, None, Vec::new())
+                }
                 LayoutDropTarget::Sidebar(_) | LayoutDropTarget::CornerEnd { .. } => {
                     cx.notify();
                     return;
@@ -1593,9 +1696,24 @@ impl super::Shell {
 
         let mut layers: Vec<gpui::AnyElement> = Vec::new();
 
-        // While dragging a tool or section, show the 120px edge strip on the panel's end
-        // of the workspace when the panel is closed. Nothing on the other side
-        // takes a drop.
+        // While dragging a tool or section, show the 120px edge strips at the
+        // ends of the workspace without an open panel or column.
+        if Self::dragged_key(kind).is_some() && self.column_edge_strip_shown(&cols, cx) {
+            let hot = matches!(target, Some(LayoutDropTarget::ColumnEdgeStrip));
+            layers.push(
+                div()
+                    .debug_selector(|| "layout-drop-strip-left".into())
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(cols.workspace.left))
+                    .w(px(EDGE_STRIP_WIDTH))
+                    .bg(if hot { wash } else { subtle })
+                    .border_r_2()
+                    .border_color(if hot { edge } else { subtle_edge })
+                    .into_any_element(),
+            );
+        }
         if Self::dragged_key(kind).is_some() && cols.right_panel.width <= 0. {
             let hot = matches!(target, Some(LayoutDropTarget::PanelEdgeStrip));
             layers.push(
@@ -1636,11 +1754,17 @@ impl super::Shell {
                             .into_any_element(),
                     );
                 }
-                LayoutDropTarget::SidebarTabs { line_x, .. } => {
-                    let col = cols.sidebar(self.sidebar_side());
-                    let (top, h) = self
-                        .layout_drag
-                        .sidebar_tabs_bar
+                LayoutDropTarget::SidebarTabs { line_x, .. }
+                | LayoutDropTarget::ColumnTabs { line_x, .. } => {
+                    let (col, bar) = if matches!(target, LayoutDropTarget::ColumnTabs { .. }) {
+                        (cols.left_column, &self.layout_drag.column_tabs_bar)
+                    } else {
+                        (
+                            cols.sidebar(self.sidebar_side()),
+                            &self.layout_drag.sidebar_tabs_bar,
+                        )
+                    };
+                    let (top, h) = bar
                         .get()
                         .map(|b| (b.top().as_f32(), b.size.height.as_f32()))
                         .unwrap_or((TITLE_BAR_HEIGHT, 32.));
@@ -1670,8 +1794,17 @@ impl super::Shell {
                             .into_any_element(),
                     );
                 }
-                LayoutDropTarget::SidebarBody => {
-                    let col = cols.sidebar(self.sidebar_side());
+                LayoutDropTarget::SidebarBody
+                | LayoutDropTarget::ColumnBody
+                | LayoutDropTarget::ColumnEdgeStrip => {
+                    let col = match target {
+                        LayoutDropTarget::ColumnBody => cols.left_column,
+                        LayoutDropTarget::ColumnEdgeStrip => Column {
+                            left: cols.workspace.left,
+                            width: EDGE_STRIP_WIDTH,
+                        },
+                        _ => cols.sidebar(self.sidebar_side()),
+                    };
                     layers.push(
                         div()
                             .debug_selector(|| "layout-drop-highlight".into())
@@ -1992,9 +2125,15 @@ pub(super) mod tests {
         // Where there are no tools only the sections show, and the selected
         // tool is kept for where it shows again.
         p.select(ToolHost::Panel, TOOL_GRAPH, &shown);
-        assert_eq!(p.panel_items_here(false, &shown, &[]), [chats]);
-        assert_eq!(p.panel_item_here(false, &shown, &[]), Some(chats));
-        assert_eq!(p.panel_item_here(true, &shown, &[]), Some(TOOL_GRAPH));
+        assert_eq!(p.items_here(ToolHost::Panel, false, &shown, &[]), [chats]);
+        assert_eq!(
+            p.item_here(ToolHost::Panel, false, &shown, &[]),
+            Some(chats)
+        );
+        assert_eq!(
+            p.item_here(ToolHost::Panel, true, &shown, &[]),
+            Some(TOOL_GRAPH)
+        );
         assert_eq!(p.selected(ToolHost::Panel), Some(TOOL_GRAPH));
 
         // Without rows it has no tab, but keeps its place.
@@ -2002,7 +2141,10 @@ pub(super) mod tests {
         p.reconcile_selections(&[projects], &[]);
         assert_eq!(p.selected(ToolHost::Panel), Some(TOOL_FILES));
         assert_eq!(p.host_of(chats), ToolHost::Panel);
-        assert_eq!(p.panel_items_here(false, &[projects], &[]), [""; 0]);
+        assert_eq!(
+            p.items_here(ToolHost::Panel, false, &[projects], &[]),
+            [""; 0]
+        );
 
         // Back in the sidebar it leaves no tab there.
         p.select(ToolHost::Panel, chats, &shown);
@@ -2160,12 +2302,15 @@ pub(super) mod tests {
         for sidebar_side in [PanelSide::Left, PanelSide::Right] {
             for sidebar_width in [48., 200., 260.] {
                 for right_panel_width in [0., 288.] {
-                    for right_bar_width in [0., 36.] {
+                    for (right_bar_width, left_column_width) in
+                        [(0., 0.), (36., 0.), (0., 288.), (36., 288.)]
+                    {
                         let cols = WindowColumns::compute(ColumnsInput {
                             window_width: 1400.,
                             sidebar_side,
                             sidebar_width,
                             session_sidebar_width: 0.,
+                            left_column_width,
                             right_panel_width,
                             right_bar_width,
                             left_chrome_end: 142.,
@@ -2173,7 +2318,8 @@ pub(super) mod tests {
                             linux_controls_room: 0.,
                         });
                         assert_eq!(cols.left_sidebar.left, 0.);
-                        assert_eq!(cols.workspace.left, cols.left_sidebar.right());
+                        assert_eq!(cols.left_column.left, cols.left_sidebar.right());
+                        assert_eq!(cols.workspace.left, cols.left_column.right());
                         assert_eq!(cols.right_panel.left, cols.workspace.right());
                         assert_eq!(cols.right_bar.left, cols.right_panel.right());
                         assert_eq!(cols.right_sidebar.left, cols.right_bar.right());
@@ -2238,7 +2384,7 @@ pub(super) mod tests {
             "left-panel-bar",
             "toggle-left-panel",
             "tool-window-bar-left",
-            "layout-drop-strip-left",
+            "left-column-frame",
         ] {
             assert!(
                 visual.debug_bounds(forbidden).is_none(),
@@ -2376,7 +2522,7 @@ pub(super) mod tests {
         let right_strip = point(ws.right() - px(40.), px(200.));
         drag_hold(&mut visual, sidebar_explorer, right_strip);
         assert!(visual.debug_bounds("layout-drop-strip-right").is_some());
-        assert!(visual.debug_bounds("layout-drop-strip-left").is_none());
+        assert!(visual.debug_bounds("layout-drop-strip-left").is_some());
         assert!(visual.debug_bounds("layout-drop-highlight").is_some());
         drag_release(&mut visual, right_strip);
         win.update(&mut visual, |shell, _, cx| {
@@ -2932,21 +3078,26 @@ pub(super) mod tests {
         visual.run_until_parked();
         visual.refresh().unwrap();
 
-        // With sidebar on the right, the left edge of the workspace takes NO
-        // tool drop (no left panel, no left edge strip).
+        // With the sidebar on the right, the workspace's left edge opens the
+        // left column, as with it on the left. It brings no second bar.
         let explorer = visual
             .debug_bounds("right-panel-explorer")
             .unwrap()
             .center();
         let left_ws_edge = point(px(30.), px(200.));
         drag_hold(&mut visual, explorer, left_ws_edge);
-        assert!(visual.debug_bounds("layout-drop-highlight").is_none());
-        assert!(visual.debug_bounds("layout-drop-strip-left").is_none());
+        assert!(visual.debug_bounds("layout-drop-highlight").is_some());
+        assert!(visual.debug_bounds("layout-drop-strip-left").is_some());
         drag_release(&mut visual, left_ws_edge);
-        win.update(&mut visual, |shell, _, _| {
-            assert_eq!(shell.tool_host(RightTab::Files), ToolHost::Panel);
+        assert!(visual.debug_bounds("tool-window-bar-left").is_none());
+        win.update(&mut visual, |shell, w, cx| {
+            assert_eq!(shell.tool_host(RightTab::Files), ToolHost::Column);
+            shell.move_tool_to_host(TOOL_FILES, ToolHost::Panel, Some(0), &[TOOL_GRAPH], w, cx);
         })
         .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("left-column-frame").is_none());
 
         // Escape cancels an active drag over the sidebar.
         let explorer = visual
@@ -3460,7 +3611,7 @@ pub(super) mod tests {
                     host: ToolHost::Panel,
                     key: Some(TOOL_FILES.into()),
                 },
-                "move-tool",
+                "move-to-sidebar",
                 None,
                 w,
                 cx,
@@ -3476,7 +3627,7 @@ pub(super) mod tests {
                     host: ToolHost::Sidebar,
                     key: Some(TOOL_FILES.into()),
                 },
-                "move-tool",
+                "move-to-panel",
                 None,
                 w,
                 cx,
@@ -3489,7 +3640,7 @@ pub(super) mod tests {
         win.update(&mut visual, |shell, w, cx| {
             shell.run_menu(
                 MenuTarget::CornerButton(CornerButton::DiffStat),
-                "move-changes-panel",
+                "move-to-sidebar",
                 None,
                 w,
                 cx,
@@ -3517,7 +3668,7 @@ pub(super) mod tests {
         win.update(&mut visual, |shell, w, cx| {
             shell.run_menu(
                 MenuTarget::ToolBarItem(TOOL_GRAPH.into()),
-                "move-tool",
+                "move-to-sidebar",
                 None,
                 w,
                 cx,
