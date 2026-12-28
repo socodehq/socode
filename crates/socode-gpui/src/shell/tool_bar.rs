@@ -1,4 +1,4 @@
-// Settings → Appearance → Tool window bar: a single 36px icon bar at the
+// Settings > Appearance > Tool window bar: a single 36px icon bar at the
 // panel's outer edge (inside the sidebar when the sidebar sits on the right)
 // showing the tools currently in the panel and the terminal icon at its foot.
 use super::panel_places::{RailSection, ToolHost, app_from_key, app_icon, tab_from_key};

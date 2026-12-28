@@ -15,7 +15,7 @@
 //! the column when its key is in that host's order, and otherwise in the
 //! sidebar, where its place is fixed: the Sessions button of the compact rail,
 //! and the headings of the open one's list. The sidebar's apps (Inbox, Notes,
-//! Database, …) are placed the same way. Callers pass the sections that have rows with the registered
+//! Database, and so on) are placed the same way. Callers pass the sections that have rows with the registered
 //! feature tabs (`active_extras`), so one without rows has no tab but keeps
 //! its place.
 use crate::right_panel::{ExtraTab, RightTab, WIDTH_DEFAULT, WIDTH_MAX, WIDTH_MIN};
@@ -2798,9 +2798,9 @@ pub(super) mod tests {
         win.update(&mut visual, |shell, w, cx| {
             shell.move_tool_to_host(TOOL_FILES, ToolHost::Sidebar, None, &[], w, cx);
             shell.move_tool_to_host(TOOL_WORKTREES, ToolHost::Sidebar, None, &[], w, cx);
-            // Select Explorer in Sidebar (while sidebar is ALREADY open — tests Bug a!)
+            // Select Explorer in Sidebar while the sidebar is already open
             shell.open_tool(RightTab::Files, false, w, cx);
-            // Select History in Panel (while panel is ALREADY open — tests Bug a!)
+            // Select History in Panel while the panel is already open
             shell.open_tool(RightTab::Graph, false, w, cx);
         })
         .unwrap();

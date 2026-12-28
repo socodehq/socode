@@ -2799,6 +2799,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_sidebar_on_the_right_leaves_the_page_bar_clear(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, session) = browse_window(cx);
+        window
+            .update(cx, |shell, window, cx| {
+                shell.open(session, window, cx);
+                shell.set_mode(AppMode::Browser, window, cx);
+                shell.browse_new_tab(Some("https://own.test/".into()), None, true, window, cx);
+                shell.set_sidebar_side(super::super::panel_places::PanelSide::Right, cx);
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(px(1200.), px(700.)));
+        visual.run_until_parked();
+        let mut at = |id: &'static str| visual.debug_bounds(id).expect(id);
+        let (bar, sidebar) = (at("browse-bar"), at("browse-sidebar"));
+        let (toggle, user) = (at("toggle-sidebar"), at("browse-user-name"));
+        let search = at("browse-search");
+        assert!(bar.right() <= sidebar.left());
+        // The traffic lights and the toggle stay at the left, over the page.
+        assert!(toggle.right() < sidebar.left());
+        assert!(toggle.bottom() <= bar.top());
+        // The user and the search are over the sidebar.
+        for item in [user, search] {
+            assert!(item.left() >= sidebar.left() && item.bottom() <= sidebar.top());
+        }
+        assert!(user.right() <= search.left() && search.right() <= px(1200.));
+    }
+
+    #[gpui::test]
     fn a_narrow_page_keeps_its_bars_tools_in_reach(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (window, session) = browse_window(cx);

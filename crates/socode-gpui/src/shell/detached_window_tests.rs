@@ -1118,6 +1118,32 @@ fn tool(main: Main, view: AppView, cx: &mut TestAppContext) -> i64 {
 }
 
 #[gpui::test]
+fn an_app_moved_beside_the_workspace_leaves_its_window(cx: &mut TestAppContext) {
+    let (main, _, _) = setup(cx);
+    let _dir = tool_dirs(main, cx);
+    main.update(cx, |shell, _, _| shell.workspace.classic_layout = true)
+        .unwrap();
+    let pane = tool(main, AppView::Api, cx);
+    detach(main, pane, cx);
+    main.update(cx, |shell, w, cx| {
+        let column = panel_places::ToolHost::Column;
+        shell.move_tool_to_host("app:api", column, None, &[], w, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(windows(main, cx).0.is_empty());
+    main.update(cx, |shell, w, cx| {
+        assert!(!shell.workspace.view_panes.contains_key(&pane));
+        assert!(shell.app_moved(AppView::Api, cx));
+        // Opening it again shows it there, not in a window or a tab.
+        shell.open_app(AppView::Api, w, cx);
+        let api = TitleTab::App(AppView::Api);
+        assert!(!shell.workspace.view_panes.values().any(|view| *view == api));
+    })
+    .unwrap();
+}
+
+#[gpui::test]
 fn the_database_and_api_move_with_their_view_and_keyboard(cx: &mut TestAppContext) {
     let (main, _, b) = setup(cx);
     let _dir = tool_dirs(main, cx);

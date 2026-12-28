@@ -826,7 +826,6 @@ impl Shell {
             if projects_selected { 1. } else { 0. },
             window,
         )
-        .tooltip(tip(list_label))
         .on_click(cx.listener(|this, _, window, cx| this.select_sidebar_list(window, cx)));
 
         let tool_tabs = tabs.into_iter().map(|(id, label, path, tab)| {
@@ -848,7 +847,6 @@ impl Shell {
                 unfolded,
                 window,
             )
-            .tooltip(tip(label))
             .relative()
             .child(
                 self.layout_drag

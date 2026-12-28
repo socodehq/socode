@@ -2537,7 +2537,11 @@ impl Shell {
                     .map(|(pane, _)| *pane)
                     .collect();
                 for pane in tabs {
-                    self.request_close_pane(pane, window, cx);
+                    if self.workspace.window_of(pane).is_some() {
+                        self.close_detached_tab(pane, window, cx);
+                    } else {
+                        self.request_close_pane(pane, window, cx);
+                    }
                 }
                 self.workspace.panel_places.widen_for_app(to_host);
             }
@@ -6449,21 +6453,22 @@ impl Shell {
             content(0.5)
         };
         let id = "toggle-right-panel";
+        let label = if dot {
+            TOGGLE_RIGHT_PANEL_DOT_LABEL
+        } else {
+            TOGGLE_RIGHT_PANEL_LABEL
+        };
         div()
             .id(id)
             .debug_selector(move || id.into())
             .role(Role::Button)
-            .aria_label(if dot {
-                TOGGLE_RIGHT_PANEL_DOT_LABEL
-            } else {
-                TOGGLE_RIGHT_PANEL_LABEL
-            })
+            .aria_label(label)
             .aria_toggled(if open {
                 gpui::Toggled::True
             } else {
                 gpui::Toggled::False
             })
-            .tooltip(tip(TOGGLE_RIGHT_PANEL_LABEL))
+            .tooltip(tip(label))
             .group(id)
             .cursor_pointer()
             .size(px(24.))
@@ -6885,7 +6890,6 @@ impl Shell {
                     if selected { 1. } else { 0. },
                     window,
                 )
-                .tooltip(tip(label))
                 .relative()
                 .child(self.layout_drag.tab_slot(host, key).probe())
                 .on_drag(drag_item, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
