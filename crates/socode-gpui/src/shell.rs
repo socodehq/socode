@@ -2279,10 +2279,11 @@ impl Shell {
             && !self.mono_active(cx)
     }
 
-    /// Whether the left column is drawn: open, with something to show here.
+    /// Whether the left column is drawn: while it holds something that can
+    /// show here. It has no closed state, since what is in it has no button
+    /// elsewhere to open it again.
     pub(super) fn column_shown(&self, cx: &App) -> bool {
-        self.workspace.panel_places.is_column_open()
-            && self.column_usable(cx)
+        self.column_usable(cx)
             && self
                 .selected_item(panel_places::ToolHost::Column, cx)
                 .is_some()
@@ -2292,25 +2293,6 @@ impl Shell {
     pub(super) fn column_width(&self) -> f32 {
         let half = (self.viewport_width * 0.5).floor();
         (self.workspace.panel_places.column_width()).min(half.max(crate::right_panel::WIDTH_MIN))
-    }
-
-    /// Closes the column. What it holds stays in it, for its button to open
-    /// again.
-    fn close_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.column_shown(cx)
-            && (self.selected_item(panel_places::ToolHost::Column, cx))
-                .zip(self.right_panel.as_ref())
-                .is_some_and(|(tab, panel)| {
-                    (panel.read(cx).tool_focus(tab, cx)).contains_focused(window, cx)
-                });
-        if focused || self.sidebar_focus.contains_focused(window, cx) {
-            self.focus_active(window, cx);
-        }
-        self.workspace.panel_places.set_column_open(false);
-        self.sync_right_panel(cx);
-        self.invalidate_chrome(cx);
-        self.persist(cx);
-        cx.notify();
     }
 
     /// App.tsx's `insetRightPanelShown`: open (or sliding shut), over a
@@ -2468,7 +2450,6 @@ impl Shell {
                 if !self.workspace.panel_places.select(host, tab.key(), &extras) {
                     return;
                 }
-                self.workspace.panel_places.set_column_open(true);
                 if self.workspace.mode != crate::modes::AppMode::Dev {
                     self.set_mode(crate::modes::AppMode::Dev, window, cx);
                 }
@@ -2494,7 +2475,7 @@ impl Shell {
         if self.tool_is_open(tab, cx) {
             match self.tool_host(tab) {
                 panel_places::ToolHost::Sidebar => self.select_sidebar_list(window, cx),
-                panel_places::ToolHost::Column => self.close_column(window, cx),
+                panel_places::ToolHost::Column => {}
                 panel_places::ToolHost::Panel => {
                     self.set_right_panel_open(false, window, cx);
                 }
@@ -2550,7 +2531,6 @@ impl Shell {
                 if self.workspace.mode != crate::modes::AppMode::Dev {
                     self.set_mode(crate::modes::AppMode::Dev, window, cx);
                 }
-                self.workspace.panel_places.set_column_open(true);
             }
             panel_places::ToolHost::Panel => {
                 if !self.workspace.right_panel_open {

@@ -250,6 +250,21 @@ impl ProjectRailList {
             })
     }
 }
+/// Takes the sessions out of a project's rows, while the session list is
+/// elsewhere. Its worktrees and terminals stay.
+fn without_sessions(rows: &mut Vec<ProjectRailRow>) {
+    rows.retain(|row| {
+        matches!(
+            row,
+            ProjectRailRow::Terminal { .. }
+                | ProjectRailRow::Worktree { .. }
+                | ProjectRailRow::PendingWorktree { .. }
+        )
+    });
+    if let Some(row) = rows.last_mut() {
+        super::project_rail_worktrees::mark_last(row);
+    }
+}
 /// Tells a list which rows changed, so the others keep their heights and the
 /// scroll position.
 fn splice_rows(state: &ListState, old: &[ProjectRailRow], new: &[ProjectRailRow]) {
@@ -339,11 +354,7 @@ impl Shell {
             }
             return;
         }
-        // A session list that was moved out of the rail opens there.
-        if self.rail_sessions_hover.is_some()
-            || self.menu.is_some()
-            || self.section_host(RailSection::Sessions) != ToolHost::Sidebar
-        {
+        if self.rail_sessions_hover.is_some() || self.menu.is_some() {
             return;
         }
         self.rail_sessions_hover = Some(cx.spawn_in(window, async move |this, cx| {
@@ -471,11 +482,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let panel_tab = rail_panel_tab(tab).or_else(|| {
-            (self.section_host(RailSection::Sessions) != ToolHost::Sidebar)
-                .then(|| RailSection::Sessions.tab())
-        });
-        let Some(panel_tab) = panel_tab else {
+        let Some(panel_tab) = rail_panel_tab(tab) else {
             self.rail_sessions_hover = None;
             if self.menu_open(&MenuTarget::RailSessions) {
                 self.close_menu(cx);
@@ -969,7 +976,7 @@ impl Shell {
     }
     /// Whether the section is out of the sidebar now. Over a Mono all of them
     /// are in the sidebar's list; their places are kept.
-    fn section_moved(&self, section: RailSection, cx: &App) -> bool {
+    pub(super) fn section_moved(&self, section: RailSection, cx: &App) -> bool {
         self.sections_movable(cx) && self.section_host(section) != ToolHost::Sidebar
     }
     /// The section the tool panel or the left column has in front, while it is
@@ -1111,6 +1118,7 @@ impl Shell {
         }
         rows.push(ProjectRailRow::Gap);
         if !compact && self.project_rail_tree_on() {
+            let sessions_moved = self.section_moved(RailSection::Sessions, cx);
             let mut tree = Vec::with_capacity(rows.len());
             for row in rows {
                 let open = match &row {
@@ -1121,7 +1129,11 @@ impl Shell {
                 };
                 tree.push(row);
                 if let Some(path) = open {
-                    tree.extend(self.project_rail_tree_children(&path, cx));
+                    let mut children = self.project_rail_tree_children(&path, cx);
+                    if sessions_moved {
+                        without_sessions(&mut children);
+                    }
+                    tree.extend(children);
                 }
             }
             rows = tree;
@@ -1520,7 +1532,12 @@ impl Shell {
             .chain(["sessions", "files", "changes"])
         {
             let tab = ClassicSidebarTab::from_id(id);
-            if !tabs.contains(&tab) {
+            // What was moved out of the rail is only where it was put.
+            let moved = match rail_panel_tab(tab) {
+                Some(tool) => self.column_usable(cx) && self.tool_host(tool) == ToolHost::Column,
+                None => self.section_moved(RailSection::Sessions, cx),
+            };
+            if !moved && !tabs.contains(&tab) {
                 tabs.push(tab);
             }
         }
@@ -1612,8 +1629,8 @@ impl Shell {
                 // With the tree the sessions column is gone: Explorer and
                 // Changes are lit while whichever panel holds them shows them.
                 let selected = if self.project_rail_tree_on() {
-                    let tab = rail_panel_tab(tab).unwrap_or_else(|| RailSection::Sessions.tab());
-                    workspace_active && self.tool_is_open(tab, cx)
+                    workspace_active
+                        && rail_panel_tab(tab).is_some_and(|t| self.tool_is_open(t, cx))
                 } else {
                     workspace_active
                         && self.workspace.sidebar_visible

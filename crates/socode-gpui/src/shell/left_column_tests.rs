@@ -95,18 +95,15 @@ fn explorer_alone_becomes_a_column_at_the_left_and_goes_back(cx: &mut TestAppCon
             assert_eq!(restored.panel_places, shell.workspace.panel_places);
         });
 
-        // The tool's button closes the column and opens it again.
-        for shown in [false, true] {
-            let button = bounds(visual, "rail-workspace-files").center();
-            visual.simulate_click(button, Default::default());
-            draw(visual);
-            assert_eq!(visual.debug_bounds("left-column-frame").is_some(), shown);
-        }
+        // It is in one place: its button left the rail too.
+        assert!(visual.debug_bounds("rail-workspace-files").is_none());
+        assert!(visual.debug_bounds("rail-workspace-changes").is_some());
 
         // Back onto the icon bar by its tab.
         let bar = bounds(visual, "tool-window-bar").center();
         drag(visual, "left-column-explorer", bar);
         assert!(visual.debug_bounds("left-column-frame").is_none());
+        assert!(visual.debug_bounds("rail-workspace-files").is_some());
         change(&win, visual, |shell, window, cx| {
             assert_eq!(shell.tool_host(RightTab::Files), ToolHost::Panel);
             shell.reset_panel_layout(window, cx);
@@ -133,7 +130,7 @@ fn the_sessions_button_moves_only_the_session_list(cx: &mut TestAppContext) {
     let list = bounds(visual, "sessions-section");
     assert!(column.contains(&list.center()));
     assert!(bounds(visual, "sidebar-sessions").size.height > px(100.));
-    assert!(visual.debug_bounds("rail-workspace-sessions").is_some());
+    assert!(visual.debug_bounds("rail-workspace-sessions").is_none());
 
     // It lists the sessions of the project in front.
     change(&win, visual, |shell, window, cx| {
@@ -162,17 +159,17 @@ fn the_sessions_button_moves_only_the_session_list(cx: &mut TestAppContext) {
         );
     });
     assert_eq!(bounds(visual, "left-column-frame"), column);
-    let button = bounds(visual, "rail-workspace-sessions").center();
+    let button = bounds(visual, "section:sessions").center();
     visual.simulate_click(button, Default::default());
     draw(visual);
     assert!(visual.debug_bounds("sessions-section").is_some());
-    change(&win, visual, |shell, _, _| assert!(shell.menu.is_none()));
 
     // To the tool panel, and home: the rail stays closed.
     let bar = bounds(visual, "tool-window-bar").center();
     drag(visual, "section:sessions", bar);
     let panel = bounds(visual, "right-panel-frame");
     assert!(panel.contains(&bounds(visual, "sessions-section").center()));
+    assert!(visual.debug_bounds("rail-workspace-sessions").is_none());
     let rail = bounds(visual, "project-rail-compact-room").center();
     drag(visual, "tool-bar-section:sessions", rail);
     change(&win, visual, |shell, _, _| {
@@ -181,6 +178,40 @@ fn the_sessions_button_moves_only_the_session_list(cx: &mut TestAppContext) {
         assert_eq!(shell.sidebar_side(), PanelSide::Right);
     });
     assert!(visual.debug_bounds("sessions-section").is_none());
+    assert!(visual.debug_bounds("rail-workspace-sessions").is_some());
+}
+
+#[gpui::test]
+fn the_open_sidebar_lists_no_sessions_while_their_list_is_elsewhere(cx: &mut TestAppContext) {
+    use super::project_rail::ProjectRailRow;
+    let (win, mut visual, session) = rail_window(cx, PanelSide::Left, true);
+    let visual = &mut visual;
+    change(&win, visual, |shell, window, cx| {
+        shell.open(session, window, cx);
+        let project = shell.workspace.project.clone();
+        shell.workspace.project_rail_expanded.insert(project);
+    });
+    for host in [ToolHost::Sidebar, ToolHost::Panel, ToolHost::Column] {
+        change(&win, visual, |shell, window, cx| {
+            if host != ToolHost::Sidebar {
+                let key = RailSection::Sessions.key();
+                shell.move_tool_to_host(key, host, None, &[], window, cx);
+            }
+        });
+        change(&win, visual, |shell, _, cx| {
+            let rows = &shell.project_rail_list.rows;
+            let listed = (rows.iter())
+                .any(|row| matches!(row, ProjectRailRow::Session { id, .. } if *id == session));
+            assert_eq!(listed, host == ToolHost::Sidebar, "{host:?}");
+            // A rename's field opens in the list that is drawn.
+            let in_rail = shell.list_rename_host(cx) == session_groups::RenameHost::Rail;
+            assert_eq!(in_rail, listed);
+        });
+        assert_eq!(
+            visual.debug_bounds("sessions-section").is_some(),
+            host != ToolHost::Sidebar
+        );
+    }
 }
 
 #[gpui::test]

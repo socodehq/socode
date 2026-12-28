@@ -189,7 +189,7 @@ impl Shell {
             let tab = self.workspace.active_tab().unwrap_or(id);
             match self.tab_rename_session(tab) {
                 Some(session) => {
-                    let host = self.tab_rename_host(tab);
+                    let host = self.tab_rename_host(tab, cx);
                     self.start_rename_in(RenameTarget::Session(session), host, window, cx)
                 }
                 None => self.start_rename(RenameTarget::Session(id), window, cx),
@@ -934,14 +934,17 @@ impl Shell {
         let host = self.list_rename_host(cx);
         self.start_rename_in(target, host, window, cx);
     }
-    /// Where a session's list row is drawn: the sessions sidebar, or the
-    /// project rail's tree when the tree replaces it.
+    /// Where a session's list row is drawn: the session list, in its sidebar
+    /// or moved out of the project rail, or the rail's tree.
     pub(super) fn list_rename_host(&self, cx: &App) -> RenameHost {
-        if self.session_sidebar_available(cx) {
+        if self.session_sidebar_available(cx) || self.session_list_moved(cx) {
             RenameHost::Sidebar
         } else {
             RenameHost::Rail
         }
+    }
+    fn session_list_moved(&self, cx: &App) -> bool {
+        self.section_moved(super::panel_places::RailSection::Sessions, cx)
     }
     /// The session a title tab renames: its focused chat, else the chat
     /// the tab is keyed by. `None` for a tab holding no chat.
@@ -953,10 +956,10 @@ impl Shell {
     }
     /// Where a tab's rename is drawn: in the tab, unless it is pinned, a
     /// card with no room for a field; then in the session's list row.
-    pub(super) fn tab_rename_host(&self, tab: i64) -> RenameHost {
+    pub(super) fn tab_rename_host(&self, tab: i64, cx: &App) -> RenameHost {
         if !self.tab_pinned(&TitleTab::Session(tab)) {
             RenameHost::Tab
-        } else if self.project_rail_tree_on() {
+        } else if self.project_rail_tree_on() && !self.session_list_moved(cx) {
             RenameHost::Rail
         } else {
             RenameHost::Sidebar

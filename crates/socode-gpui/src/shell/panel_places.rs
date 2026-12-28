@@ -258,10 +258,8 @@ pub(crate) struct PanelPlaces {
     pub sidebar_order: Vec<String>,
     #[serde(default = "default_panel_order", alias = "right_order")]
     pub panel_order: Vec<String>,
-    /// The left column. It is drawn while it is open and holds something that
-    /// can show in the project in front.
-    #[serde(default)]
-    pub column_open: bool,
+    /// The left column. It is drawn while it holds something that can show in
+    /// the project in front.
     #[serde(default = "default_panel_width")]
     pub column_width: f32,
     #[serde(default)]
@@ -284,7 +282,6 @@ impl Default for PanelPlaces {
             panel_tab: default_panel_tab(),
             sidebar_order: Vec::new(),
             panel_order: default_panel_order(),
-            column_open: false,
             column_width: default_panel_width(),
             column_tab: None,
             column_order: Vec::new(),
@@ -518,21 +515,13 @@ impl PanelPlaces {
         }
     }
 
-    /// Closes the panel or the column. The sidebar has its own list to show.
+    /// Closes the panel, once it is empty. The sidebar has its own list to
+    /// show, and the column is there only while it holds something.
     fn close(&mut self, host: ToolHost) {
         match host {
-            ToolHost::Sidebar => {}
+            ToolHost::Sidebar | ToolHost::Column => {}
             ToolHost::Panel => self.panel_open = false,
-            ToolHost::Column => self.column_open = false,
         }
-    }
-
-    pub(crate) fn is_column_open(&self) -> bool {
-        self.column_open
-    }
-
-    pub(crate) fn set_column_open(&mut self, open: bool) {
-        self.column_open = open;
     }
 
     pub(crate) fn column_width(&self) -> f32 {
@@ -996,7 +985,6 @@ impl PanelPlaces {
         self.panel_tab = panel_tab;
         self.sidebar_order.clear();
         self.panel_order = panel_order;
-        self.column_open = false;
         self.column_tab = None;
         self.column_order.clear();
         self.left_buttons.clear();
