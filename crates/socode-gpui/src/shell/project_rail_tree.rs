@@ -311,6 +311,12 @@ impl Shell {
             let Some(&(app, view, glyph)) = PROJECT_APPS.iter().find(|(id, ..)| *id == app) else {
                 continue;
             };
+            let Some(key) = super::panel_places::view_key(view) else {
+                continue;
+            };
+            if self.app_moved(view, cx) {
+                continue;
+            }
             let selected = here && self.active_app_view() == Some(view);
             let unread = view == AppView::Inbox
                 && self
@@ -352,6 +358,14 @@ impl Shell {
                     })
                     // Neither a drag of the project nor a click on its row.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_drag(
+                        super::panel_places::DraggedLayoutItem::rail_icon(
+                            key,
+                            view.label(),
+                            super::panel_places::app_icon(view),
+                        ),
+                        |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.open_project_app(view, target.clone(), window, cx)

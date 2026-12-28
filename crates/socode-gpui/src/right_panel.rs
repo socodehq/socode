@@ -631,8 +631,9 @@ impl RightPanel {
         }
     }
     pub(crate) fn focus_tool(&self, tab: RightTab, window: &mut Window, cx: &mut App) {
-        // A sidebar section's rows take no keyboard; the chat keeps it.
-        if crate::shell::panel_places::is_section(tab.key()) {
+        // A sidebar section's rows take no keyboard; the chat keeps it. The
+        // shell gives it to an app.
+        if crate::shell::panel_places::home_is_sidebar(tab.key()) {
             return;
         }
         let focus = self.tool_focus(tab, cx);

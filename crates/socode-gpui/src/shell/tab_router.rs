@@ -578,6 +578,10 @@ impl Shell {
                             self.open_mono_tab(&id, window, cx);
                             return;
                         }
+                        TitleTab::App(app) if self.app_moved(app, cx) => {
+                            self.open_app(app, window, cx);
+                            return;
+                        }
                         TitleTab::App(app) => {
                             self.ready_app_view(app, window, cx);
                             TitleTab::App(app)

@@ -1,7 +1,7 @@
 // Navigation and frame style are independent. The original layout adds a
 // project rail beside the sessions sidebar. The new layout keeps one sidebar
 // and offers either an inset rounded card or the existing full-height boxy frame.
-use super::panel_places::{RailSection, ToolHost, tab_from_key};
+use super::panel_places::{RailSection, ToolHost, app_from_key, app_icon, tab_from_key};
 use super::{Shell, titlebar_drag_area};
 use crate::{
     project_tabs::tab_button,
@@ -628,6 +628,9 @@ impl Shell {
                 if let Some(section) = RailSection::from_tab(tab) {
                     return Some((section.tab_id(), section.label(), section.icon(), tab));
                 }
+                if let Some(view) = app_from_key(tab.key()) {
+                    return Some((tab.key(), view.label(), app_icon(view), tab));
+                }
                 let (id, label, path) = match tab {
                     RightTab::Files => ("right-panel-explorer", "Explorer", "file-script"),
                     RightTab::Graph => ("right-panel-history", "History", "clock"),
@@ -705,7 +708,7 @@ impl Shell {
                                     ),
                                     path,
                                     selected,
-                                    false,
+                                    self.item_dot(tab, false, cx),
                                     unfolded,
                                     window,
                                 )

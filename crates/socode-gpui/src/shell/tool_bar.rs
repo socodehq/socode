@@ -1,7 +1,7 @@
 // Settings → Appearance → Tool window bar: a single 36px icon bar at the
 // panel's outer edge (inside the sidebar when the sidebar sits on the right)
 // showing the tools currently in the panel and the terminal icon at its foot.
-use super::panel_places::{RailSection, ToolHost, tab_from_key};
+use super::panel_places::{RailSection, ToolHost, app_from_key, app_icon, tab_from_key};
 use super::{MenuTarget, Shell};
 use crate::{
     popover::{Anchor, MenuAction, MenuItem},
@@ -110,6 +110,9 @@ impl Shell {
                 if let Some(section) = RailSection::from_tab(tab) {
                     return Some((section.key(), section.label(), section.icon(), tab));
                 }
+                if let Some(view) = app_from_key(key) {
+                    return Some((tab.key(), view.label(), app_icon(view), tab));
+                }
                 if !tools_usable {
                     return None;
                 }
@@ -126,6 +129,14 @@ impl Shell {
                 Some((k, label, path, tab))
             })
             .collect()
+    }
+
+    /// Whether an item's icon or tab has a dot: changed files, new Inbox items.
+    pub(super) fn item_dot(&self, tab: RightTab, changes: bool, cx: &App) -> bool {
+        match tab {
+            RightTab::Changes => changes,
+            tab => app_from_key(tab.key()).is_some_and(|view| self.app_unread(view, cx)),
+        }
     }
 
     /// Visible tool keys currently drawn in the icon bar, in order. Shared by
@@ -231,7 +242,7 @@ impl Shell {
             let key_owned = key.to_owned();
             let drag_item = super::panel_places::DraggedLayoutItem::panel_item(tab, label, path);
             tools.push(
-                button(id, label, path, active, tab == RightTab::Changes && changes)
+                button(id, label, path, active, self.item_dot(tab, changes, cx))
                     .relative()
                     .child(self.layout_drag.bar_icon_slot(key).probe())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

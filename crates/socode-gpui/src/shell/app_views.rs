@@ -1,4 +1,5 @@
 //! The three application destinations share one navigation and focus boundary.
+use super::panel_places::{ToolHost, app_from_key, view_key};
 use super::tab_router::OpenIn;
 use super::*;
 use crate::{automations, inbox, notes};
@@ -76,8 +77,105 @@ impl Shell {
         self.pending_composer_focus = None;
     }
 
-    /// Open `view` as a tab of the current scope (one per scope).
+    /// Whether the app was moved out of the sidebar. It is then in the panel
+    /// or the left column and nowhere else, so it opens there.
+    pub(super) fn app_moved(&self, view: AppView, cx: &App) -> bool {
+        self.sections_movable(cx)
+            && view_key(view).is_some_and(|key| {
+                self.active_extra_keys(cx).contains(&key)
+                    && self.workspace.panel_places.host_of(key) != ToolHost::Sidebar
+            })
+    }
+
+    /// The app the panel or the left column has in front, while it is drawn.
+    pub(super) fn drawn_app(&self, host: ToolHost, cx: &App) -> Option<AppView> {
+        app_from_key(self.drawn_item(host, cx)?.key())
+    }
+
+    /// Readies the apps drawn beside the workspace when one came to the front
+    /// or the project changed, as focusing their tab does. Notes saves when
+    /// it leaves.
+    pub(super) fn settle_moved_apps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let drawn = [ToolHost::Panel, ToolHost::Column].map(|host| self.drawn_app(host, cx));
+        let project = self.workspace.project.clone();
+        if self.drawn_apps.0 == drawn && self.drawn_apps.1 == project {
+            return;
+        }
+        let same_project = self.drawn_apps.1 == project;
+        let before = self.drawn_apps.0;
+        if before.contains(&Some(AppView::Notes))
+            && !(same_project && drawn.contains(&Some(AppView::Notes)))
+            && let Some(notes) = self.notes.clone()
+        {
+            notes.update(cx, |notes, cx| notes.flush(cx));
+        }
+        for view in drawn.into_iter().flatten() {
+            if !same_project || !before.contains(&Some(view)) {
+                self.ready_app_view(view, window, cx);
+            }
+        }
+        // Automations waits for its service: look again on the next frame.
+        if (drawn.into_iter().flatten()).all(|view| self.app_view_handle(view).is_some()) {
+            self.drawn_apps = (drawn, project);
+        }
+    }
+
+    /// An app's page filling the panel or the left column.
+    pub(super) fn moved_app_body(&self, view: AppView) -> AnyElement {
+        div()
+            .debug_selector(move || format!("moved-app-{}", view.label()))
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .overflow_hidden()
+            .children(self.app_view_element(view))
+            .into_any_element()
+    }
+
+    /// The keyboard goes to an app beside the workspace.
+    pub(super) fn focus_moved_app(
+        &mut self,
+        view: AppView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ensure_app_entity(view, window, cx)
+            && let Some(focus) = self.app_focus_handle(view, cx)
+        {
+            window.focus(&focus, cx);
+        }
+    }
+
+    /// Whether an app has something new, for a dot on its icon.
+    pub(super) fn app_unread(&self, view: AppView, cx: &App) -> bool {
+        view == AppView::Inbox
+            && (self.inbox.as_ref()).is_some_and(|inbox| inbox.read(cx).unread_count() > 0)
+    }
+
+    /// Escape in an app: its tab closes, or one beside the workspace stays and
+    /// hands the keyboard back to the chat.
+    fn leave_app_view(&mut self, view: AppView, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app_moved(view, cx) {
+            return self.focus_active(window, cx);
+        }
+        let view = TitleTab::App(view);
+        match self.workspace.detached_view(&view) {
+            Some(pane) => self.close_detached_tab(pane, window, cx),
+            None => self.close_view_tab(&view, window, cx),
+        }
+    }
+
+    /// Open `view` as a tab of the current scope (one per scope), or where it
+    /// was moved to.
     fn show_app_view(&mut self, view: AppView, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app_moved(view, cx)
+            && let Some(key) = view_key(view)
+        {
+            let tab = crate::right_panel::RightTab::Extra(crate::right_panel::ExtraTab(key));
+            self.open_tool(tab, true, window, cx);
+            return;
+        }
         self.open_view_tab(TitleTab::App(view), OpenIn::default(), window, cx);
     }
 
@@ -255,25 +353,27 @@ impl Shell {
             }
             return true;
         }
-        let focus = match self.active_app_view() {
-            Some(AppView::Notes) => self.notes.as_ref().map(|view| view.focus_handle(cx)),
-            Some(AppView::Inbox) => self.inbox.as_ref().map(|view| view.focus_handle(cx)),
-            Some(AppView::Automations) => {
-                self.automations.as_ref().map(|view| view.focus_handle(cx))
-            }
-            Some(AppView::Database) => self.database.as_ref().map(|view| view.focus_handle(cx)),
-            Some(AppView::Api) => self.api.as_ref().map(|view| view.focus_handle(cx)),
-            Some(AppView::Redis) => self.redis.as_ref().map(|view| view.focus_handle(cx)),
-            Some(AppView::Sprint) => {
-                (self.sprint_board.as_ref()).map(|mode| mode.view.focus_handle(cx))
-            }
-            Some(AppView::Plugins) => self.plugins.as_ref().map(|view| view.focus_handle(cx)),
-            None => return false,
+        let Some(view) = self.active_app_view() else {
+            return false;
         };
+        let focus = self.app_focus_handle(view, cx);
         if let Some(focus) = focus {
             window.focus(&focus, cx);
         }
         true
+    }
+
+    fn app_focus_handle(&self, view: AppView, cx: &App) -> Option<FocusHandle> {
+        match view {
+            AppView::Notes => self.notes.as_ref().map(|view| view.focus_handle(cx)),
+            AppView::Inbox => self.inbox.as_ref().map(|view| view.focus_handle(cx)),
+            AppView::Automations => self.automations.as_ref().map(|view| view.focus_handle(cx)),
+            AppView::Database => self.database.as_ref().map(|view| view.focus_handle(cx)),
+            AppView::Api => self.api.as_ref().map(|view| view.focus_handle(cx)),
+            AppView::Redis => self.redis.as_ref().map(|view| view.focus_handle(cx)),
+            AppView::Sprint => (self.sprint_board.as_ref()).map(|mode| mode.view.focus_handle(cx)),
+            AppView::Plugins => self.plugins.as_ref().map(|view| view.focus_handle(cx)),
+        }
     }
 
     /// The Plugins screen, made if need be, without showing it.
@@ -331,9 +431,7 @@ impl Shell {
             &view,
             window,
             |this, _, event: &notes::Event, window, cx| match event {
-                notes::Event::Close => {
-                    this.close_view_tab(&TitleTab::App(AppView::Notes), window, cx)
-                }
+                notes::Event::Close => this.leave_app_view(AppView::Notes, window, cx),
                 notes::Event::OpenSource(id) => this.open(*id, window, cx),
                 notes::Event::AddToChat(note) => this.note_to_chat(note.clone(), window, cx),
                 notes::Event::OpenSprintBoard(note) => {
@@ -407,9 +505,7 @@ impl Shell {
                 &view,
                 window,
                 |this, _, event: &inbox::Event, window, cx| match event {
-                    inbox::Event::Close => {
-                        this.close_view_tab(&TitleTab::App(AppView::Inbox), window, cx)
-                    }
+                    inbox::Event::Close => this.leave_app_view(AppView::Inbox, window, cx),
                     inbox::Event::OpenSession(id) => this.open(*id, window, cx),
                     inbox::Event::StartSession { item, prompt } => {
                         this.start_inbox_session(item.as_ref().clone(), prompt.clone(), cx);
@@ -489,9 +585,7 @@ impl Shell {
             &view,
             window,
             |this, _, event: &automations::Event, window, cx| match event {
-                automations::Event::Close => {
-                    this.close_view_tab(&TitleTab::App(AppView::Automations), window, cx)
-                }
+                automations::Event::Close => this.leave_app_view(AppView::Automations, window, cx),
                 automations::Event::Launch(run) => {
                     this.launch_automation(run.as_ref().clone(), true, cx)
                 }
@@ -544,13 +638,7 @@ impl Shell {
             &view,
             window,
             |this, _, event: &crate::database::Event, window, cx| match event {
-                crate::database::Event::Close => {
-                    let view = TitleTab::App(AppView::Database);
-                    match this.workspace.detached_view(&view) {
-                        Some(pane) => this.close_detached_tab(pane, window, cx),
-                        None => this.close_view_tab(&view, window, cx),
-                    }
-                }
+                crate::database::Event::Close => this.leave_app_view(AppView::Database, window, cx),
             },
         ));
         self.database = Some(view.clone());

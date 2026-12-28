@@ -589,6 +589,8 @@ pub(crate) enum MenuTarget {
     SidebarPosition,
     /// Right click on a section's heading in the sidebar's list or the panel.
     RailSection(panel_places::RailSection),
+    /// Right click on a tool's or an app's icon in the sidebar.
+    RailIcon(&'static str),
     /// Connections found elsewhere, offered for import.
     DatabaseImport,
     /// A tab in a group's strip.
@@ -834,7 +836,9 @@ pub(crate) struct Shell {
     section_frame: Entity<Chrome>,
     column_section_frame: Entity<Chrome>,
     /// The sidebar sections that had rows when last looked at.
-    rail_sections: Option<Vec<panel_places::RailSection>>,
+    rail_sections: Option<Vec<&'static str>>,
+    /// The apps the panel and the left column drew last, and for which project.
+    drawn_apps: ([Option<app_views::AppView>; 2], String),
     project_rail_list: project_rail::ProjectRailList,
     project_rail_drag: Option<project_rail::ProjectRailDrag>,
     /// A session or folder dragged in the project tree.
@@ -1366,6 +1370,7 @@ impl Shell {
             section_frame,
             column_section_frame,
             rail_sections: None,
+            drawn_apps: Default::default(),
             project_rail_list: project_rail::ProjectRailList::new(cx),
             project_rail_drag: None,
             tree_drag: None,
@@ -2183,8 +2188,8 @@ impl Shell {
     }
 
     /// Keys of the items the panel or the column shows for the project in
-    /// front, in order: its tools and sidebar sections, or only the sections
-    /// without tools.
+    /// front, in order: its tools, sidebar sections and apps, or only the
+    /// sections and apps without tools.
     fn items_here(&self, host: panel_places::ToolHost, cx: &App) -> Vec<String> {
         let extras = self.active_extra_keys(cx);
         let hidden = self.hidden_tab_keys();
@@ -2313,7 +2318,7 @@ impl Shell {
     pub(super) fn tool_is_open(&self, tab: crate::right_panel::RightTab, cx: &App) -> bool {
         if self.settings_fill_window()
             || self.mono_active(cx)
-            || (!self.tools_usable(cx) && !panel_places::is_section(tab.key()))
+            || (!self.tools_usable(cx) && !panel_places::home_is_sidebar(tab.key()))
         {
             return false;
         }
@@ -2361,6 +2366,20 @@ impl Shell {
         }
     }
 
+    /// Gives the keyboard to the tool or app of `tab`.
+    fn focus_item(
+        &mut self,
+        tab: crate::right_panel::RightTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = panel_places::app_from_key(tab.key()) {
+            self.focus_moved_app(view, window, cx);
+        } else if let Some(panel) = self.right_panel.clone() {
+            panel.update(cx, |p, cx| p.focus_tool(tab, window, cx));
+        }
+    }
+
     fn unhide_tool_if_needed(&mut self, tab: crate::right_panel::RightTab, cx: &mut Context<Self>) {
         if self.workspace.right_panel_hidden.contains(&tab) {
             self.workspace.right_panel_hidden.retain(|t| *t != tab);
@@ -2377,7 +2396,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.tools_usable(cx) && !panel_places::is_section(tab.key()) {
+        if !self.tools_usable(cx) && !panel_places::home_is_sidebar(tab.key()) {
             return;
         }
         self.ensure_right_panel(window, cx);
@@ -2411,8 +2430,8 @@ impl Shell {
                 }
                 self.workspace.sync_right_panel_from_places();
                 self.sync_right_panel(cx);
-                if focus && let Some(panel) = self.right_panel.clone() {
-                    panel.update(cx, |p, cx| p.focus_tool(tab, window, cx));
+                if focus {
+                    self.focus_item(tab, window, cx);
                 }
                 self.projects_frame.update(cx, |_, cx| cx.notify());
                 self.invalidate_chrome(cx);
@@ -2440,8 +2459,8 @@ impl Shell {
                     self.sync_right_panel(cx);
                     self.persist(cx);
                 }
-                if focus && let Some(panel) = self.right_panel.clone() {
-                    panel.update(cx, |p, cx| p.focus_tool(tab, window, cx));
+                if focus {
+                    self.focus_item(tab, window, cx);
                 }
                 self.invalidate_chrome(cx);
                 cx.notify();
@@ -2455,8 +2474,8 @@ impl Shell {
                 }
                 self.workspace.sync_right_panel_from_places();
                 self.sync_right_panel(cx);
-                if focus && let Some(panel) = self.right_panel.clone() {
-                    panel.update(cx, |p, cx| p.focus_tool(tab, window, cx));
+                if focus {
+                    self.focus_item(tab, window, cx);
                 }
                 self.invalidate_chrome(cx);
                 self.persist(cx);
@@ -2503,6 +2522,26 @@ impl Shell {
         }
         let hidden = self.hidden_tab_keys();
         let was_panel_open = self.workspace.right_panel_open;
+        let app = panel_places::app_from_key(key);
+        if let Some(view) = app {
+            if to_host == panel_places::ToolHost::Sidebar {
+                if let Some(notes) =
+                    (self.notes.clone()).filter(|_| view == app_views::AppView::Notes)
+                {
+                    notes.update(cx, |notes, cx| notes.flush(cx));
+                }
+            } else {
+                // It is in one place: its tabs close, in every project.
+                let tabs: Vec<i64> = (self.workspace.view_panes.iter())
+                    .filter(|(_, tab)| **tab == TitleTab::App(view))
+                    .map(|(pane, _)| *pane)
+                    .collect();
+                for pane in tabs {
+                    self.request_close_pane(pane, window, cx);
+                }
+                self.workspace.panel_places.widen_for_app(to_host);
+            }
+        }
         self.workspace.panel_places.move_tool(
             key,
             to_host,
@@ -2520,8 +2559,10 @@ impl Shell {
                 if self.workspace.mode != crate::modes::AppMode::Dev {
                     self.set_mode(crate::modes::AppMode::Dev, window, cx);
                 }
-                // The session list goes back behind the compact rail's button.
-                let to_button = key == panel_places::RailSection::Sessions.key();
+                // The compact rail has an icon for everything but the headings
+                // of the open sidebar's list.
+                let to_button = !panel_places::is_section(key)
+                    || key == panel_places::RailSection::Sessions.key();
                 if !self.workspace.project_rail_open && !to_button {
                     self.workspace.project_rail_open = true;
                     self.project_resize = None;
@@ -2540,15 +2581,20 @@ impl Shell {
         }
         self.sync_right_panel(cx);
         if let Some(panel) = self.right_panel.clone() {
-            if panel_places::is_section(key) {
-                // The panel may have closed behind the section.
+            let closed_rail =
+                to_host == panel_places::ToolHost::Sidebar && !self.workspace.project_rail_open;
+            if panel_places::is_section(key)
+                || closed_rail
+                || (app.is_some() && to_host == panel_places::ToolHost::Sidebar)
+            {
+                // What had the keyboard may not be drawn any more.
                 if !self.workspace.right_panel_open
                     && panel.focus_handle(cx).contains_focused(window, cx)
                 {
                     self.focus_active(window, cx);
                 }
             } else if let Some(tab) = panel_places::tab_from_key(key, &extras) {
-                panel.update(cx, |p, cx| p.focus_tool(tab, window, cx));
+                self.focus_item(tab, window, cx);
             }
         }
         self.fit_sidebar(cx);
@@ -6200,7 +6246,7 @@ impl Shell {
         cx.notify();
     }
     /// What can be placed beside the built-in tools: the feature tabs showing
-    /// now and the sidebar sections that have rows.
+    /// now, the sidebar sections that have rows and the sidebar's apps.
     pub(super) fn active_extra_keys(&self, cx: &App) -> Vec<&'static str> {
         let mut keys: Vec<&'static str> = crate::code_shell::panel_tabs::tabs(cx)
             .into_iter()
@@ -6208,7 +6254,7 @@ impl Shell {
             .collect();
         // The project rail's sections, those that have rows.
         if self.workspace.classic_layout {
-            keys.extend(self.sections_with_rows().into_iter().map(|s| s.key()));
+            keys.extend(self.sidebar_item_keys());
         }
         keys
     }
@@ -6670,7 +6716,11 @@ impl Shell {
         } else {
             0.
         };
-        let section = self.drawn_section(panel_places::ToolHost::Panel, cx);
+        let host = panel_places::ToolHost::Panel;
+        let item = match self.drawn_app(host, cx) {
+            Some(view) => Some(self.moved_app_body(view)),
+            None => (self.drawn_section(host, cx)).map(|section| self.section_view(host, section)),
+        };
         let content =
             if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).active.is_some()) {
                 let manager = monos.read(cx);
@@ -6685,7 +6735,7 @@ impl Shell {
                         .cached(StyleRefinement::default().size_full())
                         .into_any_element()
                 }
-            } else if let Some(section) = section {
+            } else if let Some(item) = item {
                 div()
                     .id("right-panel")
                     .debug_selector(|| "right-panel".into())
@@ -6702,13 +6752,7 @@ impl Shell {
                                 .border_color(crate::right_panel::stroke()),
                         )
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .child(self.section_view(panel_places::ToolHost::Panel, section)),
-                    )
+                    .child(div().flex_1().min_h_0().w_full().child(item))
                     .into_any_element()
             } else if self.workspace.boxy_layout() {
                 let tab = self
@@ -6811,9 +6855,11 @@ impl Shell {
         let current = self.selected_item(host, cx)?;
         let panel = self.right_panel.clone()?;
         let width = self.column_drawn;
-        let body = match RailSection::from_tab(current) {
-            Some(section) => self.section_view(host, section),
-            None => panel
+        let app = panel_places::app_from_key(current.key());
+        let body = match (RailSection::from_tab(current), app) {
+            (Some(section), _) => self.section_view(host, section),
+            (_, Some(view)) => self.moved_app_body(view),
+            _ => panel
                 .read(cx)
                 .render_pane("left-column-pane", current, 0., cx),
         };
@@ -6841,7 +6887,7 @@ impl Shell {
                     crate::project_tabs::TabLabel::from(label).max_width(label_max),
                     path,
                     selected,
-                    tab == RightTab::Changes && changed,
+                    self.item_dot(tab, changed, cx),
                     if selected { 1. } else { 0. },
                     window,
                 )
@@ -7865,6 +7911,20 @@ impl Shell {
                 );
                 (section.label().into(), items, 220., MenuStyle::Explorer)
             }
+            MenuTarget::RailIcon(key) => {
+                // Its icon is here even while the panel has the tool too.
+                let mut items = move_items(panel_places::ToolHost::Sidebar);
+                items.push(MenuItem::Separator);
+                items.push(
+                    MenuAction::new("reset-panel-layout", "Reset Panel Layout")
+                        .icon("undo")
+                        .into(),
+                );
+                let label = self
+                    .rail_icon_look(key, cx)
+                    .map_or("Icon", |(label, _)| label);
+                (label.into(), items, 220., MenuStyle::Explorer)
+            }
             MenuTarget::SidebarPosition => {
                 let (move_label, move_icon) = if self.sidebar_on_right() {
                     ("Move Sidebar to the Left", "panel-left")
@@ -8343,6 +8403,10 @@ impl Shell {
                 MenuTarget::PanelTab { key, .. } => key.clone(),
                 MenuTarget::CornerButton(_) => Some(panel_places::TOOL_CHANGES.to_owned()),
                 MenuTarget::RailSection(section) => Some(section.key().to_owned()),
+                MenuTarget::RailIcon(key) => {
+                    self.workspace.panel_places.leave_rail(key);
+                    Some((*key).to_owned())
+                }
                 _ => None,
             };
             if let Some(key) = key {
@@ -8387,7 +8451,7 @@ impl Shell {
                 "reset-panel-layout" => self.reset_panel_layout(window, cx),
                 _ => {}
             },
-            MenuTarget::RailSection(_) => {
+            MenuTarget::RailSection(_) | MenuTarget::RailIcon(_) => {
                 if action == "reset-panel-layout" {
                     self.reset_panel_layout(window, cx)
                 }
@@ -10364,6 +10428,7 @@ impl Render for Shell {
             self.section_frame.update(cx, |_, cx| cx.notify());
             self.column_section_frame.update(cx, |_, cx| cx.notify());
         }
+        self.settle_moved_apps(window, cx);
         self.column_drawn = if self.column_shown(cx) {
             self.column_width()
         } else {
