@@ -2289,6 +2289,30 @@ impl Shell {
             .is_some_and(|p| p.read(cx).changes.read(cx).footer_picker_open());
         let blocked = self.agent_blocking_git(cx).is_some();
         let classic = self.workspace.boxy_layout();
+        // Horizontal padding (12 classic / 16 rounded), branch icon (12),
+        // gaps around the label (12), chevron (11), optional ahead/behind
+        // counts and status dots, plus 12px for the ellipsis on names longer
+        // than one character.
+        const BASE_CHROME_CLASSIC: f32 = 12. + 12. + 6. + 6. + 11.;
+        const ELLIPSIS_FLOOR: f32 = 12.;
+        let count_width = |n: i64| -> f32 {
+            if n > 0 {
+                6. + 7. + 7. * n.to_string().len() as f32
+            } else {
+                0.
+            }
+        };
+        let min_width = BASE_CHROME_CLASSIC
+            + if classic { 0. } else { 4. }
+            + if branch.chars().count() > 1 {
+                ELLIPSIS_FLOOR
+            } else {
+                0.
+            }
+            + count_width(behind)
+            + count_width(ahead)
+            + if dirty { 11. } else { 0. }
+            + if blocked { 12. } else { 0. };
         Some(
             div()
                 .id("footer-git-branch")
@@ -2309,10 +2333,9 @@ impl Shell {
                     }
                 })
                 .max_w(px(260.))
-                .min_w_0()
+                .min_w(px(min_width))
                 .mr(px(terminal_dock::FOOTER_GAP))
                 .flex()
-                .flex_shrink_0()
                 .items_center()
                 .gap(px(6.))
                 .whitespace_nowrap()
@@ -2325,16 +2348,38 @@ impl Shell {
                 .child(icon("git-branch", 12.).text_color(content(0.55)))
                 .child(div().min_w_0().truncate().child(branch))
                 .when(behind > 0, |d| {
-                    d.child(div().text_color(content(0.45)).child(format!("↓{behind}")))
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(content(0.45))
+                            .child(format!("↓{behind}")),
+                    )
                 })
                 .when(ahead > 0, |d| {
-                    d.child(div().text_color(content(0.45)).child(format!("↑{ahead}")))
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(content(0.45))
+                            .child(format!("↑{ahead}")),
+                    )
                 })
                 .when(dirty, |d| {
-                    d.child(div().size(px(5.)).rounded_full().bg(content(0.4)))
+                    d.child(
+                        div()
+                            .size(px(5.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(content(0.4)),
+                    )
                 })
                 .when(blocked, |d| {
-                    d.child(div().size(px(6.)).rounded_full().bg(rgb(0xfbbf24)))
+                    d.child(
+                        div()
+                            .size(px(6.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(rgb(0xfbbf24)),
+                    )
                 })
                 .child(icon("chevron-down", 11.).text_color(content(0.45)))
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -10203,6 +10248,135 @@ mod tests {
         visual.simulate_keystrokes("escape");
         visual.run_until_parked();
         assert!(visual.debug_bounds("usage-details-content").is_none());
+    }
+    #[gpui::test]
+    fn footer_database_and_branch_shorten_once_usage_reaches_minimum(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |shell, w, cx| {
+                shell.workspace.classic_layout = true;
+                shell.workspace.new_layout_boxy = false;
+                shell.workspace.sidebar_visible = true;
+                shell.workspace.sidebar_width = 240.;
+                if shell.workspace.right_panel_open {
+                    shell.toggle_right_panel(w, cx);
+                }
+                shell.layout_changed(cx);
+                shell.usage_footer.update(cx, |footer, cx| {
+                    footer.set_snapshot(two_window_usage_snapshot(), cx);
+                });
+                shell.notification_state.harness.update(cx, |notice, cx| {
+                    notice.set_updates(waiting_harness_update(), cx);
+                });
+                shell.set_connected_database("production-analytics-read-replica-primary", cx);
+                shell.git.update(cx, |git, cx| {
+                    git.index = Some(socode_core::scm::DiffIndex {
+                        branch: Some(
+                            "feature/very-long-branch-name-that-should-shorten-in-narrow-footer"
+                                .into(),
+                        ),
+                        ahead: 2,
+                        behind: 1,
+                        files: vec![socode_core::scm::ChangedFile {
+                            path: "src/main.rs".into(),
+                            relative: "src/main.rs".into(),
+                            status: "M".into(),
+                            additions: 1,
+                            deletions: 0,
+                            staged: false,
+                            unstaged: true,
+                        }],
+                        ..Default::default()
+                    });
+                    cx.notify();
+                });
+            })
+            .unwrap();
+
+        let measure = |visual: &mut gpui::VisualTestContext, width: f32| {
+            visual.simulate_resize(gpui::size(px(width), px(600.)));
+            visual.run_until_parked();
+            visual.refresh().unwrap();
+            (
+                visual.debug_bounds("usage-footer").unwrap(),
+                visual.debug_bounds("usage-provider-chip").unwrap(),
+                visual.debug_bounds("refresh-usage").unwrap(),
+                visual.debug_bounds("footer-harness-updates").unwrap(),
+                visual.debug_bounds("footer-keep-awake").unwrap(),
+                visual.debug_bounds("footer-memory").unwrap(),
+                visual.debug_bounds("footer-plugins").unwrap(),
+                visual.debug_bounds("footer-databases").unwrap(),
+                visual.debug_bounds("footer-git-branch").unwrap(),
+                visual.debug_bounds("footer-action-menu").unwrap(),
+            )
+        };
+
+        let (
+            _,
+            _,
+            _,
+            full_updates,
+            full_keep_awake,
+            full_memory,
+            full_plugins,
+            full_db,
+            full_branch,
+            full_actions,
+        ) = measure(visual, 1600.);
+
+        // Open the right panel so the workspace column is narrower than usage_min + full names.
+        window
+            .update(visual, |shell, w, cx| {
+                if !shell.workspace.right_panel_open {
+                    shell.toggle_right_panel(w, cx);
+                }
+                shell.workspace.right_panel_width = 200.;
+                shell.layout_changed(cx);
+            })
+            .unwrap();
+
+        for width in [1200., 820.] {
+            let (_usage, chip, refresh, updates, keep_awake, memory, plugins, db, branch, actions) =
+                measure(visual, width);
+            assert!(
+                db.size.width < full_db.size.width,
+                "width={width}: database button ({:?}) should shorten below full ({:?})",
+                db.size.width,
+                full_db.size.width,
+            );
+            assert!(
+                branch.size.width < full_branch.size.width,
+                "width={width}: branch button ({:?}) should shorten below full ({:?})",
+                branch.size.width,
+                full_branch.size.width,
+            );
+            // Fixed-width items keep their full width.
+            assert_eq!(updates.size.width, full_updates.size.width);
+            assert_eq!(keep_awake.size.width, full_keep_awake.size.width);
+            assert_eq!(memory.size.width, full_memory.size.width);
+            assert_eq!(plugins.size.width, full_plugins.size.width);
+            assert_eq!(actions.size.width, full_actions.size.width);
+            // No two neighbors overlap, even when the row is narrower than all minimums combined.
+            assert!(chip.right() <= refresh.left() + px(4.));
+            for (left, right) in [
+                (refresh, updates),
+                (updates, keep_awake),
+                (keep_awake, memory),
+                (memory, plugins),
+                (plugins, db),
+                (db, branch),
+                (branch, actions),
+            ] {
+                assert!(
+                    left.right() <= right.left(),
+                    "width={width}: left right ({:?}) must not overlap right left ({:?})",
+                    left.right(),
+                    right.left(),
+                );
+            }
+        }
     }
     #[gpui::test]
     fn usage_footer_follows_active_tabs_and_provider_changes(cx: &mut TestAppContext) {

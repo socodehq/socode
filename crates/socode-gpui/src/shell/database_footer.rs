@@ -35,6 +35,8 @@ pub(super) struct DbFooter {
     opening: HashSet<u16>,
     /// What the button and menu last showed, to redraw only on a change.
     shown: String,
+    #[cfg(test)]
+    connected: HashSet<String>,
 }
 
 /// One data source's state, the way the footer says it.
@@ -109,6 +111,10 @@ impl Shell {
     }
 
     fn source_status(&self, source: &DataSource, cx: &App) -> Status {
+        #[cfg(test)]
+        if self.db_footer.connected.contains(&source.id) {
+            return Status::Connected;
+        }
         let link = self
             .database
             .as_ref()
@@ -285,6 +291,21 @@ impl Shell {
         self.database_footer_changed(cx);
     }
 
+    #[cfg(test)]
+    pub(super) fn set_connected_database(&mut self, name: &str, cx: &mut Context<Self>) {
+        let id = "test-db".to_owned();
+        let source = DataSource {
+            id: id.clone(),
+            name: name.to_owned(),
+            projects: vec![self.workspace.project.clone()],
+            ..Default::default()
+        };
+        self.db_footer.sources = vec![source];
+        self.db_footer.connected.clear();
+        self.db_footer.connected.insert(id);
+        self.database_footer_changed(cx);
+    }
+
     /// The footer's button: a dot for the best state among the project's
     /// sources, and what is connected.
     pub(super) fn databases_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -341,6 +362,21 @@ impl Shell {
             .collect::<Vec<_>>()
             .join(", ")
             .into();
+        // Horizontal padding (12 classic / 16 rounded), database icon (12),
+        // gaps around the label (12), chevron (12), optional status dot (6 + 6)
+        // and busy-agent icon (11 + 6), plus 12px for the ellipsis on names
+        // longer than one character.
+        const BASE_CHROME_CLASSIC: f32 = 12. + 12. + 6. + 6. + 12.;
+        const ELLIPSIS_FLOOR: f32 = 12.;
+        let min_width = BASE_CHROME_CLASSIC
+            + if classic { 0. } else { 4. }
+            + if label.chars().count() > 1 {
+                ELLIPSIS_FLOOR
+            } else {
+                0.
+            }
+            + if dot.is_some() { 12. } else { 0. }
+            + if agents_busy { 17. } else { 0. };
         Some(
             div()
                 .id("footer-databases")
@@ -360,10 +396,9 @@ impl Shell {
                     }
                 })
                 .max_w(px(220.))
-                .min_w_0()
+                .min_w(px(min_width))
                 .mr(px(terminal_dock::FOOTER_GAP))
                 .flex()
-                .flex_shrink_0()
                 .items_center()
                 .gap(px(6.))
                 .whitespace_nowrap()
@@ -376,7 +411,13 @@ impl Shell {
                 .child(icon("database", 12.).text_color(content(0.55)))
                 .child(div().min_w_0().truncate().child(label))
                 .when_some(dot, |d, status| {
-                    d.child(div().size(px(6.)).rounded_full().bg(status.color()))
+                    d.child(
+                        div()
+                            .size(px(6.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(status.color()),
+                    )
                 })
                 .when(agents_busy, |d| {
                     d.child(icon("bot", 11.).text_color(accent_color()))
