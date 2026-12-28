@@ -35,7 +35,7 @@ pub(super) struct WorktreePlate {
     pub bottom: bool,
 }
 
-fn is_worktree_child(row: &ProjectRailRow) -> bool {
+pub(super) fn is_worktree_child(row: &ProjectRailRow) -> bool {
     matches!(
         row,
         ProjectRailRow::WorktreeSession { .. }
@@ -314,7 +314,8 @@ impl Shell {
             let Some(key) = super::panel_places::view_key(view) else {
                 continue;
             };
-            if self.app_moved(view, cx) {
+            // The session list repeats the project, not its apps.
+            if self.app_moved(view, cx) || self.project_rail_list.drawing_sessions {
                 continue;
             }
             let selected = here && self.active_app_view() == Some(view);
@@ -575,10 +576,13 @@ impl Shell {
             .children(plate.map(|p| self.project_rail_worktree_plate(project, p, last)))
             .when(last, |d| d.pb_px());
         if last {
+            let sessions = self.project_rail_list.drawing_sessions;
             let slot = self
                 .project_rail_list
                 .child_bounds
-                .entry(project.to_owned())
+                .entry(super::project_rail::ProjectRailList::bounds_key(
+                    project, sessions,
+                ))
                 .or_default()
                 .clone();
             let _ = cx;

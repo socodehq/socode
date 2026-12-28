@@ -109,7 +109,8 @@ pub(super) struct ProjectRailList {
     /// Every row being drawn: the sidebar's, then those of the sections in the
     /// tool panel and the left column. A project is in one section only, so
     /// each row is here once and what looks a row up need not know which side
-    /// draws it.
+    /// draws it. Only the moved session list names the projects again, over
+    /// their sessions (`in_sessions`).
     pub(super) rows: Vec<ProjectRailRow>,
     /// Where the rows of each of `SECTION_HOSTS` start in `rows`.
     starts: [usize; 2],
@@ -120,6 +121,8 @@ pub(super) struct ProjectRailList {
     section_lists: HashMap<RailSection, SectionList>,
     /// Whether the sidebar shows its list, not a tool or the compact rail.
     sidebar_drawn: bool,
+    /// Whether the row being drawn is one of the moved session list.
+    pub(super) drawing_sessions: bool,
     compact: bool,
     pub(super) bounds: HashMap<String, AnchorSlot>,
     group_bounds: HashMap<String, AnchorSlot>,
@@ -143,6 +146,7 @@ impl ProjectRailList {
             placed: RailSection::LISTED.to_vec(),
             section_lists: HashMap::new(),
             sidebar_drawn: false,
+            drawing_sessions: false,
             compact: false,
             bounds: HashMap::new(),
             group_bounds: HashMap::new(),
@@ -230,6 +234,23 @@ impl ProjectRailList {
             self.state.remeasure_items(0..1);
         }
     }
+    /// Whether `rows[ix]` belongs to the session list moved out of the tree.
+    pub(super) fn in_sessions(&self, ix: usize) -> bool {
+        (0..SECTION_HOSTS.len()).any(|slot| {
+            let end = (self.starts.get(slot + 1).copied()).unwrap_or(self.rows.len());
+            self.hosted[slot] == Some(RailSection::Sessions)
+                && (self.starts[slot]..end).contains(&ix)
+        })
+    }
+    /// The key a project's row or last child is measured under. The session
+    /// list has its own, as the sidebar can draw the project at the same time.
+    pub(super) fn bounds_key(path: &str, sessions: bool) -> String {
+        if sessions {
+            format!("sessions\0{path}")
+        } else {
+            path.to_owned()
+        }
+    }
     /// Where `host` is in `SECTION_HOSTS`.
     fn slot(host: ToolHost) -> Option<usize> {
         SECTION_HOSTS.iter().position(|h| *h == host)
@@ -264,6 +285,26 @@ fn without_sessions(rows: &mut Vec<ProjectRailRow>) {
                 | ProjectRailRow::PendingWorktree { .. }
         )
     });
+    if let Some(row) = rows.last_mut() {
+        super::project_rail_worktrees::mark_last(row);
+    }
+}
+/// Leaves what `without_sessions` takes out: the sessions, with the worktrees
+/// they are listed under.
+fn only_sessions(rows: &mut Vec<ProjectRailRow>) {
+    rows.retain(|row| {
+        !matches!(
+            row,
+            ProjectRailRow::Terminal { .. } | ProjectRailRow::PendingWorktree { .. }
+        )
+    });
+    let holds =
+        |row: Option<&ProjectRailRow>| row.is_some_and(super::project_rail_tree::is_worktree_child);
+    let empty: Vec<bool> = (rows.iter().enumerate())
+        .map(|(ix, row)| matches!(row, ProjectRailRow::Worktree { .. }) && !holds(rows.get(ix + 1)))
+        .collect();
+    let mut empty = empty.into_iter();
+    rows.retain(|_| !empty.next().unwrap_or(false));
     if let Some(row) = rows.last_mut() {
         super::project_rail_worktrees::mark_last(row);
     }
@@ -1025,11 +1066,8 @@ impl Shell {
         }
         self.selected_item(host, cx)
     }
-    /// The same, for the sections whose rows are the project rail's.
     fn drawn_rail_sections(&self, cx: &App) -> [Option<RailSection>; 2] {
-        SECTION_HOSTS.map(|host| {
-            (self.drawn_section(host, cx)).filter(|section| *section != RailSection::Sessions)
-        })
+        SECTION_HOSTS.map(|host| self.drawn_section(host, cx))
     }
     /// Prepares the rows again when the sections belong elsewhere than they
     /// were last put, which a Mono or a panel closing changes. Returns whether
@@ -1099,8 +1137,27 @@ impl Shell {
             grouped: false,
         };
         match section {
-            // Its list is not the rail's (`sessions_section`).
-            RailSection::Sessions => return rows,
+            // What the rail's Sessions button lists: every project, the pinned
+            // ones first, with its sessions under it. Its tab is its heading.
+            RailSection::Sessions => {
+                let shown = || {
+                    (self.workspace.projects.iter())
+                        .filter(|p| !self.workspace.archived_projects.contains(*p))
+                };
+                for path in (shown().filter(|p| pinned(p))).chain(shown().filter(|p| !pinned(p))) {
+                    rows.push(project(path));
+                    if self.project_rail_expanded(path) {
+                        let mut sessions = self.project_rail_tree_children(path, cx);
+                        only_sessions(&mut sessions);
+                        rows.extend(sessions);
+                    }
+                }
+                if rows.is_empty() {
+                    rows.push(ProjectRailRow::Empty);
+                }
+                rows.push(ProjectRailRow::Gap);
+                return rows;
+            }
             // Chats leads the rail, above every section of the user's
             // projects. It has a heading of its own, like Monos above it, so
             // the Chats card does not read as one of the Monos.
@@ -1194,17 +1251,19 @@ impl Shell {
                 .unwrap_or_else(|_| div().into_any())
         })
         .size_full();
+        let sessions = self.drawn_section(host, cx) == Some(RailSection::Sessions);
         div()
             .id("panel-section")
             .debug_selector(move || {
                 match host {
+                    _ if sessions => "sessions-section",
                     ToolHost::Column => "column-section",
                     _ => "panel-section",
                 }
                 .into()
             })
             .role(Role::Navigation)
-            .aria_label("Projects")
+            .aria_label(if sessions { "Sessions" } else { "Projects" })
             .size_full()
             .pt_1()
             .child(rows)
@@ -1219,6 +1278,7 @@ impl Shell {
         let Some(row) = self.project_rail_list.rows.get(ix).cloned() else {
             return div().into_any();
         };
+        self.project_rail_list.drawing_sessions = self.project_rail_list.in_sessions(ix);
         let row_gap = matches!(
             self.project_rail_list.rows.get(ix + 1),
             Some(ProjectRailRow::Project { .. })
@@ -2145,6 +2205,9 @@ impl Shell {
         (row_gap, card_gap, has_children): (bool, bool, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // The moved session list only names the project; it is arranged in the
+        // sidebar.
+        let sessions = self.project_rail_list.drawing_sessions;
         let ix = self
             .workspace
             .projects
@@ -2192,7 +2255,7 @@ impl Shell {
         let bounds = self
             .project_rail_list
             .bounds
-            .entry(path.clone())
+            .entry(ProjectRailList::bounds_key(&path, sessions))
             .or_default()
             .clone();
         let appearance = self.appearance(&path);
@@ -2434,7 +2497,7 @@ impl Shell {
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            if !chats {
+                            if !chats && !sessions {
                                 this.start_project_rail_drag(
                                     drag_path.clone(),
                                     false,

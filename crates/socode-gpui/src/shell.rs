@@ -6719,7 +6719,7 @@ impl Shell {
         let host = panel_places::ToolHost::Panel;
         let item = match self.drawn_app(host, cx) {
             Some(view) => Some(self.moved_app_body(view)),
-            None => (self.drawn_section(host, cx)).map(|section| self.section_view(host, section)),
+            None => (self.drawn_section(host, cx)).map(|_| self.section_view(host)),
         };
         let content =
             if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).active.is_some()) {
@@ -6822,16 +6822,10 @@ impl Shell {
             .into_any_element()
     }
 
-    /// A section's body in the panel or the column. The session list has its
-    /// own view; the others are rows of the project rail.
-    fn section_view(
-        &self,
-        host: panel_places::ToolHost,
-        section: panel_places::RailSection,
-    ) -> AnyElement {
-        let view = match (section, host) {
-            (panel_places::RailSection::Sessions, _) => &self.sidebar_frame,
-            (_, panel_places::ToolHost::Column) => &self.column_section_frame,
+    /// A section's body in the panel or the column: rows of the project rail.
+    fn section_view(&self, host: panel_places::ToolHost) -> AnyElement {
+        let view = match host {
+            panel_places::ToolHost::Column => &self.column_section_frame,
             _ => &self.section_frame,
         };
         view.clone()
@@ -6857,7 +6851,7 @@ impl Shell {
         let width = self.column_drawn;
         let app = panel_places::app_from_key(current.key());
         let body = match (RailSection::from_tab(current), app) {
-            (Some(section), _) => self.section_view(host, section),
+            (Some(_), _) => self.section_view(host),
             (_, Some(view)) => self.moved_app_body(view),
             _ => panel
                 .read(cx)
@@ -9447,13 +9441,7 @@ impl Shell {
             return self.settings_nav(&settings, cx);
         }
         if self.workspace.classic_layout {
-            // With the tree on the sidebar has no session column; the list is
-            // a section, wherever the user put it.
-            return if self.project_rail_tree_on() {
-                self.sessions_section(cx)
-            } else {
-                self.classic_sidebar(cx)
-            };
+            return self.classic_sidebar(cx);
         }
         self.refresh_sidebar_structure(cx);
         let live_agents = self.live_agents_preview(cx);

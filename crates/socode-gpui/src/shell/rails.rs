@@ -237,7 +237,7 @@ impl Shell {
         };
         // The rail drops from under the row's mark.
         let width =
-            px((self.session_list_width() - 16. - 10. - if nested { 30. } else { 0. }).max(0.));
+            px((self.workspace.sidebar_width - 16. - 10. - if nested { 30. } else { 0. }).max(0.));
         let body = div().ml(px(10.)).child(body);
         div()
             .flex()

@@ -100,7 +100,7 @@ impl Shell {
     fn tree_places(&self) -> Vec<(Place, Bounds<Pixels>)> {
         let mut places = Vec::new();
         let mut folder: Option<(String, String)> = None;
-        for row in &self.project_rail_list.rows {
+        for (ix, row) in self.project_rail_list.rows.iter().enumerate() {
             let place = match row {
                 ProjectRailRow::Project { path, .. } => {
                     folder = None;
@@ -136,7 +136,11 @@ impl Shell {
                 }
             };
             let bounds = match &place {
-                Place::Project(path) => self.project_rail_list.bounds.get(path),
+                Place::Project(path) => {
+                    let sessions = self.project_rail_list.in_sessions(ix);
+                    let key = super::project_rail::ProjectRailList::bounds_key(path, sessions);
+                    self.project_rail_list.bounds.get(&key)
+                }
                 Place::Folder { project, folder } => {
                     self.project_rail_list.row_bounds.get(&TreeRow::Folder {
                         project: project.clone(),

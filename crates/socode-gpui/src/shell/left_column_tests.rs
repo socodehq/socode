@@ -130,17 +130,19 @@ fn the_sessions_button_moves_only_the_session_list(cx: &mut TestAppContext) {
     let column = bounds(visual, "left-column-frame");
     let list = bounds(visual, "sessions-section");
     assert!(column.contains(&list.center()));
-    assert!(bounds(visual, "sidebar-sessions").size.height > px(100.));
     assert!(visual.debug_bounds("rail-workspace-sessions").is_none());
 
-    // It lists the sessions of the project in front.
+    // It lists what the button did: every project's sessions, also with a
+    // project without any in front.
+    let row: &'static str = format!("rail-session-{session}").leak();
     change(&win, visual, |shell, window, cx| {
-        shell.open(session, window, cx)
+        shell.open(session, window, cx);
+        let home = shell.workspace.project.clone();
+        shell.workspace.project_rail_expanded.insert(home);
+        shell.workspace.add_project("/work/empty");
+        shell.workspace.project = "/work/empty".into();
     });
-    change(&win, visual, |shell, _, cx| {
-        assert!(shell.sidebar_session_ids(cx).contains(&session))
-    });
-    assert!(visual.debug_bounds("sessions-section").is_some());
+    assert!(column.contains(&bounds(visual, row).center()));
 
     // Explorer joins it as a tab at the insertion line; no second column.
     let tabs = bounds(visual, "left-column-tabs");
@@ -201,13 +203,24 @@ fn the_open_sidebar_lists_no_sessions_while_their_list_is_elsewhere(cx: &mut Tes
         });
         change(&win, visual, |shell, _, cx| {
             let rows = &shell.project_rail_list.rows;
-            let listed = (rows.iter())
-                .any(|row| matches!(row, ProjectRailRow::Session { id, .. } if *id == session));
-            assert_eq!(listed, host == ToolHost::Sidebar, "{host:?}");
-            // A rename's field opens in the list that is drawn.
-            let in_rail = shell.list_rename_host(cx) == session_groups::RenameHost::Rail;
-            assert_eq!(in_rail, listed);
+            let listed: Vec<bool> = (rows.iter().enumerate())
+                .filter(
+                    |(_, row)| matches!(row, ProjectRailRow::Session { id, .. } if *id == session),
+                )
+                .map(|(ix, _)| shell.project_rail_list.in_sessions(ix))
+                .collect();
+            assert_eq!(listed, [host != ToolHost::Sidebar], "{host:?}");
+            assert_eq!(shell.list_rename_host(cx), session_groups::RenameHost::Rail);
         });
+        // The session is drawn once, in the host that has the list.
+        let row: &'static str = format!("rail-session-{session}").leak();
+        let at = bounds(visual, row).center();
+        let frame = match host {
+            ToolHost::Sidebar => "project-rail-frame",
+            ToolHost::Panel => "right-panel-frame",
+            ToolHost::Column => "left-column-frame",
+        };
+        assert!(bounds(visual, frame).contains(&at), "{host:?}");
         assert_eq!(
             visual.debug_bounds("sessions-section").is_some(),
             host != ToolHost::Sidebar
