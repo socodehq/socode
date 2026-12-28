@@ -69,6 +69,7 @@ impl RailSection {
     }
 
     /// The section as a tab of the panel or the column.
+    #[cfg(test)]
     pub(crate) fn tab(self) -> RightTab {
         RightTab::Extra(ExtraTab(self.key()))
     }
