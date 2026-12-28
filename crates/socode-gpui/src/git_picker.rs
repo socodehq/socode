@@ -1,5 +1,9 @@
 //! The composer's searchable BranchPicker and existing-worktree list.
-use crate::{input, popover, theme::*};
+use crate::{
+    branch_popup::{Checkout, try_checkout},
+    input, popover,
+    theme::*,
+};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, Role, Subscription, Window,
     div, prelude::*, px, uniform_list,
@@ -18,6 +22,13 @@ pub(crate) enum Picked {
     Changed,
     Base(String),
     Worktree(String),
+    /// The branch to check out is already checked out at this path.
+    CheckedOutIn(String),
+    /// Checking the branch out would overwrite local changes to `files` files.
+    WouldOverwrite {
+        branch: git::Branch,
+        files: usize,
+    },
     Dismissed,
 }
 pub(crate) struct GitPicker {
@@ -211,8 +222,14 @@ impl GitPicker {
                 let cwd = self.cwd.clone();
                 let work = cx.background_executor().spawn(async move {
                     match choice {
-                        Choice::Branch(branch) => git::checkout(&cwd, &branch),
-                        Choice::Create(name) => git::create_branch(&cwd, &name),
+                        Choice::Branch(branch) => Ok(match try_checkout(&cwd, &branch)? {
+                            Checkout::Done => Picked::Changed,
+                            Checkout::Elsewhere(path) => Picked::CheckedOutIn(path),
+                            Checkout::Blocked(files) => Picked::WouldOverwrite { branch, files },
+                        }),
+                        Choice::Create(name) => {
+                            git::create_branch(&cwd, &name).map(|()| Picked::Changed)
+                        }
                         _ => unreachable!(),
                     }
                 });
@@ -221,7 +238,7 @@ impl GitPicker {
                     let _ = this.update(cx, |this, cx| {
                         this.busy = false;
                         match result {
-                            Ok(()) => cx.emit(Picked::Changed),
+                            Ok(picked) => cx.emit(picked),
                             Err(error) => this.error = Some(error),
                         }
                         cx.notify();

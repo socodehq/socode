@@ -359,6 +359,20 @@ impl Monos {
                     | crate::changes::ChangesEvent::OpenProject(_)
                     | crate::changes::ChangesEvent::AllProjects(_)
                     | crate::changes::ChangesEvent::Reveal => {}
+                    crate::changes::ChangesEvent::OpenWorktree { path, .. } => {
+                        let (mono, root) = &event_key;
+                        let project = this.roster.get(mono).and_then(|mono| {
+                            (this.project_changes.projects(mono).into_iter())
+                                .find(|p| p.checkouts.iter().any(|c| &c.root == root))
+                                .map(|p| p.path)
+                        });
+                        if let Some(project) = project {
+                            cx.emit(super::OpenWorktree {
+                                project,
+                                path: path.clone(),
+                            });
+                        }
+                    }
                     crate::changes::ChangesEvent::OpenDiff { cwd, path, staged } => {
                         this.open_change_review(&event_key, cwd, path.as_deref(), *staged, cx)
                     }

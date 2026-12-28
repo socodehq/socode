@@ -33,6 +33,10 @@ pub(crate) enum CrossChangesEvent {
     ShowPullRequest(crate::inbox::RevealPr),
     Overlays,
     OpenProject(String),
+    OpenWorktree {
+        project: String,
+        path: String,
+    },
     AllProjects(bool),
 }
 
@@ -147,8 +151,9 @@ impl CrossChanges {
             let reason = self.blocked.clone();
             changes.update(cx, |changes, cx| changes.set_blocked(reason, cx));
         }
+        let project = root.to_owned();
         let subscriptions = vec![
-            cx.subscribe(&changes, |_, _, event: &ChangesEvent, cx| {
+            cx.subscribe(&changes, move |_, _, event: &ChangesEvent, cx| {
                 cx.emit(match event {
                     ChangesEvent::OpenDiff { cwd, path, staged } => CrossChangesEvent::OpenDiff {
                         cwd: cwd.clone(),
@@ -160,6 +165,10 @@ impl CrossChanges {
                     }
                     ChangesEvent::Overlays | ChangesEvent::Reveal => CrossChangesEvent::Overlays,
                     ChangesEvent::OpenProject(path) => CrossChangesEvent::OpenProject(path.clone()),
+                    ChangesEvent::OpenWorktree { path, .. } => CrossChangesEvent::OpenWorktree {
+                        project: project.clone(),
+                        path: path.clone(),
+                    },
                     ChangesEvent::AllProjects(on) => CrossChangesEvent::AllProjects(*on),
                 })
             }),

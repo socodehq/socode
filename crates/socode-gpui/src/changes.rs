@@ -54,6 +54,12 @@ pub(crate) enum ChangesEvent {
     ShowPullRequest(crate::inbox::RevealPr),
     /// "All open projects" asked to switch to this project, to commit there.
     OpenProject(String),
+    /// Open a new chat in the checkout at `path`, of `project` or, when `None`,
+    /// of the project the host shows.
+    OpenWorktree {
+        project: Option<String>,
+        path: String,
+    },
     /// The "All open projects" checkbox in a project's panel inside that view.
     AllProjects(bool),
     /// Bring this panel in front: a merge left changes here to review.
@@ -187,6 +193,12 @@ impl Changes {
                     }
                     CrossChangesEvent::Overlays => ChangesEvent::Overlays,
                     CrossChangesEvent::OpenProject(path) => ChangesEvent::OpenProject(path.clone()),
+                    CrossChangesEvent::OpenWorktree { project, path } => {
+                        ChangesEvent::OpenWorktree {
+                            project: Some(project.clone()),
+                            path: path.clone(),
+                        }
+                    }
                     CrossChangesEvent::AllProjects(on) => ChangesEvent::AllProjects(*on),
                 })
             }),
@@ -641,11 +653,11 @@ impl Changes {
         self.git.update(cx, |git, cx| git.changed(cx));
     }
     /// `window.alert`.
-    fn fail(error: String, window: &mut Window, cx: &mut App) {
+    pub(crate) fn fail(error: String, window: &mut Window, cx: &mut App) {
         drop(window.prompt(PromptLevel::Critical, &error, None, &["OK"], cx));
     }
     /// confirmNative: the earlier desktop app's `ask` with the OK label it was given.
-    fn confirm(
+    pub(crate) fn confirm(
         message: String,
         ok: &'static str,
         window: &mut Window,
@@ -665,11 +677,11 @@ impl Changes {
             .spawn(async move { matches!(answer.await, Ok(0)) })
     }
     /// Runs `work` against the checkout with `busy` held, then rereads.
-    fn run_git(
+    fn run_git<T: Send + 'static>(
         &mut self,
         busy: String,
-        work: impl FnOnce(PathBuf) -> Result<(), String> + Send + 'static,
-        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        work: impl FnOnce(PathBuf) -> Result<T, String> + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -686,7 +698,7 @@ impl Changes {
                 this.busy = None;
                 this.mutated(cx);
                 match result {
-                    Ok(()) => then(this, window, cx),
+                    Ok(done) => then(this, done, window, cx),
                     Err(error) => Self::fail(error, window, cx),
                 }
                 cx.notify();
@@ -836,7 +848,7 @@ impl Changes {
                 scm::Continued::Staged => Err("No merge is in progress".into()),
                 scm::Continued::Conflicts(_) => Err("Some files still conflict".into()),
             },
-            |this, _, cx| this.set_status("Merge committed", cx),
+            |this, (), _, cx| this.set_status("Merge committed", cx),
             window,
             cx,
         );
@@ -860,7 +872,7 @@ impl Changes {
                     this.run_git(
                         "abort".into(),
                         |path| scm::abort_update(&path),
-                        |this, _, cx| this.set_status("Merge aborted", cx),
+                        |this, (), _, cx| this.set_status("Merge aborted", cx),
                         window,
                         cx,
                     )
@@ -1015,20 +1027,15 @@ impl Changes {
                     PopupEvent::Close => {}
                     PopupEvent::Changed(what) => {
                         this.mutated(cx);
-                        // The popup also opens from the footer and as a
-                        // modal, where this panel's status line is not on
-                        // screen: a notice card shows wherever it was.
-                        if !crate::code_shell::context::git_notice(what.clone(), window, cx) {
-                            this.set_status(what, cx);
-                        }
+                        this.notice(what, window, cx);
                     }
-                    PopupEvent::Copied(what) => {
-                        if !crate::code_shell::context::git_notice(what.clone(), window, cx) {
-                            this.set_status(what, cx);
-                        }
-                    }
+                    PopupEvent::Copied(what) => this.notice(what, window, cx),
                     PopupEvent::Merge(branch) => {
                         this.open_merge_dialog(Some(branch.clone()), window, cx)
+                    }
+                    PopupEvent::CheckedOutIn(path) => this.offer_worktree(path.clone(), window, cx),
+                    PopupEvent::WouldOverwrite { branch, files } => {
+                        this.offer_stash(branch.clone(), *files, window, cx)
                     }
                     PopupEvent::Rebase(branch) => this.rebase_branch(branch.clone(), window, cx),
                     PopupEvent::Update => {
@@ -1047,6 +1054,56 @@ impl Changes {
         self.branch_picker = Some((picker, subscription));
         cx.emit(ChangesEvent::Overlays);
         cx.notify();
+    }
+
+    /// The popup also opens from the footer and as a modal, where this panel's
+    /// status line is not on screen: a notice card shows wherever it was.
+    fn notice(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::code_shell::context::git_notice(what.to_owned(), window, cx) {
+            self.set_status(what, cx);
+        }
+    }
+
+    /// Local changes block checking `branch` out: offer to stash them around it.
+    fn offer_stash(
+        &mut self,
+        branch: socode_core::git::Branch,
+        files: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let message = crate::branch_popup::stash_question(files);
+        let ask = Self::confirm(message, "Stash and Switch", window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if ask.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.run_git(
+                        "switch".into(),
+                        move |path| socode_core::git::checkout_stashing(&path, &branch),
+                        |this, done, window, cx| this.notice(&done, window, cx),
+                        window,
+                        cx,
+                    )
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn offer_worktree(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let message = crate::branch_popup::worktree_question(&path, self.git.read(cx).project());
+        let ask = Self::confirm(message, "Switch to Worktree", window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if ask.await {
+                let _ = this.update(cx, |_, cx| {
+                    cx.emit(ChangesEvent::OpenWorktree {
+                        project: None,
+                        path,
+                    })
+                });
+            }
+        })
+        .detach();
     }
 
     /// Rebase the current branch onto `branch`, after a confirmation.
@@ -1078,7 +1135,7 @@ impl Changes {
         self.run_git(
             "fetch".into(),
             |path| scm::fetch(&path),
-            |this, _, cx| this.set_status("Fetched", cx),
+            |this, (), _, cx| this.set_status("Fetched", cx),
             window,
             cx,
         );
@@ -1107,7 +1164,7 @@ impl Changes {
         self.run_git(
             "pull".into(),
             |path| scm::pull(&path),
-            |this, _, cx| this.set_status("Pull complete", cx),
+            |this, (), _, cx| this.set_status("Pull complete", cx),
             window,
             cx,
         );
@@ -1119,7 +1176,7 @@ impl Changes {
         self.run_git(
             "sync".into(),
             |path| scm::sync(&path),
-            |this, _, cx| this.load_pr(cx),
+            |this, (), _, cx| this.load_pr(cx),
             window,
             cx,
         );

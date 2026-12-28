@@ -583,12 +583,19 @@ impl QuickComposer {
                         match picked {
                             GitPicked::Changed => this.load_git(cx),
                             GitPicked::Base(base) => this.workspace.base = Some(base.clone()),
-                            GitPicked::Worktree(path) => {
+                            GitPicked::Worktree(path) | GitPicked::CheckedOutIn(path) => {
+                                let main = crate::branch_popup::same_folder(path, &this.cwd);
                                 this.workspace = Workspace {
-                                    tree: Some(path.clone()),
+                                    tree: (!main).then(|| path.clone()),
                                     ..Default::default()
                                 };
                                 this.load_git(cx);
+                            }
+                            GitPicked::WouldOverwrite { files, .. } => {
+                                this.error = Some(format!(
+                                    "{} Commit or stash them first.",
+                                    crate::branch_popup::stash_question(*files)
+                                ));
                             }
                             GitPicked::Dismissed => {}
                         }

@@ -1560,6 +1560,15 @@ impl Shell {
         );
         this.observations.push(cx.subscribe(
             &monos,
+            |this, _, open: &crate::monos::OpenWorktree, cx| {
+                let (project, path) = (open.project.clone(), open.path.clone());
+                this.in_main_window(cx, move |shell, window, cx| {
+                    shell.new_session_in_rail_worktree(project, path, window, cx)
+                });
+            },
+        ));
+        this.observations.push(cx.subscribe(
+            &monos,
             |this, _, opened: &crate::monos::TabOpened, cx| {
                 this.mono_opened(opened.0.clone(), cx);
             },
@@ -1798,6 +1807,15 @@ impl Shell {
                     .push((project, event.path.clone(), event.delete));
                 this.bring_main_for(id, cx);
                 cx.notify();
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &view,
+            |this, view, event: &crate::conversation::OpenWorktree, cx| {
+                let (project, path) = (view.read(cx).summary.cwd.clone(), event.0.clone());
+                this.in_main_window(cx, move |shell, window, cx| {
+                    shell.new_session_in_rail_worktree(project, path, window, cx)
+                });
             },
         ));
         self.observations.push(cx.subscribe(
@@ -2537,6 +2555,11 @@ impl Shell {
                 }
                 crate::changes::ChangesEvent::OpenProject(path) => {
                     this.select_project(path.clone(), window, cx)
+                }
+                crate::changes::ChangesEvent::OpenWorktree { project, path } => {
+                    let project =
+                        (project.clone()).unwrap_or_else(|| this.workspace.project.clone());
+                    this.new_session_in_rail_worktree(project, path.clone(), window, cx)
                 }
                 crate::changes::ChangesEvent::AllProjects(_) => {}
                 crate::changes::ChangesEvent::Reveal => {

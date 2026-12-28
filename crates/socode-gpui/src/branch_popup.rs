@@ -16,7 +16,10 @@ use socode_core::{
     git::{self, Branch, BranchInfo, BranchRow},
     scm,
 };
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 const ROW: f32 = 28.;
 const RESULT_CAP: usize = 300;
@@ -29,12 +32,65 @@ pub(crate) enum PopupEvent {
     Changed(String),
     /// A branch's name went to the clipboard; nothing in the repository changed.
     Copied(String),
+    /// The branch to check out is already checked out at this path.
+    CheckedOutIn(String),
+    /// Checking the branch out would overwrite local changes to `files` files.
+    WouldOverwrite {
+        branch: Branch,
+        files: usize,
+    },
     Merge(String),
     Rebase(String),
     Update,
     Commit,
     Push,
     Fetch,
+}
+
+pub(crate) enum Checkout {
+    Done,
+    /// The branch is checked out in the checkout at this path, not here.
+    Elsewhere(String),
+    /// Local changes to this many files are in the way.
+    Blocked(usize),
+}
+pub(crate) fn try_checkout(cwd: &Path, branch: &Branch) -> Result<Checkout, String> {
+    if let Some(path) = socode_core::worktree::merge::checkout_of(cwd, &branch.name)
+        && path.exists()
+        && path.canonicalize().ok() != git::checkout_root(cwd)
+    {
+        return Ok(Checkout::Elsewhere(path.to_string_lossy().into_owned()));
+    }
+    git::checkout(cwd, branch)
+        .map(|()| Checkout::Done)
+        .or_else(|error| {
+            git::overwritten_by_checkout(&error)
+                .map(Checkout::Blocked)
+                .ok_or(error)
+        })
+}
+pub(crate) fn stash_question(files: usize) -> String {
+    let files = if files == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{files} files")
+    };
+    format!("You have uncommitted changes in {files}.")
+}
+pub(crate) fn same_folder(a: &str, b: &str) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => socode_core::files::path_key(a) == socode_core::files::path_key(b),
+    }
+}
+pub(crate) fn worktree_question(path: &str, project: &str) -> String {
+    if same_folder(path, project) {
+        return "This branch is already open in the project folder.".into();
+    }
+    let name = Path::new(path)
+        .file_name()
+        .map_or(path.into(), |n| n.to_string_lossy());
+    format!("This branch is already open in the “{name}” worktree.")
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -609,6 +665,14 @@ impl BranchPopup {
         work: impl FnOnce(PathBuf) -> Result<String, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.run_emitting(move |cwd| work(cwd).map(PopupEvent::Changed), cx);
+    }
+    /// `run` for work that picks the event it ends with.
+    fn run_emitting(
+        &mut self,
+        work: impl FnOnce(PathBuf) -> Result<PopupEvent, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }
@@ -622,7 +686,7 @@ impl BranchPopup {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(done) => cx.emit(PopupEvent::Changed(done)),
+                    Ok(event) => cx.emit(event),
                     Err(error) => this.error = Some(error),
                 }
                 cx.notify();
@@ -639,9 +703,14 @@ impl BranchPopup {
             name: target.name,
             remote: target.remote,
         };
-        self.run(
-            "Switched branch",
-            move |cwd| git::checkout(&cwd, &branch),
+        self.run_emitting(
+            move |cwd| {
+                Ok(match try_checkout(&cwd, &branch)? {
+                    Checkout::Done => PopupEvent::Changed("Switched branch".into()),
+                    Checkout::Elsewhere(path) => PopupEvent::CheckedOutIn(path),
+                    Checkout::Blocked(files) => PopupEvent::WouldOverwrite { branch, files },
+                })
+            },
             cx,
         );
     }
@@ -2439,5 +2508,55 @@ mod tests {
         assert!(long_behind.size.width > px(10.));
         assert!(long_ahead.size.width > px(10.));
         assert!(long_ahead.right() < long_more.origin.x);
+    }
+
+    #[gpui::test]
+    fn a_branch_checked_out_in_another_worktree_is_offered_not_switched(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (root, window) = popup_on_two_branches(Default::default(), cx);
+        let other = tempfile::tempdir().unwrap();
+        let worktree = other.path().join("topic");
+        let out = std::process::Command::new("git")
+            .current_dir(root.path())
+            .args(["worktree", "add"])
+            .arg(&worktree)
+            .arg("topic")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git worktree add: {out:?}");
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let sink = heard.clone();
+        window
+            .update(cx, |_, _, cx| {
+                cx.subscribe_self(move |_, event: &PopupEvent, _| {
+                    if let PopupEvent::CheckedOutIn(path) = event {
+                        *sink.borrow_mut() = Some(PathBuf::from(path));
+                    }
+                })
+                .detach()
+            })
+            .unwrap();
+        for remote in [None, Some("origin".to_owned())] {
+            let target = Target {
+                name: "topic".into(),
+                remote,
+                has_upstream: false,
+                starred: false,
+            };
+            window
+                .update(cx, |popup, _, cx| popup.checkout(target, cx))
+                .unwrap();
+            cx.run_until_parked();
+            let path = heard.borrow_mut().take().expect("CheckedOutIn");
+            assert_eq!(
+                path.canonicalize().unwrap(),
+                worktree.canonicalize().unwrap()
+            );
+        }
+        assert_eq!(head(&root), "main");
+        window
+            .read_with(cx, |popup, _| assert_eq!(popup.error, None))
+            .unwrap();
     }
 }

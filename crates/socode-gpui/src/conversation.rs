@@ -136,6 +136,8 @@ pub(crate) struct MergeWorktree {
     pub(crate) delete: bool,
 }
 pub(crate) struct ChooseFolder(pub(crate) AnchorSlot);
+/// Open a new chat of this session's project in the checkout at this path.
+pub(crate) struct OpenWorktree(pub(crate) String);
 pub(crate) use connect::ConnectSession;
 pub(crate) use resume_form::{ResumeForm, ResumeSession};
 /// The review card asked to open the session's recorded changes.
@@ -234,6 +236,8 @@ pub(crate) struct Conversation {
     git: Option<socode_core::git::Snapshot>,
     git_picker: Option<Entity<GitPicker>>,
     git_events: Option<Subscription>,
+    /// A "Stash and Switch" is running in this checkout.
+    stashing: bool,
     preparing_worktree: bool,
     /// Problems met creating this session's worktree (e.g. a failed fetch), shown
     /// above the composer until dismissed.
@@ -721,6 +725,7 @@ impl Conversation {
             git,
             git_picker: None,
             git_events: None,
+            stashing: false,
             preparing_worktree: false,
             worktree_notice: None,
             context: None,
@@ -1761,6 +1766,7 @@ const WORKTREE_NAMING_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 impl EventEmitter<SessionChanged> for Conversation {}
 impl EventEmitter<MergeWorktree> for Conversation {}
 impl EventEmitter<ChooseFolder> for Conversation {}
+impl EventEmitter<OpenWorktree> for Conversation {}
 impl EventEmitter<ConnectSession> for Conversation {}
 impl EventEmitter<OpenSessionChanges> for Conversation {}
 impl EventEmitter<Transfer> for Conversation {}
@@ -2141,7 +2147,7 @@ impl Conversation {
         )
     }
     fn open_git(&mut self, mode: GitMode, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.preparing_worktree {
+        if self.busy || self.preparing_worktree || self.stashing {
             return;
         }
         if self.git_picker.take().is_some() {
@@ -2162,15 +2168,26 @@ impl Conversation {
             Some(
                 cx.subscribe_in(&picker, window, |this, _, event: &GitPicked, window, cx| {
                     match event {
-                        GitPicked::Changed => {
-                            if this.settings.worktree_removed {
-                                this.settings.worktree_removed = false;
-                                this.settings.worktree_cwd = None;
-                                this.save_settings(cx);
-                            }
-                            this.refresh_git(cx);
-                            // The footer's branch button follows the checkout.
-                            cx.emit(SessionChanged);
+                        GitPicked::Changed => this.checked_out(cx),
+                        GitPicked::CheckedOutIn(path) => {
+                            let message =
+                                crate::branch_popup::worktree_question(path, &this.summary.cwd);
+                            let ask = crate::changes::Changes::confirm(
+                                message,
+                                "Switch to Worktree",
+                                window,
+                                cx,
+                            );
+                            let path = path.clone();
+                            cx.spawn(async move |this, cx| {
+                                if ask.await {
+                                    let _ = this.update(cx, |_, cx| cx.emit(OpenWorktree(path)));
+                                }
+                            })
+                            .detach();
+                        }
+                        GitPicked::WouldOverwrite { branch, files } => {
+                            this.stash_and_switch(branch.clone(), *files, window, cx)
                         }
                         GitPicked::Base(base) => {
                             this.settings.worktree_base = Some(base.clone());
@@ -2192,6 +2209,55 @@ impl Conversation {
         window.focus(&picker.read(cx).focus(cx), cx);
         self.git_picker = Some(picker);
         cx.notify();
+    }
+    fn checked_out(&mut self, cx: &mut Context<Self>) {
+        if self.settings.worktree_removed {
+            self.settings.worktree_removed = false;
+            self.settings.worktree_cwd = None;
+            self.save_settings(cx);
+        }
+        self.refresh_git(cx);
+        // The footer's branch button follows the checkout.
+        cx.emit(SessionChanged);
+    }
+    /// Local changes block checking `branch` out: offer to stash them around it.
+    fn stash_and_switch(
+        &mut self,
+        branch: socode_core::git::Branch,
+        files: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let message = crate::branch_popup::stash_question(files);
+        let ask = crate::changes::Changes::confirm(message, "Stash and Switch", window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if !ask.await {
+                return;
+            }
+            let Ok(Some(cwd)) = this.update(cx, |this, _| {
+                (!this.busy && !this.stashing).then(|| {
+                    this.stashing = true;
+                    std::path::PathBuf::from(this.execution_cwd())
+                })
+            }) else {
+                return;
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move { socode_core::git::checkout_stashing(&cwd, &branch) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.stashing = false;
+                match result {
+                    Ok(done) => {
+                        this.checked_out(cx);
+                        crate::code_shell::context::git_notice(done, window, cx);
+                    }
+                    Err(error) => crate::changes::Changes::fail(error, window, cx),
+                }
+            });
+        })
+        .detach();
     }
     fn use_existing_worktree(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
         if self.summary.has_messages && !self.settings.worktree_removed {

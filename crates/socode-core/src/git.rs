@@ -37,7 +37,8 @@ pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
     command
         .current_dir(cwd)
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0");
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C");
     crate::process::configure_child(&mut command);
     let out =
         crate::process::output(&mut command).map_err(|e| format!("Could not run Git: {e}"))?;
@@ -269,6 +270,56 @@ pub fn checkout(cwd: &Path, branch: &Branch) -> Result<(), String> {
         git(cwd, &["switch", "--", &branch.name])?;
     }
     Ok(())
+}
+/// The canonical root of the checkout `cwd` is in.
+pub fn checkout_root(cwd: &Path) -> Option<PathBuf> {
+    let root = git(cwd, &["rev-parse", "--show-toplevel"]).ok()?;
+    std::fs::canonicalize(root.trim()).ok()
+}
+/// How many files a failed checkout names as local changes or untracked files
+/// it would overwrite, or `None` when it failed for another reason.
+pub fn overwritten_by_checkout(error: &str) -> Option<usize> {
+    error
+        .contains("would be overwritten by checkout")
+        .then(|| error.lines().filter(|line| line.starts_with('\t')).count())
+}
+/// Checks `branch` out with the local changes stashed around it.
+pub fn checkout_stashing(cwd: &Path, branch: &Branch) -> Result<String, String> {
+    let message = format!("SOCode: switch to {}", branch.name);
+    let stashed = git(
+        cwd,
+        &["stash", "push", "--include-untracked", "-m", &message],
+    )?;
+    if stashed.contains("No local changes to save") {
+        return checkout(cwd, branch).map(|()| "Switched branch".into());
+    }
+    if let Err(error) = checkout(cwd, branch) {
+        return Err(match unstash(cwd) {
+            Ok(()) => error,
+            Err(_) => format!("{error}\nYour changes are kept in the stash."),
+        });
+    }
+    Ok(match unstash(cwd) {
+        Ok(()) => "Switched branch".into(),
+        Err(_) => format!(
+            "Switched to ‘{}’, but some of your changes could not be brought back: \
+             they are kept in the stash.",
+            branch.name
+        ),
+    })
+}
+/// Pops the stash with its staged changes staged again, or, when the index
+/// cannot be restored and nothing was applied, without them.
+fn unstash(cwd: &Path) -> Result<(), String> {
+    git(cwd, &["stash", "pop", "--index"])
+        .or_else(|error| {
+            if git(cwd, &["status", "--porcelain"]).is_ok_and(|s| s.is_empty()) {
+                git(cwd, &["stash", "pop"])
+            } else {
+                Err(error)
+            }
+        })
+        .map(drop)
 }
 /// A branch (local, or remote-tracking when `remote` is set) with how far it
 /// has drifted from its upstream.
@@ -1061,5 +1112,97 @@ mod tests {
             .any(|r| r.name == "topic2"));
         assert!(create_branch_from(&b, "bad name", None).is_err());
         assert!(delete_branch(&b, "--force", false).is_err());
+    }
+
+    fn repo_with_topic() -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("repo");
+        std::fs::create_dir(&cwd).unwrap();
+        git(&cwd, &["init", "-b", "main"]).unwrap();
+        for (k, v) in [
+            ("user.name", "T"),
+            ("user.email", "t@example.invalid"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "false"),
+        ] {
+            git(&cwd, &["config", k, v]).unwrap();
+        }
+        std::fs::write(cwd.join("a.txt"), "1\n2\n3\n").unwrap();
+        std::fs::write(cwd.join("b.txt"), "b\n").unwrap();
+        git(&cwd, &["add", "."]).unwrap();
+        git(&cwd, &["commit", "-m", "base"]).unwrap();
+        git(&cwd, &["switch", "-c", "topic"]).unwrap();
+        std::fs::write(cwd.join("a.txt"), "one\n2\n3\n").unwrap();
+        std::fs::write(cwd.join("x.txt"), "x\n").unwrap();
+        git(&cwd, &["add", "."]).unwrap();
+        git(&cwd, &["commit", "-m", "topic"]).unwrap();
+        git(&cwd, &["switch", "main"]).unwrap();
+        (root, cwd)
+    }
+    fn topic() -> Branch {
+        Branch {
+            name: "topic".into(),
+            remote: None,
+        }
+    }
+    fn current(cwd: &Path) -> Option<String> {
+        snapshot(cwd).unwrap().current
+    }
+
+    #[test]
+    fn a_checkout_blocked_by_local_changes_counts_the_files() {
+        let (_root, cwd) = repo_with_topic();
+        std::fs::write(cwd.join("a.txt"), "1\n2\nthree\n").unwrap();
+        std::fs::write(cwd.join("x.txt"), "local\n").unwrap();
+        let error = checkout(&cwd, &topic()).unwrap_err();
+        assert_eq!(overwritten_by_checkout(&error), Some(2), "{error}");
+        assert_eq!(
+            overwritten_by_checkout("fatal: invalid reference: nope"),
+            None
+        );
+        assert_eq!(current(&cwd).as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn stashing_carries_a_change_that_does_not_conflict_over() {
+        let (_root, cwd) = repo_with_topic();
+        std::fs::write(cwd.join("a.txt"), "1\n2\nthree\n").unwrap();
+        assert_eq!(
+            checkout_stashing(&cwd, &topic()).unwrap(),
+            "Switched branch"
+        );
+        assert_eq!(current(&cwd).as_deref(), Some("topic"));
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("a.txt")).unwrap(),
+            "one\n2\nthree\n"
+        );
+        assert_eq!(git(&cwd, &["stash", "list"]).unwrap(), "");
+    }
+
+    #[test]
+    fn a_staged_change_stays_staged_after_stashing() {
+        let (_root, cwd) = repo_with_topic();
+        std::fs::write(cwd.join("b.txt"), "staged\n").unwrap();
+        git(&cwd, &["add", "b.txt"]).unwrap();
+        std::fs::write(cwd.join("a.txt"), "1\n2\nthree\n").unwrap();
+        checkout_stashing(&cwd, &topic()).unwrap();
+        assert_eq!(current(&cwd).as_deref(), Some("topic"));
+        assert_eq!(
+            git(&cwd, &["diff", "--cached", "--name-only"]).unwrap(),
+            "b.txt\n"
+        );
+        assert_eq!(git(&cwd, &["diff", "--name-only"]).unwrap(), "a.txt\n");
+    }
+
+    #[test]
+    fn a_change_that_conflicts_stays_in_the_stash() {
+        let (_root, cwd) = repo_with_topic();
+        std::fs::write(cwd.join("a.txt"), "uno\n2\n3\n").unwrap();
+        let done = checkout_stashing(&cwd, &topic()).unwrap();
+        assert!(done.contains("they are kept in the stash"), "{done}");
+        assert_eq!(current(&cwd).as_deref(), Some("topic"));
+        assert!(git(&cwd, &["stash", "list"])
+            .unwrap()
+            .contains("SOCode: switch to topic"));
     }
 }

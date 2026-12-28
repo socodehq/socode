@@ -53,6 +53,11 @@ use std::{
 pub(crate) struct Changed;
 pub(crate) struct TabOpened(pub String);
 pub(crate) struct ShowDetails(pub String);
+/// "Switch to Worktree" in a project's Changes: a new chat of `project` in `path`.
+pub(crate) struct OpenWorktree {
+    pub project: String,
+    pub path: String,
+}
 pub(crate) use notifications::{NotificationChanged, NotificationFinished};
 #[derive(Clone, PartialEq)]
 pub(crate) struct OverviewChrome {
@@ -163,6 +168,7 @@ pub(crate) struct Monos {
 impl EventEmitter<Changed> for Monos {}
 impl EventEmitter<TabOpened> for Monos {}
 impl EventEmitter<ShowDetails> for Monos {}
+impl EventEmitter<OpenWorktree> for Monos {}
 impl Monos {
     /// Its chats, for the Memory panel: id, title, provider, folder and
     /// whether it is answering.

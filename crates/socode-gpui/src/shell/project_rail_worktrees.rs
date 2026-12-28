@@ -1,6 +1,7 @@
 //! The rail tree's worktree rows (spec §7.3): under an open local Git project, its
-//! managed and legacy worktrees (and external ones when the repository shows them),
-//! each expandable to the sessions working there, plus creations in progress.
+//! managed and legacy worktrees (and external ones when the repository shows them
+//! or a listed session or terminal works there), each expandable to the sessions
+//! working there, plus creations in progress.
 //!
 //! The list comes from `git worktree list` joined with the stored metadata. It is
 //! read in the background, only for a project whose row is drawn and open, and kept
@@ -29,11 +30,12 @@ pub(super) struct RailWorktree {
 }
 
 /// What one load found for a project.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Listed {
     /// The main checkout, as Git spells it.
     pub main: Option<String>,
     pub trees: Vec<RailWorktree>,
+    pub show_external: bool,
 }
 
 /// The per-project cache.
@@ -51,8 +53,8 @@ pub(super) struct RailWorktrees {
     pub invalidations: usize,
 }
 
-/// The worktrees the rail lists for `project`: never the main checkout or a missing
-/// directory; external ones only when the repository's prefs show them.
+/// The worktrees the rail may list for `project`: never the main checkout or a
+/// missing directory.
 pub(super) fn load(project: &Path, store: &Database) -> Result<Listed, String> {
     let entries = worktree::catalog::list_in(project, store)?;
     let main = entries
@@ -69,12 +71,7 @@ pub(super) fn load(project: &Path, store: &Database) -> Result<Listed, String> {
     };
     let trees = entries
         .into_iter()
-        .filter(|e| !e.missing)
-        .filter(|e| match e.ownership {
-            Ownership::Main => false,
-            Ownership::Managed | Ownership::Legacy => true,
-            Ownership::External => show_external,
-        })
+        .filter(|e| !e.missing && e.ownership != Ownership::Main)
         .map(|e| {
             let path = e.path.to_string_lossy().into_owned();
             let folder = project_name(&path).to_string();
@@ -106,6 +103,7 @@ pub(super) fn load(project: &Path, store: &Database) -> Result<Listed, String> {
     Ok(Listed {
         main: main.map(|m| m.to_string_lossy().into_owned()),
         trees,
+        show_external,
     })
 }
 
@@ -173,7 +171,7 @@ impl Shell {
                     .rail_worktrees
                     .lists
                     .get(&key)
-                    .is_none_or(|old| old.trees != listed.trees || old.main != listed.main);
+                    .is_none_or(|old| *old != listed);
                 this.rail_worktrees.lists.insert(key, listed);
                 if changed {
                     this.projects_frame.update(cx, |_, cx| cx.notify());
@@ -282,11 +280,9 @@ impl Shell {
         terminals: &mut Vec<(RailTerminal, &str)>,
         cx: &App,
     ) -> Vec<ProjectRailRow> {
-        let trees = self
-            .rail_worktrees
-            .lists
-            .get(project)
-            .map_or(&[][..], |l| l.trees.as_slice());
+        let listed = self.rail_worktrees.lists.get(project);
+        let trees = listed.map_or(&[][..], |l| l.trees.as_slice());
+        let show_external = listed.is_some_and(|l| l.show_external);
         let mut under: Vec<Vec<i64>> = vec![Vec::new(); trees.len()];
         let mut under_terminals: Vec<Vec<RailTerminal>> = vec![Vec::new(); trees.len()];
         if !trees.is_empty() {
@@ -314,7 +310,12 @@ impl Shell {
         }
         let mut rows = Vec::new();
         for ((tree, sessions), tree_terminals) in trees.iter().zip(under).zip(under_terminals) {
-            if self.worktree_archived(&tree.path) {
+            if self.worktree_archived(&tree.path)
+                || (tree.ownership == Ownership::External
+                    && !show_external
+                    && sessions.is_empty()
+                    && tree_terminals.is_empty())
+            {
                 continue;
             }
             rows.push(ProjectRailRow::Worktree {
@@ -455,6 +456,10 @@ impl Shell {
         self.projects_frame.update(cx, |_, cx| cx.notify());
     }
 
+    fn is_main_checkout(&self, project: &str, path: &str) -> bool {
+        crate::branch_popup::same_folder(path, project) || self.rail_worktree_is_main(project, path)
+    }
+
     /// Make `path` the focus of `project`, switching to the project first.
     pub(super) fn select_rail_worktree(
         &mut self,
@@ -469,16 +474,19 @@ impl Shell {
         if self.workspace.project != project {
             return;
         }
-        let branch = self
-            .rail_worktree(&project, &path)
-            .and_then(|t| t.branch.clone());
-        self.select_worktree(Some(WorktreeFocus { path, branch }), window, cx);
+        let focus = (!self.is_main_checkout(&project, &path)).then(|| WorktreeFocus {
+            branch: self
+                .rail_worktree(&project, &path)
+                .and_then(|t| t.branch.clone()),
+            path,
+        });
+        self.select_worktree(focus, window, cx);
         self.invalidate_chrome(cx);
         self.projects_frame.update(cx, |_, cx| cx.notify());
     }
 
     /// "New session here": a new chat of `project` working in `path`.
-    fn new_session_in_rail_worktree(
+    pub(super) fn new_session_in_rail_worktree(
         &mut self,
         project: String,
         path: String,
@@ -489,17 +497,19 @@ impl Shell {
         if self.workspace.project != project {
             return;
         }
+        let focus = (!self.is_main_checkout(&project, &path)).then_some(path.as_str());
         // Selecting may already have brought up a blank chat there, or (on a
         // first launch) started creating one in `pending_project_blanks`.
         let blank_here = match self.workspace.active {
             None => self
                 .pending_project_blanks
-                .contains(&Self::pending_blank_key(&project, Some(&path))),
+                .contains(&Self::pending_blank_key(&project, focus)),
             Some(id) => {
                 let id = self.workspace.session_for_pane(id);
                 self.session_summaries.contains_key(&id)
                     && !self.session_metadata(id, cx).summary.has_messages
-                    && path_key(self.session_working_copy(id, cx)) == path_key(&path)
+                    && path_key(self.session_working_copy(id, cx))
+                        == path_key(focus.unwrap_or(&project))
             }
         };
         if !blank_here {
@@ -1339,6 +1349,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_external_worktree_is_listed_while_a_session_or_terminal_works_there(
+        cx: &mut TestAppContext,
+    ) {
+        let (f, mut visual) = fixture(cx);
+        let visual = &mut visual;
+        expand(&f, visual, &[f.external.as_str()]);
+        let rows = |visual: &mut VisualTestContext| {
+            f.window
+                .update(visual, |shell, _, _| shell.project_rail_list.rows.clone())
+                .unwrap()
+        };
+        let external_row = |rows: &[ProjectRailRow]| {
+            rows.iter().position(
+                |r| matches!(r, ProjectRailRow::Worktree { path, .. } if *path == f.external),
+            )
+        };
+        assert!(external_row(&rows(visual)).is_none(), "hidden while empty");
+
+        f.window
+            .update(visual, |shell, _, cx| {
+                shell.workspace.docks.insert(
+                    f.main.clone(),
+                    crate::workspace::TerminalDock {
+                        terminals: vec![f.external.clone()],
+                        ..Default::default()
+                    },
+                );
+                shell.projects_frame.update(cx, |_, cx| cx.notify());
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let listed = rows(visual);
+        let tree = external_row(&listed).expect("a terminal there lists it");
+        assert!(matches!(
+            listed[tree + 1],
+            ProjectRailRow::Terminal {
+                source: RailTerminal::Dock(0),
+                nested: true,
+                ..
+            }
+        ));
+
+        let id = f
+            .window
+            .update(visual, |shell, _, cx| {
+                shell.workspace.docks.remove(&f.main);
+                let id = add_session_in(shell, &f.main, Some(&f.external), cx);
+                shell.projects_frame.update(cx, |_, cx| cx.notify());
+                id
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let listed = rows(visual);
+        let tree = external_row(&listed).expect("a session there lists it");
+        assert!(matches!(
+            listed[tree],
+            ProjectRailRow::Worktree { sessions: 1, .. }
+        ));
+        assert!(matches!(listed[tree + 1],
+            ProjectRailRow::WorktreeSession { id: nested, .. } if nested == id));
+        assert!(
+            !listed
+                .iter()
+                .any(|r| matches!(r, ProjectRailRow::Session { id: own, .. } if *own == id))
+        );
+
+        let row = at(visual, format!("rail-session-{id}")).unwrap();
+        visual.simulate_click(row.center(), Default::default());
+        visual.run_until_parked();
+        f.window
+            .update(visual, |shell, _, _| {
+                assert_eq!(shell.worktree_focus[&f.main].path, f.external);
+                assert_eq!(shell.workspace.active, Some(id));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn clicking_a_worktree_switches_to_its_project_and_focuses_it(cx: &mut TestAppContext) {
         let (f, mut visual) = fixture(cx);
         let visual = &mut visual;
@@ -1895,11 +1983,14 @@ mod tests {
         let (f, mut visual) = fixture(cx);
         let visual = &mut visual;
         let sub_dir = format!("{}/nested/sub", f.managed);
+        let plain = Path::new(&f.external).with_file_name("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let plain = plain.to_string_lossy().into_owned();
         let (sub_session, unlisted_session) = f
             .window
             .update(visual, |shell, _, cx| {
                 let sub = add_session_in(shell, &f.main, Some(&sub_dir), cx);
-                let unlisted = add_session_in(shell, &f.main, Some(&f.external), cx);
+                let unlisted = add_session_in(shell, &f.main, Some(&plain), cx);
                 shell
                     .groups
                     .entry(f.main.clone())
@@ -1937,9 +2028,9 @@ mod tests {
             })
             .unwrap();
 
-        // A session whose worktree is not listed selects the main checkout.
+        // A session outside every worktree selects the main checkout.
         let unlisted_row = at(visual, format!("rail-session-{unlisted_session}"))
-            .expect("unlisted worktree session is listed directly under the project");
+            .expect("a session outside every worktree is listed directly under the project");
         visual.simulate_click(unlisted_row.center(), Default::default());
         visual.run_until_parked();
 
@@ -2343,6 +2434,10 @@ mod tests {
         let (f, mut visual) = fixture(cx);
         let visual = &mut visual;
         let sub = format!("{}/sub", f.managed);
+        let plain = Path::new(&f.external)
+            .with_file_name("plain")
+            .to_string_lossy()
+            .into_owned();
         let pane_worktree = -1_i64;
         let pane_main = -2_i64;
         f.window
@@ -2355,7 +2450,7 @@ mod tests {
                             f.main.clone(),
                             f.managed.clone(),
                             sub.clone(),
-                            f.external.clone(),
+                            plain.clone(),
                         ],
                         active: 0,
                         ..Default::default()
@@ -2445,7 +2540,7 @@ mod tests {
             )
         })
         .unwrap();
-        let dock_external = pos(&|r| {
+        let dock_plain = pos(&|r| {
             matches!(
                 r,
                 ProjectRailRow::Terminal {
@@ -2475,9 +2570,9 @@ mod tests {
         let last_worktree_row = title_worktree.max(legacy);
         assert!(
             dock_main > last_worktree_row
-                && dock_external > last_worktree_row
+                && dock_plain > last_worktree_row
                 && title_main > last_worktree_row,
-            "main-checkout and unlisted-worktree terminals stay direct children of the project"
+            "terminals outside every worktree stay direct children of the project"
         );
         assert_eq!(
             rows.iter()
