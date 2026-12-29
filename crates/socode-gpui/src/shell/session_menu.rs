@@ -10,6 +10,7 @@ use socode_core::{
     files::path_key,
     git::Snapshot,
     scm::{RemoteWeb, local_repo},
+    tool::{ToolCall, ToolState},
     visual::VisualDocument,
 };
 use std::{path::Path, time::Instant};
@@ -25,8 +26,8 @@ pub(super) struct MenuSlide {
     pub(super) width: f32,
 }
 
-/// Something the session produced: a document it wrote, or a visual it showed
-/// at transcript row `row`.
+/// Something the session produced: a document it wrote, a visual it showed at
+/// transcript row `row`, or a page it published.
 enum Output {
     File {
         path: String,
@@ -36,6 +37,11 @@ enum Output {
         id: String,
         row: usize,
         title: String,
+    },
+    Artifact {
+        url: String,
+        title: String,
+        tooltip: String,
     },
 }
 
@@ -60,7 +66,33 @@ fn output_kind(path: &str) -> Option<&'static str> {
     })
 }
 
-fn home_relative(path: &str) -> String {
+/// The address, title and tooltip of the page a tool call published. The
+/// call's result is the only record of it.
+fn published_artifact(
+    name: &str,
+    input: &str,
+    output: &str,
+    completed: bool,
+) -> Option<(String, String, String)> {
+    if name != "Artifact" || !completed {
+        return None;
+    }
+    let input: serde_json::Value = serde_json::from_str(input).ok()?;
+    let title = Path::new(input["file_path"].as_str()?).file_stem()?;
+    let (_, page) = (output.strip_prefix("Published ")?).split_once(" at https://claude.ai/")?;
+    let page = page.split(|c: char| c.is_whitespace() || c == '(').next()?;
+    let url = format!("https://claude.ai/{page}");
+    if !url.contains("/artifact/") {
+        return None;
+    }
+    let tooltip = (input["description"].as_str())
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or(&url)
+        .to_owned();
+    Some((url, title.to_string_lossy().into_owned(), tooltip))
+}
+
+pub(super) fn home_relative(path: &str) -> String {
     socode_core::accounts::home()
         .and_then(|home| {
             let rest = Path::new(path).strip_prefix(home).ok()?;
@@ -73,10 +105,10 @@ fn home_relative(path: &str) -> String {
         .unwrap_or_else(|| path.to_owned())
 }
 
-fn section(
+pub(super) fn section(
     host: i64,
     name: &'static str,
-    title: &'static str,
+    header: impl IntoElement,
     rows: Vec<AnyElement>,
 ) -> AnyElement {
     div()
@@ -88,7 +120,7 @@ fn section(
         .when(name != "environment", |d| {
             d.border_t_1().border_color(stroke())
         })
-        .child(section_label(title))
+        .child(header)
         .children(rows)
         .into_any_element()
 }
@@ -148,7 +180,7 @@ pub(super) fn pressable(
         })
 }
 
-fn row_detail(text: String) -> gpui::Div {
+pub(super) fn row_detail(text: String) -> gpui::Div {
     div()
         .flex_shrink_0()
         .max_w(px(96.))
@@ -249,8 +281,35 @@ impl Shell {
             visuals.push((document.id, document.title, at));
         }
         outputs.extend(
-            (visuals.into_iter()).map(|(id, title, row)| Output::Visual { id, row, title }),
+            (visuals.into_iter().rev()).map(|(id, title, row)| Output::Visual { id, row, title }),
         );
+        let mut artifacts: Vec<(String, String, String)> = Vec::new();
+        for row in rows.iter().filter(|row| row.role == "tool") {
+            // The name is near the start, so other calls' long results are
+            // not read on every draw.
+            let named = (row.text.split_once("\"name\":\""))
+                .is_some_and(|(_, rest)| rest.starts_with("Artifact\""));
+            if !named {
+                continue;
+            }
+            let Some(artifact) =
+                (serde_json::from_str::<ToolCall>(&row.text).ok()).and_then(|call| {
+                    let completed = call.state == ToolState::Completed;
+                    published_artifact(&call.name, &call.input, &call.output, completed)
+                })
+            else {
+                continue;
+            };
+            artifacts.retain(|(url, ..)| *url != artifact.0);
+            artifacts.push(artifact);
+        }
+        outputs.extend((artifacts.into_iter().rev()).map(|(url, title, tooltip)| {
+            Output::Artifact {
+                url,
+                title,
+                tooltip,
+            }
+        }));
         outputs
     }
 
@@ -399,7 +458,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_menu_url(
+    pub(super) fn open_menu_url(
         &mut self,
         host: i64,
         url: String,
@@ -574,6 +633,49 @@ impl Shell {
             .into_any_element()
     }
 
+    /// A section whose header folds its rows away, remembered per chat.
+    pub(super) fn folding_section(
+        &self,
+        host: i64,
+        name: &'static str,
+        title: &'static str,
+        rows: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let folded = self.menu_section_folded(host, name);
+        let chevron = if folded {
+            "chevron-right"
+        } else {
+            "chevron-down"
+        };
+        let header = section_label(title)
+            .id((name, host as usize))
+            .debug_selector(move || format!("session-menu-{name}-header-{host}"))
+            .role(Role::Button)
+            .aria_label(title)
+            .aria_expanded(!folded)
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|s| s.bg(content(0.05)))
+            .child(icon(chevron, 12.))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let panel = this.workspace.session_panels.entry(host).or_default();
+                match panel.folded.iter().position(|folded| folded == name) {
+                    Some(at) => drop(panel.folded.remove(at)),
+                    None => panel.folded.push(name.to_owned()),
+                }
+                this.persist(cx);
+                cx.notify();
+            }));
+        let rows = if folded { Vec::new() } else { rows };
+        section(host, name, header, rows)
+    }
+
+    pub(super) fn menu_section_folded(&self, host: i64, name: &str) -> bool {
+        (self.workspace.session_panels.get(&host))
+            .is_some_and(|panel| panel.folded.iter().any(|folded| folded == name))
+    }
+
     /// A row that drops `target`'s menu under itself.
     pub(super) fn row_with_menu(
         &self,
@@ -659,7 +761,7 @@ impl Shell {
         }
         rows.extend(self.agent_memory_row(host, cx));
         rows.extend(self.remote_control_row(host, cx));
-        section(host, "environment", "Environment", rows)
+        section(host, "environment", section_label("Environment"), rows)
     }
 
     fn menu_output_section(&self, host: i64, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -704,9 +806,24 @@ impl Shell {
                     this.reveal_menu_visual(host, &visual, row, window, cx)
                 }))
                 .into_any_element(),
+                Output::Artifact {
+                    url,
+                    title,
+                    tooltip,
+                } => pressable(
+                    menu_row(id, selector, icon("internet", 16.), title.clone()),
+                    format!("Open {title}"),
+                    false,
+                )
+                .child(row_detail("Artifact".to_owned()))
+                .tooltip(tip(tooltip))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_menu_url(host, url.clone(), window, cx)
+                }))
+                .into_any_element(),
             });
         }
-        Some(section(host, "outputs", "Outputs", rows))
+        Some(self.folding_section(host, "outputs", "Outputs", rows, cx))
     }
 
     fn menu_changes_section(&self, host: i64, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -777,7 +894,7 @@ impl Shell {
                 .into_any_element(),
             );
         }
-        (!rows.is_empty()).then(|| section(host, "changes", "Changes", rows))
+        (!rows.is_empty()).then(|| section(host, "changes", section_label("Changes"), rows))
     }
 }
 

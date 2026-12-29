@@ -2,7 +2,7 @@
 use super::*;
 use crate::shell::tests::window;
 use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle, size};
-use socode_core::git::Worktree;
+use socode_core::{git::Worktree, transcript::Row};
 use std::time::Duration;
 
 /// A wide window with the setting on: the window and the chat in front.
@@ -97,6 +97,90 @@ fn outputs_are_documents_by_extension() {
         ("/work/Makefile", None),
     ] {
         assert_eq!(output_kind(path), kind, "{path}");
+    }
+}
+
+const PAGE: &str = "https://claude.ai/artifact/abc-123";
+
+fn tool_row(name: &str, input: serde_json::Value, output: &str) -> Row {
+    let mut call = ToolCall::new("call", name);
+    call.input = input.to_string();
+    call.output = output.into();
+    call.state = ToolState::Completed;
+    Row {
+        role: "tool".into(),
+        text: serde_json::to_string(&call).unwrap(),
+        first: true,
+        sent_at: None,
+    }
+}
+
+fn publish_row(path: &str, url: &str) -> Row {
+    tool_row(
+        "Artifact",
+        serde_json::json!({"file_path": path}),
+        &format!("Published {path} at {url} (Version 1, private)"),
+    )
+}
+
+/// Adds `rows` to the chat as a finished turn does.
+fn finish_turn(shell: &mut Shell, chat: i64, mut rows: Vec<Row>, cx: &mut Context<Shell>) {
+    let prompt = Row {
+        role: "user".into(),
+        text: "Make it".into(),
+        first: true,
+        sent_at: None,
+    };
+    rows.insert(0, prompt);
+    shell.sessions[&chat].update(cx, |session, cx| {
+        session.transcript.update(cx, |transcript, cx| {
+            let at = transcript.source_rows().len();
+            transcript.patch(at, rows, cx);
+        });
+        session.sync_review(cx);
+    });
+    cx.notify();
+}
+
+#[test]
+fn only_a_finished_publish_call_is_an_artifact() {
+    let input = r#"{"file_path": "/work/trip-plan.html"}"#;
+    let output = format!("Published /work/trip-plan.html at {PAGE} (Version 1, private)");
+    let artifact = |url: &str, title: &str, tooltip: &str| {
+        Some((url.to_owned(), title.to_owned(), tooltip.to_owned()))
+    };
+    assert_eq!(
+        published_artifact("Artifact", input, &output, true),
+        artifact(PAGE, "trip-plan", PAGE)
+    );
+    let described = r#"{"file_path": "/work/trip-plan.html", "description": "A week away"}"#;
+    assert_eq!(
+        published_artifact("Artifact", described, &output, true),
+        artifact(PAGE, "trip-plan", "A week away")
+    );
+    for end in ["", "\nShare it from the page.", "(Version 2)"] {
+        let output = format!("Published /work/trip-plan.html at {PAGE}{end}");
+        let found = published_artifact("Artifact", input, &output, true);
+        assert_eq!(found.unwrap().0, PAGE, "{end:?}");
+    }
+
+    let elsewhere = "Published /work/trip-plan.html at https://example.com/artifact/abc-123";
+    let other_page = "Published /work/trip-plan.html at https://claude.ai/settings";
+    let help = format!("See {PAGE} for an example.");
+    for (name, input, output, completed) in [
+        ("Artifact", r#"{"action": "quickstart"}"#, &*output, true),
+        ("Artifact", r#"{"action": "read"}"#, &*output, true),
+        ("Artifact", input, &*output, false),
+        ("Artifact", input, &*help, true),
+        ("Artifact", input, elsewhere, true),
+        ("Artifact", input, other_page, true),
+        ("Write", input, &*output, true),
+    ] {
+        assert_eq!(
+            published_artifact(name, input, output, completed),
+            None,
+            "{name} {input} {output}"
+        );
     }
 }
 
@@ -378,4 +462,94 @@ fn the_menu_slides_unless_motion_is_reduced(cx: &mut TestAppContext) {
         .unwrap();
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     assert!(bounds(cx, format!("session-menu-{chat}")).is_some());
+}
+
+#[gpui::test]
+fn an_artifact_published_again_is_listed_once(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    let other = "https://claude.ai/artifact/def-456";
+    window
+        .update(cx, |shell, _, cx| {
+            let rows = vec![
+                publish_row("/work/draft.html", PAGE),
+                publish_row("/work/budget.html", other),
+                tool_row("WebFetch", serde_json::json!({"url": PAGE}), PAGE),
+                publish_row("/work/final.html", PAGE),
+            ];
+            finish_turn(shell, chat, rows, cx);
+            let listed: Vec<_> = (shell.menu_outputs(chat, cx).into_iter())
+                .map(|output| match output {
+                    Output::Artifact { url, title, .. } => (title, url),
+                    _ => panic!("only artifacts were made"),
+                })
+                .collect();
+            assert_eq!(
+                listed,
+                [
+                    ("final".to_owned(), PAGE.to_owned()),
+                    ("budget".to_owned(), other.to_owned())
+                ]
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_outputs_fold_under_their_header(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            let path = "/work/monocode/notes.md";
+            let rows = vec![tool_row(
+                "Write",
+                serde_json::json!({"file_path": path}),
+                "",
+            )];
+            finish_turn(shell, chat, rows, cx);
+            shell.toggle_session_menu(chat, cx);
+        })
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    let row = || "session-menu-output-0".to_owned();
+    let header = format!("session-menu-outputs-header-{chat}");
+    assert!(bounds(cx, row()).is_some());
+
+    click(cx, header.clone());
+    assert!(bounds(cx, row()).is_none());
+    assert!(bounds(cx, header.clone()).is_some());
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(shell.workspace.session_panels[&chat].folded, ["outputs"]);
+            let project = shell.workspace.project.clone();
+            let saved = shell.workspace.saved_json();
+            let back = Workspace::restore(Some(&saved), &[(chat, project.clone())], &project);
+            assert_eq!(back.session_panels[&chat].folded, ["outputs"]);
+        })
+        .unwrap();
+
+    click(cx, header);
+    assert!(bounds(cx, row()).is_some());
+}
+
+#[gpui::test]
+fn an_artifact_row_opens_its_page_in_the_panel(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            finish_turn(shell, chat, vec![publish_row("/work/plan.html", PAGE)], cx);
+            shell.toggle_session_menu(chat, cx);
+        })
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    click(cx, "session-menu-output-0".into());
+    window
+        .update(cx, |shell, _, _| {
+            let pages: Vec<_> = shell.workspace.browser_panes.iter().collect();
+            assert_eq!(pages.len(), 1);
+            assert_eq!(pages[0].1.url, PAGE);
+            assert_eq!(shell.workspace.panel_of(*pages[0].0), Some(chat));
+        })
+        .unwrap();
 }

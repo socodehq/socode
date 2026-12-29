@@ -295,11 +295,16 @@ Its sections show only what there is:
     to off with the reason when it fails. When on, the row offers the
     session's link. It never turns on by itself.
 - **Outputs**: documents the chat wrote (Markdown, pages, images, PDF, text
-  and data files among its edited files) and the visuals it showed. A document
-  opens in the panel; a visual scrolls the chat to it.
+  and data files among its edited files), the visuals it showed and the
+  artifacts it published: a finished `Artifact` tool call that names a file
+  and answers `Published … at` a claude.ai artifact link. A document or an
+  artifact opens in the panel; a visual scrolls the chat to it.
 - **Changes**: the totals of the chat's recorded edits (opens its review in
   the panel) and the pull request of its branch or the one it is linked to
   (opens in a page in the panel).
+
+Outputs folds under its header, remembered per chat
+(`SessionPanel::folded`).
 
 ## Closing and keys
 

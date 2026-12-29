@@ -199,6 +199,8 @@ pub(crate) struct SessionPanel {
     pub preview: Option<i64>,
     /// The session's side menu is open.
     pub menu: bool,
+    /// The side menu's sections folded shut, by name.
+    pub folded: Vec<String>,
 }
 
 impl SessionPanel {
@@ -215,6 +217,7 @@ impl Default for SessionPanel {
             expanded: false,
             preview: None,
             menu: false,
+            folded: Vec::new(),
         }
     }
 }
@@ -2274,6 +2277,7 @@ impl Workspace {
                 let kept = SessionPanel {
                     ratio: panel.ratio,
                     menu: panel.menu,
+                    folded: std::mem::take(&mut panel.folded),
                     ..Default::default()
                 };
                 if kept == SessionPanel::default() {
