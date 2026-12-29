@@ -309,9 +309,23 @@ Its sections show only what there is:
   it. They are read off the main thread, only while the menu is drawn: when
   it opens, after a turn, and once a minute. Without `gh`, a login or a
   GitHub remote there are simply none.
+  - **Create PR** (`shell/session_pulls.rs`) opens the app's own pull request
+    dialog for the chat's checkout, with Commit… and Push beside it. It is
+    there for a branch that differs from its base and has no open pull
+    request.
+  - **Merge** is there only when GitHub says the pull request can be merged.
+    It reads the repository's allowed methods and the pull request again,
+    asks with its repository, base branch, account and commit, and merges
+    with the method picked, bound to the commit that was shown. It never
+    forces a merge and never deletes the branch.
 
 Outputs and Changes fold under their headers, remembered per chat
 (`SessionPanel::folded`).
+
+For pictures, a `--features selftest` build started with
+`SOCODE_MENU_FIXTURE` set shows made-up totals and pull requests instead of
+asking `git` and `gh` (`=create`: a branch with no pull request yet), and
+refuses to merge (`shell/session_changes_fixture.rs`).
 
 ## Closing and keys
 

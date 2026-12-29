@@ -53,19 +53,19 @@ fn range(commits: Vec<IncomingCommit>) -> PrRange {
 }
 
 /// Git and GitHub as a test wants them, counting the calls that change things.
-struct Fake {
+pub(crate) struct Fake {
     setup: PrSetup,
     range: Mutex<PrRange>,
     push: Mutex<PrPush>,
     check: Mutex<PrBranchCheck>,
     /// The next this-many metadata calls fail.
     metadata_failures: AtomicUsize,
-    pushes: AtomicUsize,
-    opens: AtomicUsize,
+    pub(crate) pushes: AtomicUsize,
+    pub(crate) opens: AtomicUsize,
     metadata_calls: AtomicUsize,
 }
 impl Fake {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             setup: PrSetup {
                 repos: vec![repo("origin", "acme")],

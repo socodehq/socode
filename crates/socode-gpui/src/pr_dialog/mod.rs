@@ -11,13 +11,14 @@
 mod flow;
 mod render;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use flow::{
     CheckRequest, Load, Outcome, Stage, Submission, can_create, effective_title, push_plan,
     range_context, suggested_title,
 };
 pub(crate) use flow::{Gh, PrBackend};
+pub(crate) use render::small_button;
 
 use crate::{
     change_tree::{Node, TreeRow},

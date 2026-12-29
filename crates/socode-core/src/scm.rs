@@ -7,6 +7,7 @@ mod clone;
 mod conflict;
 mod ignore;
 mod landing;
+mod pull_merge;
 mod pull_overview;
 mod pull_request;
 mod review;
@@ -42,6 +43,7 @@ pub use conflict::{
 };
 pub use ignore::ignore_locally;
 pub use landing::{commit_info, CommitInfo, CommitRef, Landing};
+pub use pull_merge::{merge_pull, merge_setup, MergeMethod, MergeSetup};
 pub use pull_overview::{branch_pulls, pull_overview, Checks, Mergeable, PullOverview};
 pub(crate) use pull_request::github_enterprise_authenticated;
 pub use pull_request::{

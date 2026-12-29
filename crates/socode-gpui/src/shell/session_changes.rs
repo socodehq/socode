@@ -42,6 +42,10 @@ impl ChangesHost for Scm {
 }
 
 pub(super) fn default_host() -> Arc<dyn ChangesHost> {
+    #[cfg(feature = "selftest")]
+    if super::session_changes_fixture::on() {
+        return Arc::new(super::session_changes_fixture::Sample);
+    }
     Arc::new(Scm)
 }
 
@@ -62,6 +66,8 @@ pub(super) struct Reading {
     pub(super) totals: Option<BranchTotals>,
     /// Open ones first. `None` when the host could not be asked.
     pub(super) pulls: Option<Vec<PullOverview>>,
+    /// The branch itself has an open pull request, not only the chat.
+    pub(super) branch_open: bool,
 }
 
 #[derive(Default)]
@@ -75,6 +81,8 @@ pub(super) struct SessionChanges {
     busy: bool,
     /// Redraws an open menu once `shown` is old; replaced by each read.
     _wake: Option<Task<()>>,
+    /// The pull request being merged from this menu.
+    pub(super) merging: Option<i64>,
 }
 
 fn read(
@@ -89,6 +97,7 @@ fn read(
         .unwrap_or_else(|| project_name(&folder));
     let totals = host.totals(&folder).ok();
     let pulls = host.branch_pulls(&folder).ok();
+    let branch_open = pulls.iter().flatten().any(|pull| pull.state == "open");
     let pulls = pulls.map(|mut pulls| {
         let made = locked(store)
             .and_then(|store| store.contributions(&[session], 0))
@@ -118,6 +127,7 @@ fn read(
         name,
         totals,
         pulls,
+        branch_open,
     }
 }
 
@@ -317,7 +327,9 @@ impl Shell {
             .filter(|shown| shown.folder == folder)?;
         let mut rows = Vec::new();
         if let Some(totals) = changes.totals.as_ref().filter(|totals| totals.files > 0) {
-            rows.push(self.totals_row(host, &changes.name, totals, cx));
+            // Create PR: session_pulls.rs.
+            let create = self.create_pr_button(host, &changes, cx);
+            rows.push(self.totals_row(host, &changes.name, totals, create, cx));
         }
         for (at, pull) in changes.pulls.iter().flatten().enumerate() {
             rows.push(self.pull_block(host, at, pull, cx));
@@ -330,6 +342,7 @@ impl Shell {
         host: i64,
         name: &str,
         totals: &BranchTotals,
+        create: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let row = menu_row(
@@ -340,6 +353,7 @@ impl Shell {
         );
         pressable(row, format!("Open the changes in {name}"), false)
             .child(line_counts(totals.additions, totals.deletions))
+            .children(create)
             .tooltip(tip(totals_tip(totals.base.as_deref())))
             .on_click(
                 cx.listener(move |this, _, window, cx| this.open_menu_changes(host, window, cx)),
@@ -402,6 +416,11 @@ impl Shell {
                     .child(line_counts(pull.additions, pull.deletions))
                     .child(div().flex_1())
                     .children(self.checks_mark(host, at, &pull.checks, cx)),
+            )
+            // Merge: session_pulls.rs.
+            .children(
+                self.merge_button(host, at, pull, cx)
+                    .map(|button| under().py_1().child(button)),
             )
             .into_any_element()
     }

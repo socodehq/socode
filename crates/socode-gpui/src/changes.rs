@@ -15,7 +15,7 @@ use crate::{
         Align, Anchor, AnchorSlot, Menu, MenuAction, MenuEvent, MenuItem, MenuStyle, Side,
         menu_popover, popover,
     },
-    pr_dialog::{Gh, PrDialog, PrDialogEvent, PrDraft},
+    pr_dialog::{Gh, PrBackend, PrDialog, PrDialogEvent, PrDraft},
     right_panel::*,
     stash_dialog::{Intent as StashIntent, StashDialog, StashDialogEvent},
     theme::*,
@@ -141,6 +141,8 @@ pub(crate) struct Changes {
     stash_dialog: Option<(Entity<StashDialog>, Subscription)>,
     conflict_dialog: Option<(Entity<ConflictDialog>, Subscription)>,
     pr_dialog: Option<(Entity<PrDialog>, Subscription)>,
+    /// What that dialog works through; a fake in tests.
+    pub(crate) pr_backend: Arc<dyn PrBackend>,
     /// What the New Pull Request dialog held when it was cancelled, for the
     /// same head branch next time.
     pr_draft: Option<PrDraft>,
@@ -232,6 +234,7 @@ impl Changes {
             stash_dialog: None,
             conflict_dialog: None,
             pr_dialog: None,
+            pr_backend: Arc::new(Gh),
             pr_draft: None,
             branch_picker: None,
             branch_place: BranchPlace::Header,
@@ -985,6 +988,10 @@ impl Changes {
         true
     }
 
+    /// The checkout this panel acts on.
+    pub(crate) fn cwd(&self) -> &str {
+        &self.cwd
+    }
     #[cfg(test)]
     pub(crate) fn branch_picker_open(&self) -> bool {
         self.branch_picker.is_some()
@@ -1221,9 +1228,8 @@ impl Changes {
             .clone()
             .filter(|d| Some(&d.head_branch) == branch.as_ref());
         let harness = self.form.read(cx).text_harness(cx);
-        let cwd = self.cwd.clone();
-        let dialog =
-            cx.new(|cx| PrDialog::new(cwd, std::sync::Arc::new(Gh), draft, harness, window, cx));
+        let (cwd, backend) = (self.cwd.clone(), self.pr_backend.clone());
+        let dialog = cx.new(|cx| PrDialog::new(cwd, backend, draft, harness, window, cx));
         let subscription = cx.subscribe(&dialog, |this, dialog, event: &PrDialogEvent, cx| {
             match event {
                 PrDialogEvent::Close(draft) => {
@@ -1566,7 +1572,8 @@ impl Changes {
         // `bg-content` buttons with `text-background-base`, 40% when unavailable.
         let solid: Hsla = content(1.);
         let face = if can_commit { solid } else { content(0.4) };
-        let ink = crate::theme::background_base();
+        let ink = background_base();
+        let (commit, options) = split_button("commit", "commit-options", 28., face, menu_open);
         div()
             .flex_shrink_0()
             .border_b_1()
@@ -1623,22 +1630,10 @@ impl Changes {
                     .flex()
                     .child(self.commit_anchor.probe())
                     .child(
-                        div()
-                            .id("commit")
-                            .role(Role::Button)
+                        commit
                             .aria_label(commit_label)
-                            .h(px(28.))
                             .min_w_0()
                             .flex_1()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(6.))
-                            .rounded_l_md()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .bg(face)
-                            .text_color(ink)
                             .child(icon("check-2", 14.).text_color(ink))
                             .child(commit_label)
                             .when(can_commit, |d| {
@@ -1648,26 +1643,13 @@ impl Changes {
                             }),
                     )
                     .child(
-                        div()
-                            .id("commit-options")
-                            .role(Role::Button)
+                        options
                             .aria_label("Commit options")
-                            .aria_expanded(menu_open)
-                            .size(px(28.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_r_md()
-                            .border_l_1()
-                            .border_color(ink.opacity(0.1))
-                            .bg(if menu_open { solid } else { face })
                             .when(can_open_menu && !menu_open, |d| {
                                 d.hover(move |s| {
                                     s.bg(if can_commit { content(0.8) } else { solid })
                                 })
                             })
-                            .child(icon("chevron-down-2", 14.).text_color(ink))
                             .when(can_open_menu, |d| {
                                 d.on_click(cx.listener(|this, _, window, cx| {
                                     this.open_menu(MenuKind::Commit, window, cx)
@@ -2071,6 +2053,46 @@ impl Render for Changes {
             )
             .into_any_element()
     }
+}
+
+/// The halves of a filled split button `height` px high: its action, and the
+/// chevron of its menu. The caller labels them and says what they do.
+pub(crate) fn split_button(
+    action: &'static str,
+    options: &'static str,
+    height: f32,
+    face: Hsla,
+    open: bool,
+) -> (gpui::Stateful<gpui::Div>, gpui::Stateful<gpui::Div>) {
+    let ink = background_base();
+    let action = div()
+        .id(action)
+        .role(Role::Button)
+        .h(px(height))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .rounded_l_md()
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .bg(face)
+        .text_color(ink);
+    let options = div()
+        .id(options)
+        .role(Role::Button)
+        .aria_expanded(open)
+        .size(px(height))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_r_md()
+        .border_l_1()
+        .border_color(ink.opacity(0.1))
+        .bg(if open { content(1.) } else { face })
+        .child(icon("chevron-down-2", 14.).text_color(ink));
+    (action, options)
 }
 
 /// Whether a session working in `cwd` shares files with the project checkout:

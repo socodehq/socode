@@ -108,6 +108,8 @@ mod scratches_tests;
 mod search;
 mod session_agent_rows;
 mod session_changes;
+#[cfg(feature = "selftest")]
+mod session_changes_fixture;
 mod session_close;
 mod session_filters;
 mod session_folders;
@@ -116,6 +118,7 @@ mod session_loading;
 mod session_menu;
 mod session_panel;
 mod session_preview;
+mod session_pulls;
 mod session_shortcuts;
 mod settings;
 mod settings_dialog;
@@ -572,6 +575,8 @@ pub(crate) enum MenuTarget {
     SessionMemory(i64),
     /// Its Remote Control row, for the session's link.
     SessionRemote(i64),
+    /// The chevron of its Create PR button.
+    SessionCreatePr(i64),
     /// The `...` of a pull request it lists, by the chat and the place in
     /// the list.
     SessionPull(i64, usize),
@@ -1084,6 +1089,8 @@ pub(crate) struct Shell {
     session_changes: HashMap<i64, session_changes::SessionChanges>,
     /// Where they read it from; a fake in tests.
     changes_host: Arc<dyn session_changes::ChangesHost>,
+    /// What merges a pull request from a side menu; a fake in tests.
+    merge_host: Arc<dyn session_pulls::MergeHost>,
     pane_bounds: AnchorSlot,
     /// The visible Mono's view, a drop target for tabs and panes.
     pane_drag: Option<PaneDrag>,
@@ -1519,6 +1526,7 @@ impl Shell {
             agent_memory: HashMap::new(),
             session_changes: HashMap::new(),
             changes_host: session_changes::default_host(),
+            merge_host: session_pulls::default_host(),
             pane_bounds: AnchorSlot::default(),
             pane_drag: None,
             drag_ghost: cx.new(|_| Default::default()),
@@ -6681,6 +6689,7 @@ impl Shell {
             MenuTarget::SessionBranch(host) => self.session_branch_menu(*host, cx),
             MenuTarget::SessionMemory(host) => self.session_memory_menu(*host),
             MenuTarget::SessionRemote(host) => self.session_remote_menu(*host, cx),
+            MenuTarget::SessionCreatePr(host) => self.session_create_pr_menu(*host, cx),
             MenuTarget::SessionPull(host, at) => self.session_pull_menu(*host, *at),
             MenuTarget::Mode(mode) => self.mode_menu(*mode),
             MenuTarget::BrowseTab(pane) => self.browse_tab_menu(*pane, cx),
@@ -7105,6 +7114,9 @@ impl Shell {
             }
             MenuTarget::SessionRemote(host) => {
                 self.run_session_remote_menu(host, action, window, cx)
+            }
+            MenuTarget::SessionCreatePr(host) => {
+                self.run_session_create_pr_menu(host, action, window, cx)
             }
             MenuTarget::SessionPull(host, at) => {
                 self.run_session_pull_menu(host, at, action, window, cx)
