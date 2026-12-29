@@ -10,12 +10,22 @@ use socode_core::agent::{RemoteControl, RemoteTurn};
 use socode_core::provider::{RemoteEvent, RemoteSession};
 use std::time::{Duration, Instant};
 
-const EMERALD: u32 = 0x34d399;
-const AMBER: u32 = 0xfbbf24;
+pub(crate) const EMERALD: u32 = 0x34d399;
+pub(crate) const AMBER: u32 = 0xfbbf24;
 const QR_SIDE: f32 = 132.;
 
 /// What the composer shows when somebody's message did not come with the turn.
 const UNSEEN_PROMPT: &str = "(Message sent over Remote Control)";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RemoteControlState {
+    Off,
+    /// It starts with the conversation's first message.
+    Waiting,
+    Connecting,
+    On,
+    Failed,
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -117,22 +127,76 @@ impl Conversation {
         self.settings.remote_control.is_some()
     }
 
+    /// `None` when this conversation cannot use it.
+    pub(crate) fn remote_control_state(&self) -> Option<RemoteControlState> {
+        (self.remote_control_unavailable().is_none()).then(|| self.remote_control_stage())
+    }
+
+    fn remote_control_stage(&self) -> RemoteControlState {
+        if !self.remote_control_on() {
+            if self.remote_control.error.is_some() {
+                RemoteControlState::Failed
+            } else {
+                RemoteControlState::Off
+            }
+        } else if self.remote_control.live {
+            RemoteControlState::On
+        } else if self.summary.provider_id.is_none() {
+            RemoteControlState::Waiting
+        } else {
+            RemoteControlState::Connecting
+        }
+    }
+
+    pub(crate) fn remote_control_error(&self) -> Option<&str> {
+        self.remote_control.error.as_deref()
+    }
+
+    /// The session's page on claude.ai, while Remote Control is wanted.
+    pub(crate) fn remote_control_link(&self) -> Option<&str> {
+        (self.remote_control.session.as_ref())
+            .map(|session| session.url.as_str())
+            .filter(|url| self.remote_control_on() && !url.is_empty())
+    }
+
+    /// What its state is called, with the reason in full when it failed.
+    pub(crate) fn remote_control_label(&self) -> SharedString {
+        match self.remote_control_stage() {
+            RemoteControlState::Off => "Remote Control is off".into(),
+            RemoteControlState::Waiting => "Remote Control starts with your first message".into(),
+            RemoteControlState::Connecting => "Remote Control is connecting…".into(),
+            RemoteControlState::On => "Remote Control is on".into(),
+            RemoteControlState::Failed => format!(
+                "Remote Control could not start: {}",
+                self.remote_control_error().unwrap_or_default()
+            )
+            .into(),
+        }
+    }
+
     /// `/rc` and `/remote-control`: turn it on, or show the link again.
     pub(super) fn remote_control_command(&mut self, cx: &mut Context<Self>) {
-        if let Some(reason) = self.remote_control_unavailable() {
-            self.status = reason.into();
-            cx.notify();
-            return;
+        if self.remote_control_unavailable().is_none() {
+            self.input.update(cx, |input, cx| {
+                input.take(cx);
+            });
+            self.completion
+                .update(cx, |completion, cx| completion.dismiss(cx));
         }
-        self.input.update(cx, |input, cx| {
-            input.take(cx);
-        });
-        self.completion
-            .update(cx, |completion, cx| completion.dismiss(cx));
-        self.remote_control.open = true;
-        if !self.remote_control_on() {
-            self.set_remote_control(true, cx);
+        self.switch_remote_control(true, cx);
+    }
+
+    /// As the command does, without touching what is typed in the composer.
+    pub(crate) fn switch_remote_control(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on {
+            if let Some(reason) = self.remote_control_unavailable() {
+                self.status = reason.into();
+                cx.notify();
+                return;
+            }
+            self.remote_control.open = true;
         }
+        self.set_remote_control(on, cx);
         cx.notify();
     }
 
@@ -282,45 +346,26 @@ impl Conversation {
     /// The strip above the composer while Remote Control is on, with the
     /// link and its code when asked for.
     pub(super) fn remote_control_notice(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let on = self.remote_control_on();
-        let error = self.remote_control.error.clone();
-        if !on && error.is_none() {
+        let state = self.remote_control_stage();
+        if state == RemoteControlState::Off {
             return None;
         }
-        let live = on && self.remote_control.live;
+        let on = self.remote_control_on();
         let open = self.remote_control.open;
-        let url = self
-            .remote_control
-            .session
-            .as_ref()
-            .map(|session| session.url.clone())
-            .filter(|url| on && !url.is_empty());
-        let waiting_for_first_turn = on && !live && self.summary.provider_id.is_none();
-        let (dot, label): (gpui::Hsla, SharedString) = if let Some(error) = &error {
-            (
-                gpui::rgb(AMBER).into(),
-                format!("Remote Control could not start: {error}").into(),
-            )
-        } else if live {
-            (gpui::rgb(EMERALD).into(), "Remote Control is on".into())
-        } else if waiting_for_first_turn {
-            (
-                gpui::rgb(AMBER).into(),
-                "Remote Control starts with your first message".into(),
-            )
+        let url = self.remote_control_link().map(str::to_owned);
+        let label = self.remote_control_label();
+        let dot = gpui::rgb(if state == RemoteControlState::On {
+            EMERALD
         } else {
-            (
-                gpui::rgb(AMBER).into(),
-                "Remote Control is connecting…".into(),
-            )
-        };
+            AMBER
+        });
         let header = div()
             .flex()
             .items_center()
             .gap_2()
             .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(dot))
             .child(div().flex_1().min_w_0().truncate().child(label))
-            .when(on && url.is_some(), |d| {
+            .when(url.is_some(), |d| {
                 d.child(
                     crate::settings::widgets::secondary_button(
                         "remote-control-toggle-link",
@@ -572,6 +617,68 @@ mod tests {
                 view.input
                     .update(cx, |input, cx| input.set_text("/remote-control".into(), cx));
                 assert!(view.handle_local_command(cx));
+                assert!(!view.remote_control_on());
+                assert_eq!(
+                    view.status,
+                    "Remote Control needs a Claude Code conversation."
+                );
+            })
+            .unwrap();
+    }
+
+    fn blank(provider: &str, cx: &mut TestAppContext) -> gpui::WindowHandle<Conversation> {
+        let store = Arc::new(std::sync::Mutex::new(
+            socode_core::store::Store::open(Path::new(":memory:")).unwrap(),
+        ));
+        let summary = locked(&store)
+            .unwrap()
+            .create(provider, "/fixture")
+            .unwrap();
+        cx.update(|cx| {
+            crate::accounts::install(store.clone(), cx);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = Conversation::new(summary, store, cx);
+                    view.loaded = true;
+                    view
+                })
+            })
+            .unwrap()
+        })
+    }
+
+    #[gpui::test]
+    fn a_switch_keeps_the_draft_the_command_clears(cx: &mut TestAppContext) {
+        blank("claude", cx)
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.remote_control_state(), Some(RemoteControlState::Off));
+                view.input
+                    .update(cx, |input, cx| input.set_text("A draft".into(), cx));
+                view.switch_remote_control(true, cx);
+                assert_eq!(view.input.read(cx).content, "A draft");
+                assert_eq!(
+                    view.remote_control_state(),
+                    Some(RemoteControlState::Waiting)
+                );
+
+                view.input
+                    .update(cx, |input, cx| input.set_text("/rc".into(), cx));
+                assert!(view.handle_local_command(cx));
+                assert!(view.input.read(cx).content.is_empty());
+                assert!(view.remote_control_on(), "it only shows the link again");
+
+                view.switch_remote_control(false, cx);
+                assert_eq!(view.remote_control_state(), Some(RemoteControlState::Off));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn another_provider_has_no_state_to_switch(cx: &mut TestAppContext) {
+        blank("codex", cx)
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.remote_control_state(), None);
+                view.switch_remote_control(true, cx);
                 assert!(!view.remote_control_on());
                 assert_eq!(
                     view.status,

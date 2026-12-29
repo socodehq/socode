@@ -93,7 +93,7 @@ fn section(
         .into_any_element()
 }
 
-fn menu_row(
+pub(super) fn menu_row(
     id: impl Into<gpui::ElementId>,
     selector: String,
     mark: impl IntoElement,
@@ -130,7 +130,7 @@ fn menu_row(
         )
 }
 
-fn pressable(
+pub(super) fn pressable(
     row: gpui::Stateful<gpui::Div>,
     label: String,
     selected: bool,
@@ -353,13 +353,13 @@ impl Shell {
 
     /// A row was chosen: a menu lying over the chat and its panel gets out
     /// of the way of what the row opens.
-    fn menu_chose(&mut self, host: i64, cx: &mut Context<Self>) {
+    pub(super) fn menu_chose(&mut self, host: i64, cx: &mut Context<Self>) {
         if !self.menu_docked(host) {
             self.set_session_menu(host, false, cx);
         }
     }
 
-    fn open_menu_file(
+    pub(super) fn open_menu_file(
         &mut self,
         host: i64,
         path: String,
@@ -575,7 +575,7 @@ impl Shell {
     }
 
     /// A row that drops `target`'s menu under itself.
-    fn row_with_menu(
+    pub(super) fn row_with_menu(
         &self,
         row: gpui::Stateful<gpui::Div>,
         label: String,
@@ -595,7 +595,7 @@ impl Shell {
             }))
     }
 
-    fn menu_environment(&self, host: i64, cx: &mut Context<Self>) -> AnyElement {
+    fn menu_environment(&mut self, host: i64, cx: &mut Context<Self>) -> AnyElement {
         let cwd = self.session_metadata(host, cx).summary.cwd.clone();
         let folder = self.session_working_copy(host, cx).to_owned();
         let key = host as usize;
@@ -657,6 +657,8 @@ impl Shell {
                     .into_any_element(),
             );
         }
+        rows.extend(self.agent_memory_row(host, cx));
+        rows.extend(self.remote_control_row(host, cx));
         section(host, "environment", "Environment", rows)
     }
 

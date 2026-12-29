@@ -17,7 +17,7 @@ mod history;
 mod mono;
 mod notifications;
 pub(crate) mod plugin_view;
-mod remote_control;
+pub(crate) mod remote_control;
 mod response_menu;
 mod resume_form;
 mod subagent_view;

@@ -9,6 +9,7 @@ pub mod automations;
 pub mod browser;
 pub mod catalog;
 pub mod checkpoint;
+pub mod claude_memory;
 pub mod code;
 pub mod context;
 pub mod control_state;

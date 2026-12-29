@@ -106,6 +106,7 @@ mod resume_session;
 #[cfg(test)]
 mod scratches_tests;
 mod search;
+mod session_agent_rows;
 mod session_close;
 mod session_filters;
 mod session_folders;
@@ -566,6 +567,10 @@ pub(crate) enum MenuTarget {
     SessionFolder(i64),
     /// Its branch row.
     SessionBranch(i64),
+    /// Its Memory row, when the notes have no index to open.
+    SessionMemory(i64),
+    /// Its Remote Control row, for the session's link.
+    SessionRemote(i64),
     /// A mode button of the bar (docs/native/modes.md).
     Mode(crate::modes::AppMode),
     /// A tab of Browser mode's sidebar, by its pane.
@@ -1069,6 +1074,8 @@ pub(crate) struct Shell {
     panel_scrolls: HashMap<i64, session_panel::PanelScroll>,
     /// Side menus sliding in or out, by chat.
     menu_slides: HashMap<i64, session_menu::MenuSlide>,
+    /// What the side menus' Memory rows found, by chat.
+    agent_memory: HashMap<i64, session_agent_rows::AgentMemory>,
     pane_bounds: AnchorSlot,
     /// The visible Mono's view, a drop target for tabs and panes.
     pane_drag: Option<PaneDrag>,
@@ -1501,6 +1508,7 @@ impl Shell {
             panel_resize: None,
             panel_scrolls: HashMap::new(),
             menu_slides: HashMap::new(),
+            agent_memory: HashMap::new(),
             pane_bounds: AnchorSlot::default(),
             pane_drag: None,
             drag_ghost: cx.new(|_| Default::default()),
@@ -6658,6 +6666,8 @@ impl Shell {
             MenuTarget::PanelAdd(_) => self.panel_add_menu(),
             MenuTarget::SessionFolder(host) => self.session_folder_menu(*host, cx),
             MenuTarget::SessionBranch(host) => self.session_branch_menu(*host, cx),
+            MenuTarget::SessionMemory(host) => self.session_memory_menu(*host),
+            MenuTarget::SessionRemote(host) => self.session_remote_menu(*host, cx),
             MenuTarget::Mode(mode) => self.mode_menu(*mode),
             MenuTarget::BrowseTab(pane) => self.browse_tab_menu(*pane, cx),
             MenuTarget::BrowseSidebar => self.browse_sidebar_menu(),
@@ -7075,6 +7085,12 @@ impl Shell {
             MenuTarget::PanelAdd(host) => self.run_panel_add_menu(host, action, window, cx),
             MenuTarget::SessionFolder(host) | MenuTarget::SessionBranch(host) => {
                 self.run_session_row_menu(host, action, window, cx)
+            }
+            MenuTarget::SessionMemory(host) => {
+                self.run_session_memory_menu(host, action, window, cx)
+            }
+            MenuTarget::SessionRemote(host) => {
+                self.run_session_remote_menu(host, action, window, cx)
             }
             MenuTarget::Mode(mode) => self.run_mode_menu(mode, action, window, cx),
             MenuTarget::BrowseTab(pane) => self.run_browse_tab_menu(pane, action, window, cx),

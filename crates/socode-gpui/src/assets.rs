@@ -274,6 +274,12 @@ fn icon_body(path: &str) -> Option<&'static str> {
         }
         // ContextMeter's empty 14px ring (radius 6, stroke 2) on a 24 grid.
         "context-ring" => "<circle cx='12' cy='12' r='10.29' stroke-width='3.43'/>",
+        // lucide's Brain and Monitor, for the session menu's Memory and
+        // Remote Control rows.
+        "brain" => {
+            "<path d='M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z'/><path d='M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z'/><path d='M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4'/>"
+        }
+        "monitor" => "<rect x='2' y='3' width='20' height='14' rx='2'/><path d='M8 21h8M12 17v4'/>",
         "window" => "<rect x='3' y='4' width='18' height='16' rx='3'/><path d='M3 9h18'/>",
         // lucide's Maximize2, Shield and Pencil, as in QuickComposer.tsx.
         "maximize-2" => "<path d='M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7'/>",

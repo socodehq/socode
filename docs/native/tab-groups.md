@@ -280,6 +280,20 @@ Its sections show only what there is:
 
   They act on the chat's own folder, the worktree in a worktree chat. The
   terminal opens where new terminals do (a tab or the dock).
+  In a Claude Code chat two more rows follow (`shell/session_agent_rows.rs`):
+  - **Memory** is the agent's memory for the project, not the footer's RAM
+    meter: Claude Code's `projects/<project>/memory` folder under the chat's
+    own Claude folder (a custom account's, `CLAUDE_CONFIG_DIR`, or
+    `~/.claude`), keyed to the repository's main checkout, so a worktree chat
+    shares it (`socode_core::claude_memory`). The row is there only when that
+    folder has notes; a folder moved with `autoMemoryDirectory` is not
+    guessed. It opens `MEMORY.md` in the panel, whose links reach the other
+    notes; without an index it lists the notes. Looking never writes.
+  - **Remote Control** has a switch showing the chat's own state
+    (`conversation/remote_control.rs`): it does what `/rc` does without
+    touching the composer, follows the command and the provider, and returns
+    to off with the reason when it fails. When on, the row offers the
+    session's link. It never turns on by itself.
 - **Outputs**: documents the chat wrote (Markdown, pages, images, PDF, text
   and data files among its edited files) and the visuals it showed. A document
   opens in the panel; a visual scrolls the chat to it.
