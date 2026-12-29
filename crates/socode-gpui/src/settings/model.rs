@@ -345,6 +345,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "privacy telemetry analytics statistics tracking install id heartbeat opt out",
     ),
     (
+        "check-harness-updates-at-launch",
+        Section::General,
+        "Check harness updates at launch",
+        "agents cli claude code codex opencode pi new version startup",
+    ),
+    (
         "browser-all-links",
         Section::Browser,
         "Open all links in SOCode",

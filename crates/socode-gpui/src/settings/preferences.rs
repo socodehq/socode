@@ -40,6 +40,7 @@ pub(crate) struct Preferences {
     /// the macOS version and the architecture. On by default; mirrored into
     /// the data folder for `socode_core::telemetry`.
     pub share_usage_counts: bool,
+    pub check_harness_updates: bool,
     /// The terminal's text size in points.
     pub terminal_font_size: u32,
     /// Lines of history each new terminal keeps above the screen.
@@ -260,6 +261,7 @@ impl Default for Preferences {
             close_to_tray: true,
             action_opens_terminal: true,
             share_usage_counts: true,
+            check_harness_updates: true,
             terminal_font_size: 13,
             terminal_scrollback: 2000,
             terminal_copy_on_select: false,

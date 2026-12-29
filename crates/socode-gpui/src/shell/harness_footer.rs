@@ -1,12 +1,13 @@
 //! The footer's updates chip: a quiet warning while a newer SOCode, Claude
-//! Code, Codex, … or plugin waits, in place of a notification card. Its menu
-//! updates SOCode (download, then restart), one harness or plugin or all of
-//! them, or dismisses the lot. A plugin update that asks for more access is
-//! never installed from here: it opens its review. SOCode's own card (`app_update`) still asks first; the chip keeps
+//! Code, Codex, … or plugin waits. Its menu updates SOCode (download, then
+//! restart), one harness or plugin or all of them, or dismisses the lot. A
+//! plugin update that asks for more access is never installed from here: it
+//! opens its review. SOCode (`app_update`) and Claude Code
+//! (`notifications::harness_updates`) ask first with a card; the chip keeps
 //! the offer after its Later.
 use super::*;
 use crate::app_update::{FooterRow, FooterState};
-use crate::notifications::harness_updates::RowView;
+use crate::notifications::harness_updates::{MODELS_HINT, MODELS_REFRESHED, RowView};
 use plugins_footer::PluginState;
 
 const WARNING: u32 = 0xfbbf24;
@@ -140,9 +141,9 @@ impl Shell {
             items.push(MenuItem::Separator);
             items.push(MenuItem::Note(
                 if updated {
-                    "Model picker refreshed with the new version’s models."
+                    MODELS_REFRESHED
                 } else {
-                    "New models often need the latest version."
+                    MODELS_HINT
                 }
                 .into(),
             ));

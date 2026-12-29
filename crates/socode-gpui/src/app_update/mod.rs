@@ -487,7 +487,7 @@ fn card_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Di
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-fn primary_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn primary_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     let mut ink = shell_fill();
     ink.a = 1.;
     card_button(id, label)
@@ -497,7 +497,7 @@ fn primary_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui:
         .hover(move |s| s.bg(content(0.85)).text_color(ink))
 }
 
-fn quiet_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn quiet_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     card_button(id, label)
         .text_color(content(0.6))
         .hover(|s| s.bg(content(0.08)).text_color(content(0.9)))
@@ -507,7 +507,7 @@ fn quiet_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::D
 /// faint 1px edge in `tint` and a soft, blurred glow of it around the card
 /// over the usual drop shadow. Light themes take a little less glow and a
 /// little more edge, so the calm look holds on a pale page.
-fn card_frame(tint: gpui::Hsla) -> gpui::Div {
+pub(crate) fn card_frame(tint: gpui::Hsla) -> gpui::Div {
     let light = is_light();
     crate::notifications::surface::glass_frame()
         .w_full()

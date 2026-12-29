@@ -65,8 +65,14 @@ impl State {
     pub(super) fn new(workspace: &Workspace, cx: &mut Context<Shell>) -> Self {
         Self {
             region: AnchorSlot::default(),
-            harness: cx
-                .new(|cx| HarnessUpdates::new(workspace.preferences.hidden_providers.clone(), cx)),
+            harness: cx.new(|cx| {
+                let prefs = &workspace.preferences;
+                HarnessUpdates::new(
+                    prefs.check_harness_updates,
+                    prefs.hidden_providers.clone(),
+                    cx,
+                )
+            }),
             approvals: cx.new(|_| ApprovalNotices::default()),
             reminders: cx.new(|_| reminders::View::default()),
             file_error: cx.new(|_| FileActionError::new()),
@@ -945,6 +951,7 @@ impl Shell {
             state.chats_imported.read(cx).is_visible(),
             state.database_sent.read(cx).is_visible(),
             state.browser_grab.read(cx).is_visible(),
+            state.harness.read(cx).card_visible(),
             crate::app_update::entity(cx).is_some_and(|update| update.read(cx).is_visible()),
         ];
         worktrees
@@ -961,11 +968,18 @@ impl Shell {
         let file_error = (self.notification_state.file_error.read(cx).message()).map(str::to_owned);
         let reminder_error = self.notification_state.reminder_error.clone();
         let worktree_errors = (self.pending_worktrees.iter()).filter_map(|p| p.error.clone());
-        let errors: Vec<String> = [self.error.clone(), mono_error, file_error, reminder_error]
-            .into_iter()
-            .flatten()
-            .chain(worktree_errors)
-            .collect();
+        let harness_error = self.notification_state.harness.read(cx).card_error();
+        let errors: Vec<String> = [
+            self.error.clone(),
+            mono_error,
+            file_error,
+            reminder_error,
+            harness_error,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(worktree_errors)
+        .collect();
         let state = &mut self.notification_state;
         if unfolds(
             count,
@@ -1066,6 +1080,9 @@ impl Shell {
                         .max_w_full()
                         .child(state.approvals.clone()),
                 )
+            })
+            .when(state.harness.read(cx).card_visible(), |stack| {
+                stack.child(state.harness.clone())
             })
             .when_some(
                 crate::app_update::entity(cx).filter(|update| update.read(cx).is_visible()),

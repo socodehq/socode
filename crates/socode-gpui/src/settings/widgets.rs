@@ -359,6 +359,7 @@ impl SettingsView {
                     | "working-agents"
                     | "action-opens-terminal"
                     | "share-usage-counts"
+                    | "check-harness-updates-at-launch"
                     | "browser-all-links"
                     | "browser-battery-saver"
                     | "browser-offer-passwords"

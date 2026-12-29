@@ -227,8 +227,25 @@ impl SettingsView {
         let version = crate::version();
         let about = vec![
             self.row(
-                Some("update"),
+                Some("check-harness-updates-at-launch"),
                 true,
+                "Check harness updates at launch",
+                Some(
+                    "Look for newer versions of the agents' command-line tools when SOCode starts. Nothing is installed until you choose Update."
+                        .into(),
+                ),
+                vec![self.toggle(
+                    "check-harness-updates-at-launch",
+                    "Check harness updates at launch",
+                    p.check_harness_updates,
+                    false,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.check_harness_updates = on),
+                )],
+            ),
+            self.row(
+                Some("update"),
+                false,
                 div()
                     .flex()
                     .items_baseline()

@@ -74,7 +74,7 @@ pub fn latest_version(kind: Kind) -> Result<String, String> {
     parse_version(body["version"].as_str().unwrap_or(""))
         .ok_or("npm registry returned no version".into())
 }
-/// Hidden and unresolved providers are excluded; failures are deliberately silent.
+/// Hidden and unresolved providers are excluded; failures are only logged.
 pub fn find_updates(hidden: &[String]) -> Vec<Update> {
     std::thread::scope(|scope| {
         let jobs = Kind::ALL
@@ -82,8 +82,14 @@ pub fn find_updates(hidden: &[String]) -> Vec<Update> {
             .filter(|k| package(*k).is_some() && !hidden.iter().any(|id| id == k.id()))
             .map(|harness| {
                 scope.spawn(move || {
-                    let installed = installed(harness).ok()?;
-                    let latest = latest_version(harness).ok()?;
+                    provider::resolve(harness)?;
+                    let versions =
+                        installed(harness).and_then(|v| Ok((v, latest_version(harness)?)));
+                    let (installed, latest) = versions
+                        .inspect_err(|error| {
+                            eprintln!("{} update check failed: {error}", harness.label())
+                        })
+                        .ok()?;
                     (compare_versions(&latest, &installed).is_gt()).then_some(Update {
                         harness,
                         installed,
@@ -132,4 +138,35 @@ pub fn run_update(update: &Update) -> Result<String, String> {
         catalog::models(update.harness)?;
     }
     Ok(version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_are_read_from_cli_output() {
+        for (text, version) in [
+            ("2.1.358 (Claude Code)", Some("2.1.358")),
+            ("v1.2.3", Some("1.2.3")),
+            ("codex-cli 0.98.0\n", Some("0.98.0")),
+            ("command not found", None),
+            ("2.1", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_version(text).as_deref(), version, "{text}");
+        }
+    }
+
+    #[test]
+    fn versions_compare_by_number() {
+        for (a, b, order) in [
+            ("2.1.352", "2.1.354", Ordering::Less),
+            ("2.1.9", "2.1.10", Ordering::Less),
+            ("2.2.0", "2.1.358", Ordering::Greater),
+            ("2.1.358", "2.1.358", Ordering::Equal),
+        ] {
+            assert_eq!(compare_versions(a, b), order, "{a} {b}");
+        }
+    }
 }
