@@ -21,14 +21,40 @@ pub struct Update {
     pub installed: String,
     pub latest: String,
 }
-fn package(kind: Kind) -> Option<&'static str> {
-    match kind {
-        Kind::Claude => Some("@anthropic-ai/claude-code"),
-        Kind::Codex => Some("@openai/codex"),
-        Kind::OpenCode => Some("opencode-ai"),
-        Kind::Pi => Some("@earendil-works/pi-coding-agent"),
-        _ => None,
-    }
+/// Where a harness's latest version comes from. Neither kind installs anything.
+enum Feed {
+    /// The npm registry's `latest`, or a plain-text version.
+    Url(String),
+    /// The CLI's own check and what its line naming a newer version says: it
+    /// alone knows the release its channel and kind of install would get.
+    Check(&'static [&'static str], &'static str),
+}
+fn feed(kind: Kind) -> Option<Feed> {
+    let npm = |package: &str| Feed::Url(format!("https://registry.npmjs.org/{package}/latest"));
+    Some(match kind {
+        Kind::Claude => npm("@anthropic-ai/claude-code"),
+        Kind::Codex => npm("@openai/codex"),
+        Kind::OpenCode => npm("opencode-ai"),
+        Kind::Pi => npm("@earendil-works/pi-coding-agent"),
+        // The file fx's own updater reads.
+        Kind::Fx => Feed::Url("https://releases.fx.sh/latest.txt".into()),
+        Kind::Omp => Feed::Check(&["update", "--check"], "New version available"),
+        Kind::Hermes => Feed::Check(&["update", "--check"], "release available"),
+        _ => return None,
+    })
+}
+fn updater(kind: Kind) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        Kind::Claude | Kind::Codex | Kind::Omp | Kind::Hermes => &["update"],
+        Kind::OpenCode | Kind::Fx => &["upgrade"],
+        Kind::Pi => &["update", "--self"],
+        _ => return None,
+    })
+}
+fn run(kind: Kind, args: &[&str], timeout: Duration) -> Result<String, String> {
+    let path = provider::resolve(kind).ok_or("CLI could not be resolved")?;
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    cli::output(&path, &args, &cwd(), timeout)
 }
 pub fn parse_version(text: &str) -> Option<String> {
     regex::Regex::new(r"\d+\.\d+\.\d+")
@@ -49,42 +75,55 @@ fn cwd() -> PathBuf {
     crate::accounts::home().unwrap_or_else(|| PathBuf::from("/"))
 }
 fn installed(kind: Kind) -> Result<String, String> {
-    let path = provider::resolve(kind).ok_or("CLI could not be resolved")?;
-    let output = cli::output(
-        &path,
-        &["--version".into()],
-        &cwd(),
-        Duration::from_secs(10),
-    )?;
+    let output = run(kind, &["--version"], Duration::from_secs(10))?;
     parse_version(&output).ok_or("CLI returned no version".into())
 }
-pub fn latest_version(kind: Kind) -> Result<String, String> {
-    let package = package(kind).ok_or("No update feed for harness")?;
-    let text = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .get(&format!("https://registry.npmjs.org/{package}/latest"))
-        .set("User-Agent", "SOCode")
-        .set("Accept", "application/json")
-        .call()
-        .map_err(|e| e.to_string())?
-        .into_string()
-        .map_err(|e| e.to_string())?;
-    let body: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    parse_version(body["version"].as_str().unwrap_or(""))
-        .ok_or("npm registry returned no version".into())
+/// The version a feed's answer names: npm's JSON or plain text.
+fn published(text: &str) -> Option<String> {
+    let json = serde_json::from_str::<serde_json::Value>(text).ok();
+    parse_version(
+        json.as_ref()
+            .and_then(|body| body["version"].as_str())
+            .unwrap_or(text),
+    )
+}
+/// The newer version a CLI's check offers, on its line that says `marker`.
+fn offered(output: &str, marker: &str) -> Option<String> {
+    let line = output.lines().find(|line| line.contains(marker))?;
+    parse_version(line)
+}
+fn latest_version(kind: Kind, installed: &str) -> Result<String, String> {
+    match feed(kind).ok_or("No update feed for harness")? {
+        Feed::Url(url) => {
+            let text = ureq::AgentBuilder::new()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .get(&url)
+                .set("User-Agent", "SOCode")
+                .set("Accept", "application/json")
+                .call()
+                .map_err(|e| e.to_string())?
+                .into_string()
+                .map_err(|e| e.to_string())?;
+            published(&text).ok_or("Update feed returned no version".into())
+        }
+        Feed::Check(args, marker) => {
+            let output = run(kind, args, Duration::from_secs(30))?;
+            Ok(offered(&output, marker).unwrap_or_else(|| installed.to_owned()))
+        }
+    }
 }
 /// Hidden and unresolved providers are excluded; failures are only logged.
 pub fn find_updates(hidden: &[String]) -> Vec<Update> {
     std::thread::scope(|scope| {
         let jobs = Kind::ALL
             .into_iter()
-            .filter(|k| package(*k).is_some() && !hidden.iter().any(|id| id == k.id()))
+            .filter(|k| feed(*k).is_some() && !hidden.iter().any(|id| id == k.id()))
             .map(|harness| {
                 scope.spawn(move || {
                     provider::resolve(harness)?;
-                    let versions =
-                        installed(harness).and_then(|v| Ok((v, latest_version(harness)?)));
+                    let versions = installed(harness)
+                        .and_then(|v| latest_version(harness, &v).map(|latest| (v, latest)));
                     let (installed, latest) = versions
                         .inspect_err(|error| {
                             eprintln!("{} update check failed: {error}", harness.label())
@@ -104,22 +143,16 @@ pub fn find_updates(hidden: &[String]) -> Vec<Update> {
     })
 }
 /// Use exactly the resolved CLI's own updater, then verify its actual version
-/// and refresh models before reporting success (exit status alone is insufficient).
+/// before reporting success (exit status alone is insufficient).
 pub fn run_update(update: &Update) -> Result<String, String> {
-    let args: &[&str] = match update.harness {
-        Kind::Claude | Kind::Codex => &["update"],
-        Kind::OpenCode => &["upgrade"],
-        Kind::Pi => &["update", "--self"],
-        _ => return Err("No updater for harness".into()),
+    let args = updater(update.harness).ok_or("No updater for harness")?;
+    // Hermes first lets its gateways' running turns finish, for up to half an hour.
+    let minutes = if update.harness == Kind::Hermes {
+        40
+    } else {
+        5
     };
-    let path = provider::resolve(update.harness).ok_or("CLI could not be resolved")?;
-    cli::output(
-        &path,
-        &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-        &cwd(),
-        Duration::from_secs(300),
-    )
-    .map_err(|error| {
+    run(update.harness, args, Duration::from_secs(minutes * 60)).map_err(|error| {
         error
             .lines()
             .rfind(|l| !l.trim().is_empty())
@@ -135,7 +168,10 @@ pub fn run_update(update: &Update) -> Result<String, String> {
     // default account here would start a cold CLI on an account that may not
     // be in use, and that start may refresh (and rotate) its OAuth token.
     if update.harness != Kind::Claude {
-        catalog::models(update.harness)?;
+        // The update itself went through; the picker reloads the list later.
+        if let Err(error) = catalog::models(update.harness) {
+            eprintln!("{} models after update: {error}", update.harness.label());
+        }
     }
     Ok(version)
 }
@@ -155,6 +191,57 @@ mod tests {
             ("", None),
         ] {
             assert_eq!(parse_version(text).as_deref(), version, "{text}");
+        }
+    }
+
+    #[test]
+    fn feeds_answer_json_or_plain_text() {
+        let npm = r#"{"name":"@anthropic-ai/claude-code","version":"2.1.358"}"#;
+        assert_eq!(published(npm).as_deref(), Some("2.1.358"));
+        assert_eq!(published("v0.0.21\n").as_deref(), Some("0.0.21"));
+        assert_eq!(published(r#"{"error":"not_found"}"#), None);
+    }
+
+    #[test]
+    fn a_cli_check_offers_only_the_version_it_names() {
+        let hermes = "release available";
+        for (output, version) in [
+            (
+                "→ Update channel: stable\n→ Selected release available: stable v1.1.2 (d8778557d325)\n  Run `hermes update` to install it.",
+                Some("1.1.2"),
+            ),
+            (
+                "→ Update channel: stable\n✓ Up to date with the latest release (stable v1.1.2 (d8778557d325)).",
+                None,
+            ),
+            ("⚕ Update available: 12 commits behind origin/main.", None),
+        ] {
+            assert_eq!(offered(output, hermes).as_deref(), version, "{output}");
+        }
+        let omp = "New version available";
+        assert_eq!(
+            offered(
+                "Current version: 19.8.15\nNew version available: 19.8.16",
+                omp
+            )
+            .as_deref(),
+            Some("19.8.16")
+        );
+        assert_eq!(
+            offered("Current version: 19.8.16\n✓ Already up to date", omp),
+            None
+        );
+    }
+
+    #[test]
+    fn every_harness_checked_can_be_updated() {
+        for kind in Kind::ALL {
+            assert_eq!(
+                feed(kind).is_some(),
+                updater(kind).is_some(),
+                "{}",
+                kind.id()
+            );
         }
     }
 

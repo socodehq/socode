@@ -968,18 +968,13 @@ impl Shell {
         let file_error = (self.notification_state.file_error.read(cx).message()).map(str::to_owned);
         let reminder_error = self.notification_state.reminder_error.clone();
         let worktree_errors = (self.pending_worktrees.iter()).filter_map(|p| p.error.clone());
-        let harness_error = self.notification_state.harness.read(cx).card_error();
-        let errors: Vec<String> = [
-            self.error.clone(),
-            mono_error,
-            file_error,
-            reminder_error,
-            harness_error,
-        ]
-        .into_iter()
-        .flatten()
-        .chain(worktree_errors)
-        .collect();
+        let harness_errors = self.notification_state.harness.read(cx).card_errors();
+        let errors: Vec<String> = [self.error.clone(), mono_error, file_error, reminder_error]
+            .into_iter()
+            .flatten()
+            .chain(worktree_errors)
+            .chain(harness_errors)
+            .collect();
         let state = &mut self.notification_state;
         if unfolds(
             count,

@@ -469,10 +469,14 @@ mod platform {
     pub(super) fn cancel() {}
 }
 
-fn card_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+fn card_button(
+    id: impl Into<gpui::SharedString>,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
     div()
-        .id(id)
-        .debug_selector(move || id.into())
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .role(Role::Button)
         .aria_label(label)
         .cursor_pointer()
@@ -487,7 +491,10 @@ fn card_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Di
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-pub(crate) fn primary_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn primary_button(
+    id: impl Into<gpui::SharedString>,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
     let mut ink = shell_fill();
     ink.a = 1.;
     card_button(id, label)
@@ -497,7 +504,10 @@ pub(crate) fn primary_button(id: &'static str, label: &'static str) -> gpui::Sta
         .hover(move |s| s.bg(content(0.85)).text_color(ink))
 }
 
-pub(crate) fn quiet_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn quiet_button(
+    id: impl Into<gpui::SharedString>,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
     card_button(id, label)
         .text_color(content(0.6))
         .hover(|s| s.bg(content(0.08)).text_color(content(0.9)))

@@ -56,12 +56,21 @@ that it is up to date.
 ## Update your agents
 
 The agent CLIs have updates of their own. SOCode looks for them when it
-starts, but installs nothing until you say so.
+starts, but installs nothing until you say so. It looks for Claude Code, Codex,
+OpenCode, Pi, omp, fx and Hermes Agent; the other agents update themselves.
 
-When there is a new Claude Code, a card says **Claude Code update available**.
-Choose **Update**, or **Later** to decide another time; the footer keeps the
-update. Updates of the other agents show in the footer only. Click it to update
-one or choose **Update all**.
+When an agent has a new version, a card says so, for example **Claude Code
+update available**, with the version you have and the new one. Choose
+**Update**, or **Later** to decide another time; the footer keeps the update.
+The card shows the update running and then the new version. If it fails, the
+card says why and offers **Retry**.
+
+When several agents have updates, one card lists them, each with its own
+**Later** and **Update**. An update that runs does not hold up the others. To
+update them together, click the footer's updates and choose **Update all**.
+
+After an update, the agent's models are loaded again, so new ones appear
+without a restart.
 
 To look for updates now, choose **Settings → General → Check harness updates**.
 To stop looking at launch, turn off **Settings → General → Check harness

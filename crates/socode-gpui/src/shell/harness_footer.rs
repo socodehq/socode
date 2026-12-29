@@ -2,7 +2,7 @@
 //! Code, Codex, … or plugin waits. Its menu updates SOCode (download, then
 //! restart), one harness or plugin or all of them, or dismisses the lot. A
 //! plugin update that asks for more access is never installed from here: it
-//! opens its review. SOCode (`app_update`) and Claude Code
+//! opens its review. SOCode (`app_update`) and the harnesses
 //! (`notifications::harness_updates`) ask first with a card; the chip keeps
 //! the offer after its Later.
 use super::*;
