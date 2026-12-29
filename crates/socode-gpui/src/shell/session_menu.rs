@@ -402,7 +402,7 @@ impl Shell {
     ) -> Option<gpui::Stateful<gpui::Div>> {
         (self.session_panel_on() && visible > 0 && self.session_summaries.contains_key(&visible))
             .then(|| {
-                icon_button("session-menu-toggle", "Session Menu", "sidebar-right")
+                icon_button("session-menu-toggle", "Session Menu", "list-bullet")
                     .debug_selector(move || format!("session-menu-toggle-{visible}"))
                     .when(self.session_menu_open(visible), |d| d.bg(content(0.07)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
