@@ -35,7 +35,7 @@ pub(super) struct WorktreePlate {
     pub bottom: bool,
 }
 
-fn is_worktree_child(row: &ProjectRailRow) -> bool {
+pub(super) fn is_worktree_child(row: &ProjectRailRow) -> bool {
     matches!(
         row,
         ProjectRailRow::WorktreeSession { .. }
@@ -311,6 +311,13 @@ impl Shell {
             let Some(&(app, view, glyph)) = PROJECT_APPS.iter().find(|(id, ..)| *id == app) else {
                 continue;
             };
+            let Some(key) = super::panel_places::view_key(view) else {
+                continue;
+            };
+            // The session list repeats the project, not its apps.
+            if self.app_moved(view, cx) || self.project_rail_list.drawing_sessions {
+                continue;
+            }
             let selected = here && self.active_app_view() == Some(view);
             let unread = view == AppView::Inbox
                 && self
@@ -352,6 +359,14 @@ impl Shell {
                     })
                     // Neither a drag of the project nor a click on its row.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_drag(
+                        super::panel_places::DraggedLayoutItem::rail_icon(
+                            key,
+                            view.label(),
+                            super::panel_places::app_icon(view),
+                        ),
+                        |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.open_project_app(view, target.clone(), window, cx)
@@ -561,10 +576,13 @@ impl Shell {
             .children(plate.map(|p| self.project_rail_worktree_plate(project, p, last)))
             .when(last, |d| d.pb_px());
         if last {
+            let sessions = self.project_rail_list.drawing_sessions;
             let slot = self
                 .project_rail_list
                 .child_bounds
-                .entry(project.to_owned())
+                .entry(super::project_rail::ProjectRailList::bounds_key(
+                    project, sessions,
+                ))
                 .or_default()
                 .clone();
             let _ = cx;
@@ -1022,7 +1040,11 @@ impl Shell {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if !window.default_prevented() {
+                        window.focus(&this.focus, cx);
+                    }
+                    cx.stop_propagation();
                     this.press_tree_row(
                         &drag_project,
                         super::project_rail_drag::TreeDragItem::Session(id),

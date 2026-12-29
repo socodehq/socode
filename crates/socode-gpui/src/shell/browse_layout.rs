@@ -106,6 +106,10 @@ impl Shell {
                             .id("browse-sidebar-room")
                             .flex_1()
                             .min_h(px(24.))
+                            .on_drag(
+                                super::panel_places::DraggedLayoutItem::sidebar(),
+                                |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                            )
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -463,14 +467,17 @@ impl Shell {
         let browse = &self.workspace.browse;
         let user = browse.user(browse.active_user());
         let open = self.menu_open(&MenuTarget::BrowseUser);
-        let row = div()
-            .absolute()
-            .top_0()
+        let on_right = self.sidebar_on_right();
+        let row = || {
+            div()
+                .absolute()
+                .top_0()
+                .h(px(TITLE_BAR_HEIGHT))
+                .flex()
+                .items_center()
+        };
+        let lead = row()
             .left_0()
-            .h(px(TITLE_BAR_HEIGHT))
-            .when(!compact, |d| d.w(px(self.browse_rail_width())).pr(px(8.)))
-            .flex()
-            .items_center()
             .child(
                 titlebar_drag_area()
                     .w(px(self.traffic_lights()))
@@ -479,61 +486,83 @@ impl Shell {
             )
             .child(self.sidebar_toggle(cx));
         if compact {
-            return row.into_any_element();
+            return lead.into_any_element();
         }
-        row.children(user.map(|user| {
-            div()
-                .id("browse-user-name")
-                .debug_selector(|| "browse-user-name".into())
-                .role(Role::Button)
-                .aria_label(format!("Browser user {}", user.name))
-                .aria_expanded(open)
-                .relative()
-                .cursor_pointer()
-                .min_w_0()
-                .ml(px(4.))
-                .h(px(26.))
-                .px(px(7.))
-                .rounded(px(7.))
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(content(1.))
-                .when(open, |d| d.bg(content(0.1)))
-                .hover(|s| s.bg(content(0.1)))
-                .child(self.browse_live.user_name_anchor.probe())
-                .child(div().min_w_0().truncate().child(user.name.clone()))
-                .child(icon("chevron-down", 12.).text_color(quiet()))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.toggle_browse_user_menu(window, cx);
-                }))
-        }))
-        .child(titlebar_drag_area().flex_1().h_full())
-        .child(
-            div()
-                .id("browse-search")
-                .debug_selector(|| "browse-search".into())
-                .role(Role::Button)
-                .aria_label("Search or enter address")
-                .cursor_pointer()
-                .flex_shrink_0()
-                .size(px(26.))
-                .rounded(px(7.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(|s| s.bg(content(0.1)))
-                .child(icon("search", 15.).text_color(quiet()))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.browse_open_command_bar(super::command_bar::BarTarget::NewTab, window, cx);
-                })),
-        )
-        .into_any_element()
+        // A sidebar on the right has the user and the search over it; the
+        // traffic lights and the toggle stay in the window's left corner.
+        let (lead, over_sidebar) = if on_right {
+            (Some(lead), row().right_0())
+        } else {
+            (None, lead)
+        };
+        let over_sidebar = over_sidebar
+            .w(px(self.browse_rail_width()))
+            .pr(px(8.))
+            .children(user.map(|user| {
+                div()
+                    .id("browse-user-name")
+                    .debug_selector(|| "browse-user-name".into())
+                    .role(Role::Button)
+                    .aria_label(format!("Browser user {}", user.name))
+                    .aria_expanded(open)
+                    .relative()
+                    .cursor_pointer()
+                    .min_w_0()
+                    .ml(px(4.))
+                    .h(px(26.))
+                    .px(px(7.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(content(1.))
+                    .when(open, |d| d.bg(content(0.1)))
+                    .hover(|s| s.bg(content(0.1)))
+                    .child(self.browse_live.user_name_anchor.probe())
+                    .child(div().min_w_0().truncate().child(user.name.clone()))
+                    .child(icon("chevron-down", 12.).text_color(quiet()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_browse_user_menu(window, cx);
+                    }))
+            }))
+            .child(titlebar_drag_area().flex_1().h_full())
+            .child(
+                div()
+                    .id("browse-search")
+                    .debug_selector(|| "browse-search".into())
+                    .role(Role::Button)
+                    .aria_label("Search or enter address")
+                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .size(px(26.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(content(0.1)))
+                    .child(icon("search", 15.).text_color(quiet()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.browse_open_command_bar(
+                            super::command_bar::BarTarget::NewTab,
+                            window,
+                            cx,
+                        );
+                    })),
+            );
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(TITLE_BAR_HEIGHT))
+            .children(lead)
+            .child(over_sidebar)
+            .into_any_element()
     }
 
     /// The bar over the page: its history, its address, and at the far end

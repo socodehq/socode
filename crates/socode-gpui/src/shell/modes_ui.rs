@@ -430,7 +430,13 @@ impl Shell {
     pub(super) fn mode_slider(
         &mut self,
         width: f32,
-        mut body: impl FnMut(&mut Self, crate::modes::Stop, &mut Context<Self>) -> AnyElement,
+        window: &mut Window,
+        mut body: impl FnMut(
+            &mut Self,
+            crate::modes::Stop,
+            &mut Window,
+            &mut Context<Self>,
+        ) -> AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let position = self.mode_position();
@@ -441,7 +447,7 @@ impl Shell {
             if offset.abs() >= width - 0.5 {
                 continue;
             }
-            let content = body(self, stop, cx);
+            let content = body(self, stop, window, cx);
             let id = format!("rail-mode-{}", stop.mode.id());
             panels.push(
                 div()
@@ -1516,12 +1522,13 @@ impl Shell {
         if top.a <= 0. && bottom.a <= 0. {
             return None;
         }
+        let on_right = width.is_some() && self.sidebar_on_right();
         Some(
             div()
                 .debug_selector(|| "browse-wash".into())
                 .absolute()
                 .top_0()
-                .left_0()
+                .map(|d| if on_right { d.right_0() } else { d.left_0() })
                 .h_full()
                 .map(|d| match width {
                     Some(width) => d.w(px(width)),
@@ -1701,9 +1708,10 @@ impl Shell {
             }
         }
         // A narrow rail leaves the traffic lights over the page's corner:
-        // the card starts below them, under a title bar of its own.
-        let rail_compact = self.browse_rail_compact();
-        let top = if rail_compact {
+        // the card starts below them, under a title bar of its own. So does a
+        // sidebar on the right.
+        let on_right = self.sidebar_on_right();
+        let top = if on_right || self.browse_rail_compact() {
             TITLE_BAR_HEIGHT
         } else {
             CARD_GAP
@@ -1739,7 +1747,13 @@ impl Shell {
             .flex()
             .flex_col()
             .pt(px(top))
-            .pr(px(CARD_GAP))
+            .map(|d| {
+                if on_right {
+                    d.pl(px(CARD_GAP))
+                } else {
+                    d.pr(px(CARD_GAP))
+                }
+            })
             .pb(px(CARD_GAP))
             // The gap above the card moves the window, as a title bar.
             .child(
@@ -1983,6 +1997,8 @@ impl Shell {
             self.browse_standalone_rail(cx)
         };
         let main = self.browse_main(window, cx);
+        let on_right = self.sidebar_on_right();
+        let columns: [AnyElement; 2] = if on_right { [main, rail] } else { [rail, main] };
         div()
             .id("browse-body")
             .debug_selector(|| "browse-body".into())
@@ -1992,8 +2008,7 @@ impl Shell {
             .size_full()
             .flex()
             .children(wash)
-            .child(rail)
-            .child(main)
+            .children(columns)
             .child(self.browse_header(cx))
             // In the child window when there is one (`overlay_window.rs`).
             .children(

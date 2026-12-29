@@ -376,7 +376,6 @@ impl Shell {
             )
             .children(live_agents)
             .children(self.classic_worktree_popover(cx))
-            .children(self.classic_session_preview(cx))
             .into_any()
     }
 
@@ -911,54 +910,6 @@ impl Shell {
             })
             .child(picker.view.clone())
             .into_any_element(),
-        )
-    }
-
-    fn classic_session_preview(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if self.classic_sidebar_tab != ClassicSidebarTab::Sessions {
-            return None;
-        }
-        let preview = self.session_preview.as_ref()?;
-        let id = preview.id;
-        Some(
-            popover("session-preview", Anchor::Slot(preview.anchor.clone()))
-                .side(Side::Right)
-                .gap(8.)
-                .width(260.)
-                .max_height(440.)
-                .track(preview.surface.clone())
-                .child(
-                    div()
-                        .id("session-preview-content")
-                        .role(Role::Tooltip)
-                        .max_h(px(438.))
-                        .overflow_y_scroll()
-                        .on_hover(cx.listener(move |this, hovered, window, cx| {
-                            if this
-                                .session_preview
-                                .as_ref()
-                                .is_none_or(|preview| preview.id != id)
-                            {
-                                return;
-                            }
-                            if *hovered {
-                                this.preview_close = None;
-                            } else {
-                                this.schedule_preview_close(window, cx);
-                            }
-                        }))
-                        .child(self.sessions.get(&id).map_or_else(
-                            || {
-                                session_preview::render(
-                                    self.session_metadata(id, cx).summary,
-                                    preview.data.as_ref(),
-                                    self.unseen_finished.contains(&id),
-                                )
-                            },
-                            |view| view.read(cx).preview(self.unseen_finished.contains(&id)),
-                        )),
-                )
-                .into_any_element(),
         )
     }
 }

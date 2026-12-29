@@ -264,9 +264,7 @@ impl Shell {
         }
         if first && let Some(project) = added.first().cloned() {
             self.select_project(project, window, cx);
-            self.workspace.right_panel_tab = crate::right_panel::RightTab::Files;
-            self.workspace.right_panel_open = true;
-            self.sync_right_panel(cx);
+            self.open_tool(crate::right_panel::RightTab::Files, false, window, cx);
             self.ensure_project_session(window, cx);
         }
         if let Some(pick) = import {

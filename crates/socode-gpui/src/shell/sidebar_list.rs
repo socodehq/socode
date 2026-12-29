@@ -584,6 +584,22 @@ impl Shell {
                 .icon("settings")
                 .into(),
         );
+        items.push(MenuItem::Separator);
+        let (move_label, move_icon) = if self.sidebar_on_right() {
+            ("Move Sidebar to the Left", "panel-left")
+        } else {
+            ("Move Sidebar to the Right", "panel-right")
+        };
+        items.push(
+            MenuAction::new("move-sidebar", move_label)
+                .icon(move_icon)
+                .into(),
+        );
+        items.push(
+            MenuAction::new("reset-panel-layout", "Reset Panel Layout")
+                .icon("undo")
+                .into(),
+        );
         items
     }
 
@@ -596,6 +612,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.close_menu(cx);
+        if action == "move-sidebar" {
+            let target = self.sidebar_side().other();
+            self.set_sidebar_side(target, cx);
+            return;
+        }
+        if action == "reset-panel-layout" {
+            self.reset_panel_layout(window, cx);
+            return;
+        }
         if action == "customize-sidebar" {
             self.open_settings(crate::settings::Section::Appearance, window, cx);
             if let Some(settings) = self.settings.clone() {
@@ -903,6 +928,7 @@ impl Shell {
         };
         button
             .debug_selector(|| "sidebar-filter-button".into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .mr(px(if self.workspace.classic_layout {
                 0.
             } else {

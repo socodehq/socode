@@ -244,15 +244,16 @@ fn spring(t: f32) -> f32 {
 fn card_frame(
     extent: gpui::Size<Pixels>,
     left: f32,
+    right_inset: f32,
     amount: f32,
     closing: Option<Point<Pixels>>,
 ) -> (f32, f32, f32, f32) {
     let (w, h) = (f32::from(extent.width), f32::from(extent.height));
-    let available = (w - left).max(0.);
+    let available = (w - left - right_inset).max(0.);
     let target = available * 0.8;
     match closing {
         Some(origin) => {
-            let x = f32::from(origin.x).clamp(left, w);
+            let x = f32::from(origin.x).clamp(left, (w - right_inset).max(left));
             let y = f32::from(origin.y).clamp(12., (h - 12.).max(12.));
             (
                 x + (left + available * 0.1 - x) * amount,
@@ -482,9 +483,14 @@ impl Shell {
             window.request_animation_frame();
         }
         let origin = live.origin;
-        let left = self.browse_rail_width();
+        let rail = self.browse_rail_width();
+        let (left, right_inset) = if self.sidebar_on_right() {
+            (0., rail)
+        } else {
+            (rail, 0.)
+        };
         let extent = window.viewport_size();
-        let (x, y, w, h) = card_frame(extent, left, amount, closing.map(|_| origin));
+        let (x, y, w, h) = card_frame(extent, left, right_inset, amount, closing.map(|_| origin));
         let fade = amount.clamp(0., 1.);
         let page = (self.workspace.browse.peek).and_then(|(pane, _)| self.browser_page(pane, cx));
         if let Some(page) = &page {
@@ -756,13 +762,13 @@ mod tests {
     #[test]
     fn the_card_settles_at_four_fifths_of_the_page_area_and_closes_to_the_link() {
         let extent = gpui::size(px(1200.), px(800.));
-        let (x, y, w, h) = card_frame(extent, 228., 1., None);
+        let (x, y, w, h) = card_frame(extent, 228., 0., 1., None);
         assert!((w - 777.6).abs() < 0.01, "{w}");
         assert!((x - (228. + 97.2)).abs() < 0.01, "{x}");
         assert_eq!((y, h), (12., 776.));
         // Closed all the way: a point at the press.
         let origin = gpui::point(px(500.), px(300.));
-        let (x, y, w, h) = card_frame(extent, 228., 0., Some(origin));
+        let (x, y, w, h) = card_frame(extent, 228., 0., 0., Some(origin));
         assert_eq!((x, y, w, h), (500., 300., 0., 0.));
         // The spring starts closed, overshoots a little and settles open.
         assert_eq!(spring(0.), 0.);

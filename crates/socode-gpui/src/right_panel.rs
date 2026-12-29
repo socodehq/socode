@@ -10,9 +10,9 @@ use crate::{
     theme::*,
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FontFeatures,
-    FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Role, SharedString,
-    Stateful, StyleRefinement, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontFeatures,
+    FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, Role, SharedString, Stateful,
+    StyleRefinement, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -88,7 +88,7 @@ impl Serialize for RightTab {
     }
 }
 impl RightTab {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Files => "Explorer",
             Self::Changes => "Changes",
@@ -98,7 +98,7 @@ impl RightTab {
         }
     }
     /// The name the strip's saved order knows the tab by.
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Files => "files",
             Self::Changes => "changes",
@@ -125,10 +125,6 @@ impl RightTab {
 
 pub(crate) enum PanelEvent {
     Tab(RightTab),
-    /// The built-in tabs' new order.
-    Reordered(Vec<RightTab>),
-    /// The whole strip's new order by key, feature tabs included.
-    Strip(Vec<String>),
     /// The built-in tabs the strip's menu took out.
     Hidden(Vec<RightTab>),
 }
@@ -275,15 +271,8 @@ pub(crate) fn diff_stat(
         )
 }
 
-struct TabDrag {
-    tab: RightTab,
-    origin: Pixels,
-    offset: Pixels,
-    active: bool,
-}
-
-/// The title-bar strip observes the panel so selection and drag motion
-/// repaint independently of the cached pane and session tabs.
+/// The title-bar strip observes the panel so selection repaints independently
+/// of the cached pane and session tabs.
 pub(crate) struct ProjectTabs {
     panel: WeakEntity<RightPanel>,
     _subscription: Subscription,
@@ -305,6 +294,9 @@ pub(crate) struct RightPanel {
     pub worktrees: Entity<crate::worktrees_pane::WorktreesPane>,
     focus: FocusHandle,
     tab: RightTab,
+    /// The selected tool of each open panel (`[left, right]`). Both enabled
+    /// views read and poll simultaneously when both panels are open.
+    active_tabs: [Option<RightTab>; 3],
     order: Vec<RightTab>,
     shown: bool,
     sidebar_tab: Option<RightTab>,
@@ -312,10 +304,7 @@ pub(crate) struct RightPanel {
     /// the card's top edge, below the window-wide title bar.
     top_inset: f32,
     tab_width: f32,
-    drag: Option<TabDrag>,
     reveal: Option<TabReveal>,
-    skip_click: bool,
-    tab_bounds: Vec<crate::popover::AnchorSlot>,
     /// The tabs code features are showing, in `order` by their ids.
     extras: Vec<crate::code_shell::panel_tabs::PanelTab>,
     /// The strip's last saved order by key, for placing a tab that returns.
@@ -374,15 +363,13 @@ impl RightPanel {
             history,
             worktrees,
             tab,
+            active_tabs: [None; 3],
             order: RightTab::normalize(&order),
             shown: false,
             sidebar_tab: None,
             top_inset: 0.,
             tab_width: tabs_width(4),
-            drag: None,
             reveal: None,
-            skip_click: false,
-            tab_bounds: (0..5).map(|_| Default::default()).collect(),
             extras: Vec::new(),
             strip: Vec::new(),
             hidden: Vec::new(),
@@ -394,16 +381,6 @@ impl RightPanel {
     pub(crate) fn set_strip(&mut self, strip: Vec<String>, cx: &mut Context<Self>) {
         self.strip = strip;
         self.sync_extras(cx);
-    }
-    /// The feature tabs in strip order, as the title bar's corner tabs list
-    /// them: element id, label, icon and tab.
-    pub(crate) fn extra_tabs(&self) -> Vec<(&'static str, &'static str, &'static str, RightTab)> {
-        (self.order.iter())
-            .filter_map(|tab| {
-                let extra = self.extra(*tab)?;
-                Some((extra.id, extra.title, extra.icon, *tab))
-            })
-            .collect()
     }
     fn extra(&self, tab: RightTab) -> Option<&crate::code_shell::panel_tabs::PanelTab> {
         match tab {
@@ -436,13 +413,6 @@ impl RightPanel {
             order.insert(at, tab);
         }
         self.order = order;
-        let count = self.order.len() + 1;
-        if self.tab_bounds.len() < count {
-            self.tab_bounds.resize_with(count, Default::default);
-        }
-        if !shown(&self.tab) {
-            self.select(RightTab::Files, cx);
-        }
         cx.notify();
     }
     /// A right click on the tab strip, the title bar's corner tabs or the
@@ -526,6 +496,7 @@ impl RightPanel {
             cx.defer(move |cx| crate::code_shell::panel_tabs::remove(id, cx));
         }
     }
+    #[cfg(test)]
     pub(crate) fn tab(&self) -> RightTab {
         self.tab
     }
@@ -544,20 +515,14 @@ impl RightPanel {
         self.hidden = (hidden.into_iter())
             .filter(|tab| matches!(tab, RightTab::Graph | RightTab::Worktrees))
             .collect();
-        if !self.shows(self.tab) {
-            self.select(RightTab::Files, cx);
-        }
         cx.notify();
     }
-    fn set_tab_hidden(&mut self, tab: RightTab, hidden: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_tab_hidden(&mut self, tab: RightTab, hidden: bool, cx: &mut Context<Self>) {
         if hidden == !self.shows(tab) || !matches!(tab, RightTab::Graph | RightTab::Worktrees) {
             return;
         }
         if hidden {
             self.hidden.push(tab);
-            if self.tab == tab {
-                self.select(RightTab::Files, cx);
-            }
         } else {
             self.hidden.retain(|known| *known != tab);
         }
@@ -581,12 +546,42 @@ impl RightPanel {
         }
     }
     /// The panes read and poll only while their tab is on screen.
+    #[cfg(test)]
     pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown == shown {
             return;
         }
         self.shown = shown;
+        self.active_tabs[1] = shown.then_some(self.tab);
         self.sync_panes(cx);
+    }
+    /// Sets which tool each host (`[sidebar, panel, column]`) currently shows
+    /// so every visible tool reads and refreshes at the same time.
+    pub(crate) fn set_active_tabs(
+        &mut self,
+        sidebar: Option<RightTab>,
+        panel: Option<RightTab>,
+        column: Option<RightTab>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = [sidebar, panel, column];
+        let shown = next.iter().any(Option::is_some);
+        if self.active_tabs == next && self.shown == shown {
+            return;
+        }
+        self.active_tabs = next;
+        self.shown = shown;
+        self.sync_panes(cx);
+    }
+
+    /// Mirrors the shell's authoritative panel selection without emitting a
+    /// selection event back to the shell.
+    pub(crate) fn set_tab_from_shell(&mut self, tab: RightTab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.reveal = Some(TabReveal::new(tab, self.tab));
+            self.tab = tab;
+            cx.notify();
+        }
     }
     pub(crate) fn select(&mut self, tab: RightTab, cx: &mut Context<Self>) {
         // A tab a feature asks for comes back into the strip.
@@ -595,6 +590,9 @@ impl RightPanel {
             self.reveal = Some(TabReveal::new(tab, self.tab));
         }
         self.tab = tab;
+        if self.shown {
+            self.active_tabs[1] = Some(tab);
+        }
         self.sync_panes(cx);
         cx.emit(PanelEvent::Tab(tab));
         cx.notify();
@@ -606,34 +604,47 @@ impl RightPanel {
         }
     }
     fn sync_panes(&mut self, cx: &mut Context<Self>) {
-        let (shown, tab) = match self.sidebar_tab {
-            Some(tab) => (true, tab),
-            None => (self.shown, self.tab),
+        let is_active = |tab: RightTab| match self.sidebar_tab {
+            Some(sidebar) => sidebar == tab,
+            None => self.active_tabs.contains(&Some(tab)),
         };
-        self.explorer.update(cx, |e, cx| {
-            e.set_enabled(shown && tab == RightTab::Files, cx)
-        });
-        self.changes.update(cx, |c, cx| {
-            c.set_enabled(shown && tab == RightTab::Changes, cx)
-        });
-        self.history.update(cx, |h, cx| {
-            h.set_enabled(shown && tab == RightTab::Graph, cx)
-        });
+        self.explorer
+            .update(cx, |e, cx| e.set_enabled(is_active(RightTab::Files), cx));
+        self.changes
+            .update(cx, |c, cx| c.set_enabled(is_active(RightTab::Changes), cx));
+        self.history
+            .update(cx, |h, cx| h.set_enabled(is_active(RightTab::Graph), cx));
         self.worktrees.update(cx, |w, cx| {
-            w.set_enabled(shown && tab == RightTab::Worktrees, cx)
+            w.set_enabled(is_active(RightTab::Worktrees), cx)
         });
     }
-    pub(crate) fn focus_pane(&self, window: &mut Window, cx: &mut App) {
-        let focus = match (self.shown, self.tab) {
-            (true, RightTab::Files) => self.explorer.focus_handle(cx),
-            (true, RightTab::Graph) => self.history.focus_handle(cx),
-            (true, RightTab::Worktrees) => self.worktrees.focus_handle(cx),
-            (true, tab @ RightTab::Extra(_)) => (self.extra(tab))
+    /// What takes the keyboard in a tool.
+    pub(crate) fn tool_focus(&self, tab: RightTab, cx: &App) -> FocusHandle {
+        match tab {
+            RightTab::Files => self.explorer.focus_handle(cx),
+            RightTab::Graph => self.history.focus_handle(cx),
+            RightTab::Worktrees => self.worktrees.focus_handle(cx),
+            tab @ RightTab::Extra(_) => (self.extra(tab))
                 .and_then(|extra| extra.focus.clone())
                 .unwrap_or_else(|| self.focus.clone()),
-            _ => self.focus.clone(),
-        };
+            RightTab::Changes => self.focus.clone(),
+        }
+    }
+    pub(crate) fn focus_tool(&self, tab: RightTab, window: &mut Window, cx: &mut App) {
+        // A sidebar section's rows take no keyboard; the chat keeps it. The
+        // shell gives it to an app.
+        if crate::shell::panel_places::home_is_sidebar(tab.key()) {
+            return;
+        }
+        let focus = self.tool_focus(tab, cx);
         window.focus(&focus, cx);
+    }
+    pub(crate) fn focus_pane(&self, window: &mut Window, cx: &mut App) {
+        if self.shown {
+            self.focus_tool(self.tab, window, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
     }
     pub(crate) fn finish_opening(&self, window: &mut Window, cx: &mut App) {
         if self.focus.is_focused(window) {
@@ -641,208 +652,17 @@ impl RightPanel {
         }
     }
 
-    fn start_drag(&mut self, tab: RightTab, event: &MouseDownEvent) {
-        self.drag = Some(TabDrag {
-            tab,
-            origin: event.position.x,
-            offset: px(0.),
-            active: false,
-        });
-    }
-    fn move_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let tabs = self.tabs();
-        let Some(drag) = &mut self.drag else {
-            return;
-        };
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.finish_drag(cx);
-            return;
-        }
-        drag.offset = event.position.x - drag.origin;
-        if !drag.active && drag.offset.abs() < px(4.) {
-            return;
-        }
-        drag.active = true;
-        // Swap with a neighbour once the dragged tab's centre crosses its centre.
-        let Some(from) = tabs.iter().position(|t| *t == drag.tab) else {
-            return;
-        };
-        let bounds: Vec<Option<Bounds<Pixels>>> = tabs
-            .iter()
-            .zip(&self.tab_bounds)
-            .map(|(_, slot)| slot.get())
-            .collect();
-        if let Some(Some(own)) = bounds.get(from) {
-            let centre = own.center().x + drag.offset;
-            let target = bounds
-                .iter()
-                .enumerate()
-                .filter(|(ix, _)| *ix != from)
-                .find(|(ix, b)| {
-                    b.is_some_and(|b| {
-                        if *ix > from {
-                            centre > b.center().x
-                        } else {
-                            centre < b.center().x
-                        }
-                    })
-                })
-                .map(|(ix, _)| ix);
-            if let Some(to) = target
-                && let Some(Some(other)) = bounds.get(to)
-            {
-                // A selected tab includes its label, so moving right crosses
-                // the other tabs' widths rather than the selected tab's width.
-                let shift = if to > from {
-                    other.right() - own.right()
-                } else {
-                    other.left() - own.left()
-                };
-                let (a, b) = (
-                    self.order.iter().position(|t| *t == tabs[from]),
-                    self.order.iter().position(|t| *t == tabs[to]),
-                );
-                if let (Some(a), Some(b)) = (a, b) {
-                    self.order.swap(a, b);
-                }
-                drag.origin += shift;
-                drag.offset -= shift;
-            }
-        }
-        cx.notify();
-    }
-    fn finish_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some(drag) = self.drag.take()
-            && drag.active
-        {
-            self.skip_click = true;
-            self.strip = self.order.iter().map(|tab| tab.key().to_owned()).collect();
-            cx.emit(PanelEvent::Reordered(RightTab::normalize(&self.order)));
-            cx.emit(PanelEvent::Strip(self.strip.clone()));
-            cx.notify();
-        }
-    }
-
-    fn tab_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let progress = self
-            .reveal
-            .as_ref()
-            .and_then(|reveal| reveal.progress(self.tab, window, cx));
-        let dragging = self
-            .drag
-            .as_ref()
-            .filter(|d| d.active)
-            .map(|d| (d.tab, d.offset));
-        let count = self.tabs().len();
-        let tabs: Vec<AnyElement> = self
-            .tabs()
-            .into_iter()
-            .enumerate()
-            .map(|(ix, tab)| {
-                let active = self.tab == tab;
-                let (id, path, label) = match tab {
-                    RightTab::Files => ("right-panel-tab-Explorer", "file-script", tab.label()),
-                    RightTab::Changes => ("right-panel-tab-Changes", "git-branch", tab.label()),
-                    RightTab::Graph => ("right-panel-tab-History", "clock", tab.label()),
-                    RightTab::Worktrees => ("right-panel-tab-Worktrees", "layers-01", tab.label()),
-                    RightTab::Extra(ExtraTab(id)) => match self.extra(tab) {
-                        Some(extra) => (id, extra.icon, extra.title),
-                        None => (id, "file-script", tab.label()),
-                    },
-                };
-                let unfolded = match progress {
-                    Some((_, p)) if active => p,
-                    Some((closing, p)) if tab == closing => 1. - p,
-                    _ if active => 1.,
-                    _ => 0.,
-                };
-                let shift = dragging.filter(|(t, _)| *t == tab).map(|(_, o)| o);
-                div()
-                    .relative()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_stretch()
-                    // Keep the measured slot still while its button follows
-                    // the pointer; drag offsets are relative to the slot.
-                    .child(self.tab_bounds[ix].probe())
-                    .child(
-                        tab_button(
-                            id,
-                            TabLabel::from(label).max_width(tab_label_width(self.tab_width, count)),
-                            path,
-                            active,
-                            false,
-                            unfolded,
-                            window,
-                        )
-                        .relative()
-                        .when_some(shift, |d, o| d.left(o))
-                        .when(!active && shift.is_some(), |d| {
-                            d.opacity(1.).text_color(content(1.))
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                                this.start_drag(tab, event)
-                            }),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Middle,
-                            cx.listener(move |this, _, _, cx| this.close_extra(tab, cx)),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                if std::mem::take(&mut this.skip_click) {
-                                    return;
-                                }
-                                this.select(tab, cx);
-                                this.focus_pane(window, cx);
-                            },
-                        )),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        div()
-            .id("right-panel-tabs")
-            .debug_selector(|| "right-panel-tabs".into())
-            .role(Role::TabList)
-            .aria_label("Project")
-            .h(px(TITLE_BAR_HEIGHT))
-            .w_full()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .on_mouse_move(
-                cx.listener(|this, event: &MouseMoveEvent, _, cx| this.move_drag(event, cx)),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    // The press must not move the focus the menu just took.
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    this.open_strip_menu(event.position, window, cx)
-                }),
-            )
-            .children(tabs)
-            .into_any_element()
-    }
-}
-
-impl Render for RightPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let menu = self.strip_menu(cx);
-        let pane: AnyElement = match self.tab {
+    /// Renders a single tool's view for whichever side panel currently holds it,
+    /// keeping one entity per tool.
+    pub(crate) fn render_pane(
+        &self,
+        id: &'static str,
+        tab: RightTab,
+        top_inset: f32,
+        cx: &App,
+    ) -> AnyElement {
+        let menu = (id == "right-panel").then(|| self.strip_menu(cx)).flatten();
+        let pane: AnyElement = match tab {
             RightTab::Files => self
                 .explorer
                 .clone()
@@ -871,18 +691,19 @@ impl Render for RightPanel {
                 .into_any_element(),
         };
         div()
-            .id("right-panel")
-            .track_focus(&self.focus)
+            .id(id)
+            .debug_selector(move || id.into())
+            .when(id == "right-panel", |d| d.track_focus(&self.focus))
             .role(Role::Group)
             .aria_label("Project tools")
             .size_full()
             .min_h_0()
             .flex()
             .flex_col()
-            .when(self.top_inset > 0., |d| {
+            .when(top_inset > 0., |d| {
                 d.child(
                     div()
-                        .h(px(self.top_inset))
+                        .h(px(top_inset))
                         .flex_shrink_0()
                         .border_b_1()
                         .border_color(stroke()),
@@ -890,6 +711,84 @@ impl Render for RightPanel {
             })
             .child(pane)
             .children(menu)
+            .into_any_element()
+    }
+
+    fn tab_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let progress = self
+            .reveal
+            .as_ref()
+            .and_then(|reveal| reveal.progress(self.tab, window, cx));
+        let count = self.tabs().len();
+        let tabs: Vec<AnyElement> = self
+            .tabs()
+            .into_iter()
+            .map(|tab| {
+                let active = self.tab == tab;
+                let (id, path, label) = match tab {
+                    RightTab::Files => ("right-panel-tab-Explorer", "file-script", tab.label()),
+                    RightTab::Changes => ("right-panel-tab-Changes", "git-branch", tab.label()),
+                    RightTab::Graph => ("right-panel-tab-History", "clock", tab.label()),
+                    RightTab::Worktrees => ("right-panel-tab-Worktrees", "layers-01", tab.label()),
+                    RightTab::Extra(ExtraTab(id)) => match self.extra(tab) {
+                        Some(extra) => (id, extra.icon, extra.title),
+                        None => (id, "file-script", tab.label()),
+                    },
+                };
+                let unfolded = match progress {
+                    Some((_, p)) if active => p,
+                    Some((closing, p)) if tab == closing => 1. - p,
+                    _ if active => 1.,
+                    _ => 0.,
+                };
+                tab_button(
+                    id,
+                    TabLabel::from(label).max_width(tab_label_width(self.tab_width, count)),
+                    path,
+                    active,
+                    false,
+                    unfolded,
+                    window,
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, _, cx| this.close_extra(tab, cx)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select(tab, cx);
+                    this.focus_pane(window, cx);
+                }))
+                .into_any_element()
+            })
+            .collect();
+        div()
+            .id("right-panel-tabs")
+            .debug_selector(|| "right-panel-tabs".into())
+            .role(Role::TabList)
+            .aria_label("Project")
+            .h(px(TITLE_BAR_HEIGHT))
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    // The press must not move the focus the menu just took.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.open_strip_menu(event.position, window, cx)
+                }),
+            )
+            .children(tabs)
+            .into_any_element()
+    }
+}
+
+impl Render for RightPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_pane("right-panel", self.tab, self.top_inset, cx)
     }
 }
 

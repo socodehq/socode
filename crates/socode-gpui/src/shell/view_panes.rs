@@ -224,6 +224,19 @@ impl Shell {
             Some(TitleTab::Search) => {
                 Some(self.search_pane_view(pane, window, cx).into_any_element())
             }
+            // One view is drawn once: a tab left from before the app was moved
+            // (or opened over a Mono) says where it is.
+            Some(TitleTab::App(view)) if self.app_moved(view, cx) => Some(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(13.))
+                    .text_color(content(0.5))
+                    .child(format!("{} is open beside the workspace", view.label()))
+                    .into_any_element(),
+            ),
             Some(TitleTab::App(view)) => {
                 self.ensure_app_entity(view, window, cx);
                 if view == super::app_views::AppView::Sprint {

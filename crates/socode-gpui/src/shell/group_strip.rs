@@ -176,14 +176,13 @@ impl Shell {
         // Client-decorated Linux keeps the corner left of its controls.
         let room = client_controls_width(window) - corner_controls_width(window);
         if self.workspace.boxy_layout() {
-            let lead = self.navigation_width() - self.left_sidebar_width(cx);
-            let trail = self.toggle_room(cx) + room - self.right_drawn;
-            (lead.max(0.), trail.max(0.))
+            let cols = self.window_columns_with_room(room, cx);
+            (cols.strip_lead, cols.strip_trail)
         } else {
             // The card's left edge: the sidebar, or its 6px inset, and border.
             let fraction = self.sidebar_fraction;
             let card = self.workspace.sidebar_width * fraction + 6. * (1. - fraction) + 1.;
-            let lead = self.navigation_width() - card;
+            let lead = self.left_chrome_end(cx) - card;
             let trail = self.toggle_room(cx) + room - 7. - self.right_drawn;
             (lead.max(0.), trail.max(0.))
         }

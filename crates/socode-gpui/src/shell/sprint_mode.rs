@@ -339,13 +339,11 @@ impl Shell {
         }
     }
 
-    /// Whether the My sprint tab is the right panel's open tab on screen.
+    /// Whether the My sprint tab is open on screen in whichever panel holds it.
     fn my_sprint_in_front(&self, cx: &App) -> bool {
         self.workspace.mode == AppMode::Dev
             && !self.settings_fill_window()
-            && self.workspace.right_panel_open
-            && (self.right_panel.as_ref())
-                .is_some_and(|p| p.read(cx).tab() == RightTab::Extra(ExtraTab(my_sprint::TAB)))
+            && self.tool_is_open(RightTab::Extra(ExtraTab(my_sprint::TAB)), cx)
     }
 
     /// "Sprint: Toggle My Sprint Panel": shows and selects the panel, or
@@ -568,11 +566,18 @@ impl Shell {
             .border_color(content(0.08))
             .bg(inset_pane_fill())
             .child(view);
+        let on_right = self.sidebar_on_right();
         let handle = div()
             .id("sprint-mode-rail-resize")
             .absolute()
             .top_0()
-            .left(px(width - 2.))
+            .map(|d| {
+                if on_right {
+                    d.right(px(width - 2.))
+                } else {
+                    d.left(px(width - 2.))
+                }
+            })
             .w(px(4.))
             .h_full()
             .cursor(CursorStyle::ResizeLeftRight)
@@ -583,6 +588,21 @@ impl Shell {
                     cx.stop_propagation();
                 }),
             );
+        let board_col = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .pt(px(8.))
+            .when(on_right, |d| d.pl(px(8.)))
+            .when(!on_right, |d| d.pr(px(8.)))
+            .pb(px(8.))
+            .flex()
+            .child(card);
+        let columns: [AnyElement; 2] = if on_right {
+            [board_col.into_any_element(), rail.into_any_element()]
+        } else {
+            [rail.into_any_element(), board_col.into_any_element()]
+        };
         div()
             .debug_selector(|| "sprint-mode".into())
             .relative()
@@ -590,18 +610,7 @@ impl Shell {
             .min_h_0()
             .size_full()
             .flex()
-            .child(rail)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .pt(px(8.))
-                    .pr(px(8.))
-                    .pb(px(8.))
-                    .flex()
-                    .child(card),
-            )
+            .children(columns)
             .child(handle)
             .into_any_element()
     }
