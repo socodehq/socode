@@ -474,12 +474,10 @@ impl Shell {
             .sum();
         let pin = Self::pinned_tab_width();
         let show_panel = self.show_panel_button(visible, cx);
+        let menu = self.session_menu_button(visible, cx);
+        let extra = usize::from(show_panel.is_some()) + usize::from(menu.is_some());
         let avail = (width
-            - if show_panel.is_some() {
-                STRIP_BUTTON
-            } else {
-                0.
-            }
+            - extra as f32 * STRIP_BUTTON
             - lead
             - trail
             - STRIP_PAD
@@ -733,6 +731,7 @@ impl Shell {
                 d.child(self.strip_button(visible, false, cx))
             })
             .children(show_panel)
+            .children(menu)
             .child(self.strip_button(visible, true, cx).mr(px(STRIP_TRAIL)))
             .when(trail > 0., |d| {
                 d.child(titlebar_drag_area().w(px(trail)).flex_shrink_0())

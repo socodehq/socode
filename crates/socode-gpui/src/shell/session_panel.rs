@@ -3,6 +3,7 @@
 //! its group's. The chat stays the active pane; `panel_focus` says that the
 //! keyboard is in its panel.
 use super::group_strip::{STRIP_TAB_MIN_WIDTH, lit_plate};
+use super::session_menu::MENU_WIDTH;
 use super::*;
 use crate::theme::{icon_button, tip};
 use crate::workspace::SessionPanel;
@@ -103,8 +104,29 @@ impl Shell {
         room * leaf.map_or(1., |leaf| leaf.rect.w)
     }
 
+    /// Whether `host`'s side menu has a column of its own. In a pane without
+    /// room for it beside the chat and its panel, it lies over them.
+    pub(super) fn menu_docked(&self, host: i64) -> bool {
+        let beside = if self.shown_panel(host).is_some() {
+            CHAT_MIN + PANEL_MIN
+        } else {
+            CHAT_MIN
+        };
+        self.session_menu_open(host) && self.panel_pane_width(host) - MENU_WIDTH >= beside
+    }
+
+    /// The width the chat and its panel share.
+    fn panel_room(&self, host: i64) -> f32 {
+        let menu = if self.menu_docked(host) {
+            MENU_WIDTH
+        } else {
+            0.
+        };
+        self.panel_pane_width(host) - menu
+    }
+
     fn panel_fits_beside(&self, host: i64) -> bool {
-        self.panel_pane_width(host) >= CHAT_MIN + PANEL_MIN
+        self.panel_room(host) >= CHAT_MIN + PANEL_MIN
     }
 
     /// Whether `host`'s panel is drawn instead of the chat.
@@ -296,6 +318,30 @@ impl Shell {
         cx.notify();
     }
 
+    /// "New Sub-session": a chat in `host`'s checkout, started from it.
+    pub(super) fn new_sub_session(
+        &mut self,
+        host: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_pane(host, window, cx);
+        self.select_rail_session_worktree(host, cx);
+        self.next_session_parent = Some(host);
+        self.new_chat_in_selected_checkout(cx);
+    }
+
+    /// Shows `child` in `host`'s panel. False when the panel cannot take it.
+    pub(super) fn open_sub_session(
+        &mut self,
+        host: i64,
+        child: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.workspace.add_to_panel(host, child, true) && self.open_panel_tab(child, window, cx)
+    }
+
     pub(super) fn panel_add_menu(&self) -> (SharedString, Vec<MenuItem>, f32, MenuStyle) {
         (
             "New tab".into(),
@@ -339,14 +385,14 @@ impl Shell {
 
 impl Shell {
     pub(super) fn panel_extent(&self, host: i64) -> Option<(f32, f32, f32, f32)> {
-        let pane = self.panel_pane_width(host);
+        let pane = self.panel_room(host);
         let panel = self.shown_panel(host)?;
         let max = pane - CHAT_MIN;
         (max >= PANEL_MIN).then(|| (panel_width(panel.ratio, pane), PANEL_MIN, max, 1.))
     }
 
     pub(super) fn set_panel_width(&mut self, host: i64, width: f32) {
-        let pane = self.panel_pane_width(host);
+        let pane = self.panel_room(host);
         if let Some(panel) = self.workspace.session_panels.get_mut(&host) {
             panel.ratio = width / pane;
         }
@@ -369,8 +415,54 @@ impl Shell {
 // ---- Drawing ----
 
 impl Shell {
-    /// A pane's body: `session_surface`, and beside or over a chat its panel.
+    /// A pane's body: `session_surface`, and for a chat its panel beside or
+    /// over it and its side menu at the right edge.
     pub(super) fn session_body(
+        &mut self,
+        id: i64,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.session_menu_open(id) {
+            return self.chat_and_panel(id, split, window, cx);
+        }
+        let docked = self.menu_docked(id);
+        let body = self.chat_and_panel(id, split || docked, window, cx);
+        let menu = self.session_menu(id, window, cx);
+        let frame = div().size_full().min_h_0().relative().flex();
+        let body = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(body);
+        if docked {
+            return frame
+                .child(body)
+                .child(div().w(px(MENU_WIDTH)).h_full().flex_shrink_0().child(menu))
+                .into_any_element();
+        }
+        frame
+            .child(body)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .w(px(MENU_WIDTH))
+                    .max_w_full()
+                    .shadow_lg()
+                    // A native page cannot be drawn over: it shows its picture.
+                    .child(crate::browser::cover_element())
+                    .child(menu),
+            )
+            .into_any_element()
+    }
+
+    fn chat_and_panel(
         &mut self,
         id: i64,
         split: bool,
@@ -388,7 +480,7 @@ impl Shell {
             self.panel_focus = true;
         }
         let covers = self.panel_covers(id);
-        let width = panel_width(panel.ratio, self.panel_pane_width(id));
+        let width = panel_width(panel.ratio, self.panel_room(id));
         let chat = (!covers).then(|| self.session_surface(id, true, window, cx));
         let strip = self.panel_strip(id, &panel, cx);
         let content = self.session_surface(panel.visible, true, window, cx);

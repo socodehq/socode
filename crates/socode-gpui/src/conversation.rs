@@ -388,6 +388,9 @@ impl Conversation {
     pub(crate) fn responding(&self) -> bool {
         self.busy && !self.stopping
     }
+    pub(crate) fn session_edits(&self) -> &[String] {
+        &self.session_edits
+    }
     pub(crate) fn sidebar_details(&self) -> Option<(SharedString, Option<String>)> {
         self.loaded
             .then(|| (self.model_label(), self.branch.clone()))

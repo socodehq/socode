@@ -111,6 +111,7 @@ mod session_filters;
 mod session_folders;
 mod session_groups;
 mod session_loading;
+mod session_menu;
 mod session_panel;
 mod session_preview;
 mod session_shortcuts;
@@ -777,6 +778,8 @@ pub(crate) struct Shell {
     shift_taps: everywhere::ShiftTaps,
     /// Typed into the composer of the next conversation created.
     next_session_draft: Option<String>,
+    /// The chat whose side menu asked for the session being created.
+    next_session_parent: Option<i64>,
     image_lightbox: Option<(
         Entity<crate::image_lightbox::ImageLightbox>,
         [Subscription; 2],
@@ -1293,6 +1296,7 @@ impl Shell {
             archive: None,
             shift_taps: Default::default(),
             next_session_draft: None,
+            next_session_parent: None,
             image_lightbox: None,
             app_bridge: None,
             app_results: HashMap::new(),
@@ -5606,6 +5610,16 @@ impl Shell {
                     Ok((summary, settings)) => {
                         let id = summary.id;
                         this.add(summary, cx);
+                        let parent = (!only_if_empty)
+                            .then(|| this.next_session_parent.take())
+                            .flatten()
+                            .filter(|parent| this.session_summaries.contains_key(parent));
+                        if let Some(parent) = parent {
+                            this.started_by.insert(id, parent);
+                            this.store_write("save sub-session", cx, move |store| {
+                                store.save_started_link(id, parent)
+                            });
+                        }
                         // "Ask a new agent" from Search Everywhere, or a
                         // prompt link: the text waits in the composer for
                         // Enter. A blank chat being placed is not its chat.
@@ -5650,7 +5664,11 @@ impl Shell {
                             // Asked for from a blank chat, it takes its place.
                             this.replace_blank_pane(id, cx);
                         }
-                        this.activate_session(id, window, cx);
+                        if !parent
+                            .is_some_and(|parent| this.open_sub_session(parent, id, window, cx))
+                        {
+                            this.activate_session(id, window, cx);
+                        }
                     }
                     Err(error) => {
                         this.error = Some(error);
