@@ -121,6 +121,20 @@ impl SettingsView {
                 )],
             ),
         ];
+        let session = vec![self.row(
+            Some("session-side-panel"),
+            true,
+            "Open in a side panel",
+            Some("Files, diffs and browser pages opened from a chat open in a panel beside it, with tabs of their own, instead of as tabs of the group.".into()),
+            vec![self.toggle(
+                "session-side-panel",
+                "Open in a side panel",
+                p.session_side_panel,
+                false,
+                cx,
+                |this, on, cx| this.update(cx, |p| p.session_side_panel = on),
+            )],
+        )];
         let editor = vec![self.row(
             Some("format-on-save"),
             true,
@@ -182,6 +196,7 @@ impl SettingsView {
         vec![
             self.group(None, true, "Transcript", None, None, transcript),
             self.group(None, false, "Composer", None, None, composer),
+            self.group(None, false, "Session", None, None, session),
             self.group(None, false, "Editor", None, None, editor),
             self.group(None, false, "Code review", None, None, review),
             self.group(None, false, "Extras", None, None, extras),
