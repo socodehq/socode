@@ -4,6 +4,7 @@
 //! keyboard is in its panel.
 use super::group_strip::{STRIP_TAB_MIN_WIDTH, lit_plate};
 use super::session_menu::MENU_WIDTH;
+use super::sidebar_peek::PEEK_INSET;
 use super::*;
 use crate::theme::{icon_button, tip};
 use crate::workspace::SessionPanel;
@@ -63,7 +64,7 @@ impl Shell {
             && self.workspace.window_of(session).is_none()
             && !self.is_browse_copilot(session)
             && !mono)
-            .then(|| self.workspace.panel_of(session).unwrap_or(session))
+            .then_some(session)
     }
 
     fn shown_panel(&self, host: i64) -> Option<&SessionPanel> {
@@ -115,14 +116,18 @@ impl Shell {
         self.session_menu_open(host) && self.panel_pane_width(host) - MENU_WIDTH >= beside
     }
 
+    /// The width the side menu's column takes, mid-slide included.
+    fn menu_column(&self, host: i64) -> f32 {
+        match self.menu_slides.get(&host) {
+            Some(menu) if menu.docked => menu.width,
+            None if self.menu_docked(host) => MENU_WIDTH,
+            _ => 0.,
+        }
+    }
+
     /// The width the chat and its panel share.
     fn panel_room(&self, host: i64) -> f32 {
-        let menu = if self.menu_docked(host) {
-            MENU_WIDTH
-        } else {
-            0.
-        };
-        self.panel_pane_width(host) - menu
+        self.panel_pane_width(host) - self.menu_column(host)
     }
 
     fn panel_fits_beside(&self, host: i64) -> bool {
@@ -191,11 +196,9 @@ impl Shell {
         self.open(host, window, cx);
         self.workspace.show_in_panel(id);
         if self.workspace.active == Some(host) {
-            self.ensure_session(id, cx);
             self.panel_focus = true;
             self.focus_panel(window, cx);
         }
-        self.refresh_session_mark(id, cx);
         self.persist(cx);
         cx.notify();
         true
@@ -234,7 +237,6 @@ impl Shell {
     pub(super) fn close_panel_pane(
         &mut self,
         id: i64,
-        archive: Vec<i64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -243,7 +245,6 @@ impl Shell {
         self.workspace.remove_from_panel(id);
         self.history
             .prune(&self.workspace.open_sessions(), self.workspace.active);
-        self.archive_closed_sessions(&archive, cx);
         if keyboard {
             self.focus_panel(window, cx);
         }
@@ -316,30 +317,6 @@ impl Shell {
         }
         self.persist(cx);
         cx.notify();
-    }
-
-    /// "New Sub-session": a chat in `host`'s checkout, started from it.
-    pub(super) fn new_sub_session(
-        &mut self,
-        host: i64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.focus_pane(host, window, cx);
-        self.select_rail_session_worktree(host, cx);
-        self.next_session_parent = Some(host);
-        self.new_chat_in_selected_checkout(cx);
-    }
-
-    /// Shows `child` in `host`'s panel. False when the panel cannot take it.
-    pub(super) fn open_sub_session(
-        &mut self,
-        host: i64,
-        child: i64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.workspace.add_to_panel(host, child, true) && self.open_panel_tab(child, window, cx)
     }
 
     pub(super) fn panel_add_menu(&self) -> (SharedString, Vec<MenuItem>, f32, MenuStyle) {
@@ -424,12 +401,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !self.session_menu_open(id) {
+        // A menu sliding shut is still drawn.
+        let slide = (self.menu_slides.get(&id)).map(|menu| (menu.docked, menu.width));
+        if slide.is_none() && !self.session_menu_open(id) {
             return self.chat_and_panel(id, split, window, cx);
         }
-        let docked = self.menu_docked(id);
+        let (docked, width) = slide.unwrap_or_else(|| (self.menu_docked(id), MENU_WIDTH));
         let body = self.chat_and_panel(id, split || docked, window, cx);
-        let menu = self.session_menu(id, window, cx);
+        let menu = self.session_menu(id, docked, cx);
         let frame = div().size_full().min_h_0().relative().flex();
         let body = div()
             .flex_1()
@@ -441,22 +420,45 @@ impl Shell {
         if docked {
             return frame
                 .child(body)
-                .child(div().w(px(MENU_WIDTH)).h_full().flex_shrink_0().child(menu))
+                // The menu keeps its width while it slides; the column clips it.
+                .child(
+                    div()
+                        .w(px(width))
+                        .h_full()
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .child(div().w(px(MENU_WIDTH)).h_full().child(menu)),
+                )
                 .into_any_element();
         }
         frame
+            .overflow_hidden()
             .child(body)
             .child(
                 div()
+                    .debug_selector(move || format!("session-menu-card-{id}"))
                     .absolute()
-                    .top_0()
-                    .right_0()
-                    .bottom_0()
+                    .top(px(PEEK_INSET))
+                    .bottom(px(PEEK_INSET))
+                    // In from past the pane's right edge.
+                    .right(px(
+                        PEEK_INSET - (MENU_WIDTH + PEEK_INSET) * (1. - width / MENU_WIDTH)
+                    ))
                     .w(px(MENU_WIDTH))
                     .max_w_full()
-                    .shadow_lg()
+                    .p_px()
                     // A native page cannot be drawn over: it shows its picture.
                     .child(crate::browser::cover_element())
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            |bounds, _, window, _| crate::popover::paint_surface(bounds, window),
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
                     .child(menu),
             )
             .into_any_element()

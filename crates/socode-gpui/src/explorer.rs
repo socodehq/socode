@@ -44,8 +44,8 @@ const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
 } else {
     "Open Containing Folder"
 };
-const ROW: f32 = 30.;
-const ENTRY_FONT_SIZE: f32 = 13.;
+pub(crate) const ROW: f32 = 30.;
+pub(crate) const ENTRY_FONT_SIZE: f32 = 13.;
 
 /// A reference to an existing file or folder, distinct from files copied into
 /// the tree. Chats take both; panes and notes take only files.

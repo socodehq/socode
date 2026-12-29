@@ -187,7 +187,7 @@ impl DetachedWindow {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct SessionPanel {
-    /// Pane ids in strip order: files, browser pages and sessions.
+    /// Pane ids in strip order: files and browser pages.
     pub tabs: Vec<i64>,
     pub visible: i64,
     /// Its share of the chat's pane.
@@ -2218,17 +2218,15 @@ impl Workspace {
             .find(|(_, panel)| panel.tabs.contains(&id))
             .map(|(host, _)| *host)
     }
-    /// Files, Dev mode's pages and chats without tabs in a panel of their
-    /// own: panels do not nest.
+    /// Files and Dev mode's pages.
     fn fits_panel(&self, id: i64) -> bool {
         self.review_owners.contains_key(&id)
             || (self.browser_panes.contains_key(&id) && !self.browse.owns(id))
-            || (id > 0 && (self.session_panels.get(&id)).is_none_or(|panel| panel.tabs.is_empty()))
     }
     /// Moves `id` from wherever it is to the end of `host`'s panel. `show`
     /// brings it on screen; without it an empty panel stays hidden.
     pub fn add_to_panel(&mut self, host: i64, id: i64, show: bool) -> bool {
-        if id == host || !self.fits_panel(id) || self.panel_of(host).is_some() {
+        if !self.fits_panel(id) {
             return false;
         }
         if self.panel_of(id) != Some(host) {
@@ -2297,15 +2295,16 @@ impl Workspace {
         (self.session_panels).retain(|host, _| sessions.iter().any(|(id, _)| id == host));
         let mut hosts: Vec<i64> = self.session_panels.keys().copied().collect();
         hosts.sort_unstable();
+        // Chats saved as panel tabs, from when a panel could hold them.
+        let mut chats = Vec::new();
         for host in hosts {
             let mut panel = self.session_panels.remove(&host).unwrap_or_default();
-            let nested = self.panel_of(host).is_some();
             panel.tabs.retain(|id| {
-                !nested
-                    && *id != host
-                    && known.contains(id)
-                    && self.fits_panel(*id)
-                    && seen.insert(*id)
+                let here = known.contains(id) && seen.insert(*id);
+                if here && *id > 0 {
+                    chats.push((*id, host));
+                }
+                here && self.fits_panel(*id)
             });
             if !panel.tabs.contains(&panel.visible) {
                 panel.visible = panel.tabs.first().copied().unwrap_or_default();
@@ -2317,6 +2316,12 @@ impl Workspace {
                 SessionPanel::DEFAULT_RATIO
             };
             self.session_panels.insert(host, panel);
+        }
+        for (chat, host) in chats {
+            // Behind its host chat; in a tab of its own if that one is closed.
+            if !self.add_to_group(chat, host, None, false) {
+                self.tabs.push(chat);
+            }
         }
     }
 }
@@ -3275,11 +3280,9 @@ mod tests {
         assert_eq!(w.panel_of(-1), Some(2));
         assert!(w.add_to_group(-1, 2, None, true));
         assert_eq!(w.panel_of(-1), None);
-        // Panels do not nest, and a chat is no tab of its own panel.
+        // A chat is no panel tab.
         assert!(!w.add_to_panel(1, 1, true));
-        assert!(!w.add_to_panel(2, 1, true));
-        assert!(w.add_to_panel(1, 2, true));
-        assert!(!w.add_to_panel(2, -1, true));
+        assert!(!w.add_to_panel(1, 2, true));
     }
 
     #[test]
@@ -3344,6 +3347,29 @@ mod tests {
         assert_eq!(back.session_panels[&2].tabs, [-2]);
         assert_eq!(back.session_panels[&2].visible, -2);
         assert!(!back.session_panels.contains_key(&77));
+    }
+
+    #[test]
+    fn a_chat_saved_as_a_panel_tab_reopens_as_a_tab() {
+        let mut w = with_panel();
+        let panel = w.session_panels.get_mut(&1).unwrap();
+        panel.tabs.push(3);
+        panel.visible = 3;
+        // Chat 4 has no tab, so its panel's chat gets one of its own.
+        let closed = SessionPanel {
+            tabs: vec![5],
+            visible: 5,
+            ..Default::default()
+        };
+        w.session_panels.insert(4, closed);
+        let sessions = [1, 2, 3, 4, 5].map(|id| (id, "/p".to_owned()));
+        let back = Workspace::restore(Some(&w.saved_json()), &sessions, "/p");
+        assert_eq!(back.session_panels[&1].tabs, [-1]);
+        assert_eq!(back.session_panels[&1].visible, -1);
+        assert_eq!(back.group_tabs(1), [1, 3]);
+        assert_eq!(back.visible_of(3), Some(1));
+        assert!(back.session_panels[&4].tabs.is_empty());
+        assert_eq!(back.tab_of(5), Some(5));
     }
 
     #[test]

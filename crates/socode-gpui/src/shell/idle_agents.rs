@@ -13,7 +13,6 @@ impl Shell {
                     .map(|pane| self.workspace.session_for_pane(pane)),
             );
         }
-        ids.extend(self.panel_tabs_shown().into_iter().filter(|id| *id > 0));
         ids.extend(self.detached_visible().filter(|id| *id > 0));
         if let Some(preview) = &self.session_preview {
             ids.push(preview.id);

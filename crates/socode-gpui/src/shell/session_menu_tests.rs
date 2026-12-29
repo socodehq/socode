@@ -1,8 +1,9 @@
 //! The side menu lists only what belongs to its own session.
 use super::*;
 use crate::shell::tests::window;
-use gpui::{TestAppContext, WindowHandle, px, size};
-use socode_core::orchestration::{Summary, SummaryTask};
+use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle, size};
+use socode_core::git::Worktree;
+use std::time::Duration;
 
 /// A wide window with the setting on: the window and the chat in front.
 fn on(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64) {
@@ -37,6 +38,51 @@ fn new_page(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> 
     shell.focused_browser_pane().unwrap()
 }
 
+fn bounds(cx: &mut VisualTestContext, name: String) -> Option<Bounds<Pixels>> {
+    cx.debug_bounds(Box::leak(name.into_boxed_str()))
+}
+
+fn click(cx: &mut VisualTestContext, name: String) {
+    let at = bounds(cx, name.clone()).unwrap_or_else(|| panic!("{name} is drawn"));
+    cx.simulate_click(at.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// The ids and labels of what `target`'s menu offers.
+fn offered(
+    shell: &Shell,
+    target: &MenuTarget,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Vec<(String, String)> {
+    let (_, items, _, _) = shell.menu_items(target, &mut Vec::new(), window, cx);
+    (items.into_iter())
+        .filter_map(|item| match item {
+            MenuItem::Action(action) => Some((action.id.to_string(), action.label.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ids(offered: &[(String, String)]) -> Vec<&str> {
+    offered.iter().map(|(id, _)| id.as_str()).collect()
+}
+
+fn repository_label(
+    shell: &Shell,
+    chat: i64,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Option<String> {
+    (offered(shell, &MenuTarget::SessionFolder(chat), window, cx).into_iter())
+        .find(|(id, _)| id == "repository")
+        .map(|(_, label)| label)
+}
+
+fn copied(cx: &App) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
 #[test]
 fn outputs_are_documents_by_extension() {
     for (path, kind) in [
@@ -54,49 +100,35 @@ fn outputs_are_documents_by_extension() {
     }
 }
 
-#[gpui::test]
-fn the_menu_lists_only_this_sessions_open_pages(cx: &mut TestAppContext) {
-    let (window, chat) = on(cx);
-    window
-        .update(cx, |shell, w, cx| {
-            let first = new_page(shell, w, cx);
-            let second = new_page(shell, w, cx);
-            shell.create_browser_pane(chat, "about:blank".into());
-            assert_eq!(shell.menu_pages(chat), [second, first]);
-            let other = add_session(shell, w, cx);
-            let elsewhere = new_page(shell, w, cx);
-            assert_eq!(shell.menu_pages(other), [elsewhere]);
-        })
-        .unwrap();
-}
-
-#[gpui::test]
-fn sub_sessions_are_the_ones_started_here_and_not_archived(cx: &mut TestAppContext) {
-    let (window, chat) = on(cx);
-    window
-        .update(cx, |shell, w, cx| {
-            let child = add_session(shell, w, cx);
-            let archived = add_session(shell, w, cx);
-            let worker = add_session(shell, w, cx);
-            let unrelated = add_session(shell, w, cx);
-            shell.started_by.insert(child, chat);
-            shell.started_by.insert(archived, chat);
-            shell.started_by.insert(worker, chat);
-            shell.started_by.insert(unrelated, child);
-            shell.orchestration_summaries.insert(
-                chat,
-                Summary {
-                    tasks: vec![SummaryTask {
-                        session: Some(worker),
-                        ..Default::default()
-                    }],
-                    live: false,
-                },
-            );
-            shell.show_archived(archived, w, cx);
-            assert_eq!(shell.menu_sub_sessions(chat, cx), [worker, child]);
-        })
-        .unwrap();
+#[test]
+fn a_detached_checkout_offers_its_commit() {
+    let snapshot = Snapshot {
+        current: Some("abc1234".into()),
+        detached: true,
+        worktrees: vec![Worktree {
+            path: "/work/tree".into(),
+            head: "abc1234def5678".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        branch_copy("abc1234", Some(&snapshot), "/work/tree"),
+        (
+            "Copy Commit Hash",
+            "abc1234def5678".into(),
+            "Detached abc1234".into()
+        )
+    );
+    // Without the checkout's own entry, only the short hash is known.
+    assert_eq!(
+        branch_copy("abc1234", Some(&snapshot), "/work/other").1,
+        "abc1234"
+    );
+    assert_eq!(
+        branch_copy("topic", None, "/work/tree"),
+        ("Copy Branch Name", "topic".into(), "topic".into())
+    );
 }
 
 #[gpui::test]
@@ -129,94 +161,221 @@ fn without_the_setting_there_is_no_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn choosing_a_page_moves_it_into_the_chats_panel(cx: &mut TestAppContext) {
-    let (window, chat) = on(cx);
-    window
-        .update(cx, |shell, w, cx| {
-            let page = shell.create_browser_pane(chat, "about:blank".into());
-            let how = OpenIn {
-                group: Some(chat),
-                preview: false,
-            };
-            shell.place_or_open(page, how, cx);
-            assert_eq!(shell.workspace.panel_of(page), None);
-            assert_eq!(shell.menu_pages(chat), [page]);
-            shell.open_menu_page(chat, page, w, cx);
-            assert_eq!(shell.workspace.panel_of(page), Some(chat));
-            assert_eq!(shell.workspace.active, Some(chat));
-            assert_eq!(shell.menu_shown_tab(chat), Some(page));
-        })
-        .unwrap();
-}
-
-#[gpui::test]
 fn the_menu_has_a_column_in_a_wide_pane_and_lies_over_a_narrow_one(cx: &mut TestAppContext) {
     let (window, chat) = on(cx);
-    let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    let at = |cx: &mut gpui::VisualTestContext, name: String| {
-        cx.debug_bounds(Box::leak(name.into_boxed_str()))
-    };
-    assert!(at(cx, format!("session-menu-{chat}")).is_none());
-    let toggle = at(cx, format!("session-menu-toggle-{chat}")).unwrap();
-    cx.simulate_click(toggle.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
-    let pane = at(cx, format!("pane-{chat}")).unwrap();
-    let menu = at(cx, format!("session-menu-{chat}")).unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(bounds(cx, format!("session-menu-{chat}")).is_none());
+    click(cx, format!("session-menu-toggle-{chat}"));
+    let pane = bounds(cx, format!("pane-{chat}")).unwrap();
+    let menu = bounds(cx, format!("session-menu-{chat}")).unwrap();
     assert_eq!(menu.size.width, px(MENU_WIDTH));
     assert_eq!(menu.right(), pane.right());
-    assert!(at(cx, format!("session-menu-environment-{chat}")).is_some());
-    assert!(at(cx, format!("session-menu-new-page-{chat}")).is_some());
-    assert!(at(cx, format!("session-menu-new-subsession-{chat}")).is_some());
-    assert!(at(cx, format!("session-menu-outputs-{chat}")).is_none());
     window
         .update(cx, |shell, _, _| assert!(shell.menu_docked(chat)))
         .unwrap();
 
     // A page beside the chat: the three still fit side by side.
-    let page = window.update(cx, new_page).unwrap();
+    window.update(cx, new_page).unwrap();
     cx.run_until_parked();
-    let panel = at(cx, format!("session-panel-{chat}")).unwrap();
-    let menu = at(cx, format!("session-menu-{chat}")).unwrap();
+    let panel = bounds(cx, format!("session-panel-{chat}")).unwrap();
+    let menu = bounds(cx, format!("session-menu-{chat}")).unwrap();
     assert_eq!(panel.right(), menu.left());
-    assert!(at(cx, format!("session-menu-page-{page}")).is_some());
 
     cx.simulate_resize(size(px(900.), px(700.)));
     cx.run_until_parked();
     cx.refresh().unwrap();
-    let pane = at(cx, format!("pane-{chat}")).unwrap();
-    let panel = at(cx, format!("session-panel-{chat}")).unwrap();
-    let menu = at(cx, format!("session-menu-{chat}")).unwrap();
+    let pane = bounds(cx, format!("pane-{chat}")).unwrap();
+    let panel = bounds(cx, format!("session-panel-{chat}")).unwrap();
+    let card = bounds(cx, format!("session-menu-card-{chat}")).unwrap();
     window
         .update(cx, |shell, _, _| assert!(!shell.menu_docked(chat)))
         .unwrap();
-    assert_eq!(menu.right(), pane.right());
     assert_eq!(panel.right(), pane.right());
+    assert_eq!(pane.right() - card.right(), px(6.));
+    assert!(card.left() > pane.left() && card.top() > pane.top());
+    assert!(card.bottom() < pane.bottom());
     // Lying over the panel, it gets out of the way of what a row opens.
     window
         .update(cx, |shell, w, cx| {
-            shell.open_menu_page(chat, page, w, cx);
+            shell.open_menu_url(chat, "about:blank".into(), w, cx);
             assert!(!shell.session_menu_open(chat));
         })
         .unwrap();
 }
 
 #[gpui::test]
-fn a_new_sub_session_opens_in_the_panel_and_is_listed(cx: &mut TestAppContext) {
+fn with_nothing_made_or_changed_only_the_environment_is_listed(cx: &mut TestAppContext) {
     let (window, chat) = on(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    click(cx, format!("session-menu-toggle-{chat}"));
+    assert!(bounds(cx, format!("session-menu-environment-{chat}")).is_some());
+    for name in ["outputs", "changes", "browser", "subsessions"] {
+        assert!(
+            bounds(cx, format!("session-menu-{name}-{chat}")).is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_folder_row_opens_its_menu(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    click(cx, format!("session-menu-toggle-{chat}"));
+    click(cx, format!("session-menu-folder-{chat}"));
     window
-        .update(cx, |shell, w, cx| shell.new_sub_session(chat, w, cx))
-        .unwrap();
-    cx.run_until_parked();
-    window
-        .update(cx, |shell, _, cx| {
-            let children = shell.menu_sub_sessions(chat, cx);
-            let [child] = children[..] else {
-                panic!("one sub-session, not {children:?}");
-            };
-            assert_eq!(shell.started_by.get(&child), Some(&chat));
-            assert_eq!(shell.workspace.panel_of(child), Some(chat));
-            assert_eq!(shell.workspace.active, Some(chat));
-            assert_eq!(shell.panel_tab(), Some(child));
+        .update(cx, |shell, w, cx| {
+            let target = MenuTarget::SessionFolder(chat);
+            assert!(shell.menu_open(&target));
+            assert_eq!(
+                ids(&offered(shell, &target, w, cx)),
+                ["reveal", "copy-path", "terminal", "external-editor"]
+            );
         })
         .unwrap();
+}
+
+#[gpui::test]
+fn the_folder_menu_links_to_the_remote_without_its_credentials(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    let folder = tempfile::tempdir().unwrap();
+    let git = folder.path().join(".git");
+    std::fs::create_dir(&git).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let remote = |url: &str| {
+        let config = format!("[remote \"origin\"]\n\turl = {url}\n");
+        std::fs::write(git.join("config"), config).unwrap();
+    };
+    window
+        .update(cx, |shell, w, cx| {
+            let path = folder.path().to_string_lossy().into_owned();
+            shell.session_worktrees.insert(chat, Some(path));
+            assert_eq!(repository_label(shell, chat, w, cx), None);
+
+            remote("https://someone:secret-token@github.com/acme/widgets.git");
+            assert_eq!(
+                repository_label(shell, chat, w, cx).as_deref(),
+                Some("Open Repository on GitHub")
+            );
+            assert_eq!(
+                shell.session_repository(chat, cx).unwrap().base,
+                "https://github.com/acme/widgets"
+            );
+
+            remote("git@gitlab.com:acme/widgets.git");
+            assert_eq!(
+                repository_label(shell, chat, w, cx).as_deref(),
+                Some("Open Repository on GitLab")
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_row_menus_act_on_the_chats_worktree(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    cx.update(crate::terminal::bind);
+    let worktree = "/work/monocode-worktrees/feature".to_owned();
+    window
+        .update(cx, |shell, w, cx| {
+            shell.sessions[&chat].update(cx, |session, _| {
+                session.settings.worktree_cwd = Some(worktree.clone());
+            });
+            shell.session_worktrees.insert(chat, Some(worktree.clone()));
+            shell.run_menu(MenuTarget::SessionFolder(chat), "copy-path", None, w, cx);
+            assert_eq!(copied(cx), Some(worktree.clone()));
+
+            shell.workspace.preferences.terminal_placement = "tab".into();
+            shell.run_menu(MenuTarget::SessionBranch(chat), "terminal", None, w, cx);
+            let panes: Vec<_> = shell.workspace.terminal_panes.values().collect();
+            assert_eq!(panes.len(), 1);
+            assert_eq!((panes[0].owner, &panes[0].cwd), (chat, &worktree));
+
+            shell.workspace.preferences.terminal_placement = "dock".into();
+            shell.run_menu(MenuTarget::SessionFolder(chat), "terminal", None, w, cx);
+            let dock = &shell.workspace.docks[&shell.workspace.project];
+            assert_eq!(dock.terminals.last(), Some(&worktree));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_branch_menu_copies_the_full_name(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    let name = "feature/a-branch-name-far-too-long-to-fit-in-the-side-menu";
+    window
+        .update(cx, |shell, _, cx| {
+            shell.session_details.entry(chat).or_default().branch = Some(name.into());
+            shell.toggle_session_menu(chat, cx);
+        })
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    click(cx, format!("session-menu-branch-{chat}"));
+    window
+        .update(cx, |shell, w, cx| {
+            let target = MenuTarget::SessionBranch(chat);
+            assert!(shell.menu_open(&target));
+            assert_eq!(
+                ids(&offered(shell, &target, w, cx)),
+                ["copy-branch", "terminal"]
+            );
+            shell.run_menu(target, "copy-branch", None, w, cx);
+            assert_eq!(copied(cx).as_deref(), Some(name));
+            // In a column of its own, the menu stays.
+            assert!(shell.session_menu_open(chat));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn an_overlaid_menu_stays_for_a_row_menu_and_closes_on_its_item(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            new_page(shell, w, cx);
+            shell.toggle_session_menu(chat, cx);
+        })
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(900.), px(700.)));
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    click(cx, format!("session-menu-folder-{chat}"));
+    window
+        .update(cx, |shell, w, cx| {
+            let target = MenuTarget::SessionFolder(chat);
+            assert!(!shell.menu_docked(chat));
+            assert!(shell.menu_open(&target) && shell.session_menu_open(chat));
+            shell.run_menu(target, "copy-path", None, w, cx);
+            assert!(!shell.session_menu_open(chat));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_menu_slides_unless_motion_is_reduced(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.toggle_session_menu(chat, cx);
+            assert!(shell.menu_slides.is_empty());
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| cx.set_reduce_motion(false));
+    window
+        .update(cx, |shell, _, cx| {
+            shell.toggle_session_menu(chat, cx);
+            assert!(!shell.session_menu_open(chat));
+            let menu = &shell.menu_slides[&chat];
+            assert_eq!(menu.slide.to, 0.);
+            menu.slide.freeze_elapsed(Duration::ZERO);
+        })
+        .unwrap();
+    cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(bounds(cx, format!("session-menu-{chat}")).is_some());
 }

@@ -562,6 +562,10 @@ pub(crate) enum MenuTarget {
     GroupMore(i64),
     /// The `+` of a chat's side panel, by the chat.
     PanelAdd(i64),
+    /// The folder row of a chat's side menu, by the chat.
+    SessionFolder(i64),
+    /// Its branch row.
+    SessionBranch(i64),
     /// A mode button of the bar (docs/native/modes.md).
     Mode(crate::modes::AppMode),
     /// A tab of Browser mode's sidebar, by its pane.
@@ -778,8 +782,6 @@ pub(crate) struct Shell {
     shift_taps: everywhere::ShiftTaps,
     /// Typed into the composer of the next conversation created.
     next_session_draft: Option<String>,
-    /// The chat whose side menu asked for the session being created.
-    next_session_parent: Option<i64>,
     image_lightbox: Option<(
         Entity<crate::image_lightbox::ImageLightbox>,
         [Subscription; 2],
@@ -1065,6 +1067,8 @@ pub(crate) struct Shell {
     panel_focus: bool,
     panel_resize: Option<session_panel::PanelResize>,
     panel_scrolls: HashMap<i64, session_panel::PanelScroll>,
+    /// Side menus sliding in or out, by chat.
+    menu_slides: HashMap<i64, session_menu::MenuSlide>,
     pane_bounds: AnchorSlot,
     /// The visible Mono's view, a drop target for tabs and panes.
     pane_drag: Option<PaneDrag>,
@@ -1296,7 +1300,6 @@ impl Shell {
             archive: None,
             shift_taps: Default::default(),
             next_session_draft: None,
-            next_session_parent: None,
             image_lightbox: None,
             app_bridge: None,
             app_results: HashMap::new(),
@@ -1497,6 +1500,7 @@ impl Shell {
             panel_focus: false,
             panel_resize: None,
             panel_scrolls: HashMap::new(),
+            menu_slides: HashMap::new(),
             pane_bounds: AnchorSlot::default(),
             pane_drag: None,
             drag_ghost: cx.new(|_| Default::default()),
@@ -1700,8 +1704,7 @@ impl Shell {
                 if !self.settings_fill_window()
                     && !self.project_asleep(&self.workspace.project) =>
             {
-                let leaves = self.workspace.layout(tab).leaf_ids();
-                leaves.into_iter().chain(self.panel_tabs_shown()).collect()
+                self.workspace.layout(tab).leaf_ids().into_iter().collect()
             }
             _ => HashSet::new(),
         };
@@ -1896,7 +1899,6 @@ impl Shell {
         let session = view.read(cx);
         let busy = session.responding();
         let focused = self.workspace.active == Some(id)
-            || self.panel_tab() == Some(id)
             || (self.detached.active)
                 .and_then(|window| self.workspace.detached(window))
                 .is_some_and(|window| window.visible == id);
@@ -4254,7 +4256,7 @@ impl Shell {
             return;
         }
         if self.workspace.panel_of(id).is_some() {
-            self.close_panel_pane(id, archive, window, cx);
+            self.close_panel_pane(id, window, cx);
             return;
         }
         if !self.closes_inside_its_tab(id) {
@@ -5610,16 +5612,6 @@ impl Shell {
                     Ok((summary, settings)) => {
                         let id = summary.id;
                         this.add(summary, cx);
-                        let parent = (!only_if_empty)
-                            .then(|| this.next_session_parent.take())
-                            .flatten()
-                            .filter(|parent| this.session_summaries.contains_key(parent));
-                        if let Some(parent) = parent {
-                            this.started_by.insert(id, parent);
-                            this.store_write("save sub-session", cx, move |store| {
-                                store.save_started_link(id, parent)
-                            });
-                        }
                         // "Ask a new agent" from Search Everywhere, or a
                         // prompt link: the text waits in the composer for
                         // Enter. A blank chat being placed is not its chat.
@@ -5664,11 +5656,7 @@ impl Shell {
                             // Asked for from a blank chat, it takes its place.
                             this.replace_blank_pane(id, cx);
                         }
-                        if !parent
-                            .is_some_and(|parent| this.open_sub_session(parent, id, window, cx))
-                        {
-                            this.activate_session(id, window, cx);
-                        }
+                        this.activate_session(id, window, cx);
                     }
                     Err(error) => {
                         this.error = Some(error);
@@ -6668,6 +6656,8 @@ impl Shell {
             MenuTarget::GroupAdd(_) => self.group_add_menu(cx),
             MenuTarget::GroupMore(visible) => self.group_more_menu(*visible),
             MenuTarget::PanelAdd(_) => self.panel_add_menu(),
+            MenuTarget::SessionFolder(host) => self.session_folder_menu(*host, cx),
+            MenuTarget::SessionBranch(host) => self.session_branch_menu(*host, cx),
             MenuTarget::Mode(mode) => self.mode_menu(*mode),
             MenuTarget::BrowseTab(pane) => self.browse_tab_menu(*pane, cx),
             MenuTarget::BrowseSidebar => self.browse_sidebar_menu(),
@@ -7083,6 +7073,9 @@ impl Shell {
             MenuTarget::GroupAdd(visible) => self.run_group_add_menu(visible, action, window, cx),
             MenuTarget::GroupMore(visible) => self.run_group_more_menu(visible, action, window, cx),
             MenuTarget::PanelAdd(host) => self.run_panel_add_menu(host, action, window, cx),
+            MenuTarget::SessionFolder(host) | MenuTarget::SessionBranch(host) => {
+                self.run_session_row_menu(host, action, window, cx)
+            }
             MenuTarget::Mode(mode) => self.run_mode_menu(mode, action, window, cx),
             MenuTarget::BrowseTab(pane) => self.run_browse_tab_menu(pane, action, window, cx),
             MenuTarget::BrowseSidebar => self.run_browse_sidebar_menu(action, window, cx),
@@ -8750,11 +8743,6 @@ impl Render for Shell {
             self.pending_composer_focus = None;
             self.reveal_detached(id, cx);
         }
-        if let Some(id) = self.pending_composer_focus
-            && self.open_panel_tab(id, window, cx)
-        {
-            self.pending_composer_focus = None;
-        }
         if !self.settings_dialog_open()
             && let Some(id) = self.pending_composer_focus.take()
             && self
@@ -8880,6 +8868,9 @@ impl Render for Shell {
             self.sidebar_slide = None;
             self.right_slide = None;
             self.sync_right_panel(cx);
+        }
+        if cx.reduce_motion() {
+            self.menu_slides.clear();
         }
         let p = &self.workspace.preferences;
         let system_light = matches!(
@@ -9028,6 +9019,7 @@ impl Render for Shell {
             }
             None => full,
         };
+        self.advance_menu_slides(window);
         let right_shown = self.right_panel_shown(cx);
         self.right_drawn = if right_shown { right_width } else { 0. };
         let poll_git = self.window_active && !self.mono_active(cx);

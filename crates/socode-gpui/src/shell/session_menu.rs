@@ -1,15 +1,29 @@
-//! A chat's side menu: where it runs, what it produced, its pages, the
-//! sessions started from it and its changes.
+//! A chat's side menu: where it runs, what it produced and its changes.
 use super::*;
 use crate::{
+    explorer::{ENTRY_FONT_SIZE, ROW},
     review::ReviewTab,
     right_panel::{DIFF_ADD, DIFF_DEL, format_integer, selection, stroke, tabular},
-    theme::{background_base, content, icon, icon_button, section_label, tip},
+    theme::{content, icon, icon_button, section_label, tip},
 };
-use socode_core::{files::path_key, visual::VisualDocument};
-use std::path::{Path, PathBuf};
+use socode_core::{
+    files::path_key,
+    git::Snapshot,
+    scm::{RemoteWeb, local_repo},
+    visual::VisualDocument,
+};
+use std::{path::Path, time::Instant};
 
 pub(super) const MENU_WIDTH: f32 = 264.;
+
+/// A side menu on its way in or out.
+pub(super) struct MenuSlide {
+    slide: PaneSlide,
+    /// It had a column of its own when the move began.
+    pub(super) docked: bool,
+    /// How much of `MENU_WIDTH` shows in this frame.
+    pub(super) width: f32,
+}
 
 /// Something the session produced: a document it wrote, or a visual it showed
 /// at transcript row `row`.
@@ -83,12 +97,12 @@ fn menu_row(
     id: impl Into<gpui::ElementId>,
     selector: String,
     mark: impl IntoElement,
-    label: String,
+    label: impl IntoElement,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || selector)
-        .h(px(28.))
+        .h(px(ROW))
         .flex_shrink_0()
         .min_w_0()
         .flex()
@@ -110,7 +124,7 @@ fn menu_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(13.))
+                .text_size(px(ENTRY_FONT_SIZE))
                 .text_color(content(0.85))
                 .child(label),
         )
@@ -144,6 +158,34 @@ fn row_detail(text: String) -> gpui::Div {
         .child(text)
 }
 
+/// For `branch` of the checkout at `folder`: what copying it is called, what
+/// is copied and what its row reads. A detached checkout offers its commit.
+fn branch_copy(
+    branch: &str,
+    snapshot: Option<&Snapshot>,
+    folder: &str,
+) -> (&'static str, String, String) {
+    let Some(snapshot) = snapshot.filter(|snapshot| snapshot.detached) else {
+        return ("Copy Branch Name", branch.to_owned(), branch.to_owned());
+    };
+    let head = (snapshot.worktrees.iter())
+        .find(|tree| path_key(&tree.path) == path_key(folder) && !tree.head.is_empty())
+        .map(|tree| tree.head.as_str());
+    let hash = head.or(snapshot.current.as_deref()).unwrap_or(branch);
+    let short: String = hash.chars().take(7).collect();
+    (
+        "Copy Commit Hash",
+        hash.to_owned(),
+        format!("Detached {short}"),
+    )
+}
+
+fn terminal_item() -> MenuItem {
+    MenuAction::new("terminal", "Open in Terminal")
+        .icon("terminal")
+        .into()
+}
+
 // ---- What it lists ----
 
 impl Shell {
@@ -160,6 +202,18 @@ impl Shell {
                     .flatten()
             })
             .or_else(|| crate::git_cache::get(folder)?.current)
+    }
+
+    fn menu_branch_copy(&self, host: i64, cx: &App) -> Option<(&'static str, String, String)> {
+        let branch = self.menu_branch(host, cx)?;
+        let folder = self.session_working_copy(host, cx);
+        let snapshot = crate::git_cache::get(folder);
+        Some(branch_copy(&branch, snapshot.as_ref(), folder))
+    }
+
+    /// The web page of the chat folder's repository, when its remote has one.
+    fn session_repository(&self, host: i64, cx: &App) -> Option<RemoteWeb> {
+        local_repo(Path::new(self.session_working_copy(host, cx)))?.remote
     }
 
     fn menu_outputs(&self, host: i64, cx: &App) -> Vec<Output> {
@@ -198,39 +252,6 @@ impl Shell {
             (visuals.into_iter()).map(|(id, title, row)| Output::Visual { id, row, title }),
         );
         outputs
-    }
-
-    /// This session's open pages, newest first (pane ids count down).
-    fn menu_pages(&self, host: i64) -> Vec<i64> {
-        let mut pages: Vec<i64> = (self.workspace.browser_panes.iter())
-            .filter(|(pane, page)| {
-                (page.owner == host || page.opened_by == Some(host))
-                    && self.workspace.is_open(**pane)
-                    && !self.workspace.browse.owns(**pane)
-            })
-            .map(|(pane, _)| *pane)
-            .collect();
-        pages.sort_unstable();
-        pages
-    }
-
-    fn menu_sub_sessions(&self, host: i64, cx: &App) -> Vec<i64> {
-        let tasks = (self.orchestration_summaries.get(&host))
-            .into_iter()
-            .flat_map(|summary| summary.tasks.iter().filter_map(|task| task.session));
-        let mut ids: Vec<i64> = (self.started_by.iter())
-            .filter(|(_, caller)| **caller == host)
-            .map(|(child, _)| *child)
-            .chain(tasks)
-            .filter(|id| {
-                self.session_summaries.contains_key(id)
-                    && !self.deleting.contains(id)
-                    && !self.session_metadata(*id, cx).summary.archived
-            })
-            .collect();
-        ids.sort_unstable_by(|a, b| b.cmp(a));
-        ids.dedup();
-        ids
     }
 
     /// The branch's pull request while the Changes view reads this checkout,
@@ -279,19 +300,62 @@ impl Shell {
     }
 
     pub(super) fn toggle_session_menu(&mut self, host: i64, cx: &mut Context<Self>) {
-        let panel = self.workspace.session_panels.entry(host).or_default();
-        panel.menu = !panel.menu;
+        let panel = self.workspace.session_panels.get(&host);
+        let open = !panel.is_some_and(|panel| panel.menu);
+        self.set_session_menu(host, open, cx);
+    }
+
+    fn set_session_menu(&mut self, host: i64, open: bool, cx: &mut Context<Self>) {
+        let panel = self.workspace.session_panels.get(&host);
+        if panel.is_some_and(|panel| panel.menu) == open {
+            return;
+        }
+        let was_docked = self.menu_docked(host);
+        self.workspace.session_panels.entry(host).or_default().menu = open;
+        let docked = if open {
+            self.menu_docked(host)
+        } else {
+            was_docked
+        };
+        let previous = self.menu_slides.remove(&host);
+        if !cx.reduce_motion() && self.session_panel_on() {
+            let to = if open { MENU_WIDTH } else { 0. };
+            let (slide, width) = match previous {
+                Some(menu) => (menu.slide.retarget(to, Instant::now()), menu.width),
+                None => (
+                    PaneSlide::new(MENU_WIDTH - to, to, MENU_WIDTH),
+                    MENU_WIDTH - to,
+                ),
+            };
+            let menu = MenuSlide {
+                slide,
+                docked,
+                width,
+            };
+            self.menu_slides.insert(host, menu);
+        }
         self.persist(cx);
         cx.notify();
     }
 
+    /// Moves the sliding side menus on for this frame.
+    pub(super) fn advance_menu_slides(&mut self, window: &mut Window) {
+        let now = Instant::now();
+        self.menu_slides.retain(|_, menu| {
+            let (width, done) = menu.slide.at(now);
+            menu.width = width;
+            !done
+        });
+        if !self.menu_slides.is_empty() {
+            window.request_animation_frame();
+        }
+    }
+
     /// A row was chosen: a menu lying over the chat and its panel gets out
     /// of the way of what the row opens.
-    fn menu_chose(&mut self, host: i64) {
-        if !self.menu_docked(host)
-            && let Some(panel) = self.workspace.session_panels.get_mut(&host)
-        {
-            panel.menu = false;
+    fn menu_chose(&mut self, host: i64, cx: &mut Context<Self>) {
+        if !self.menu_docked(host) {
+            self.set_session_menu(host, false, cx);
         }
     }
 
@@ -303,7 +367,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let cwd = self.session_working_copy(host, cx).to_owned();
-        self.menu_chose(host);
+        self.menu_chose(host, cx);
         self.focus_pane(host, window, cx);
         self.open_review_tab(ReviewTab::File { cwd, path }, OpenIn::default(), window, cx);
     }
@@ -316,7 +380,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.menu_chose(host);
+        self.menu_chose(host, cx);
         self.focus_pane(host, window, cx);
         self.uncover_chat(host);
         self.focus_panel(window, cx);
@@ -335,18 +399,6 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_menu_page(
-        &mut self,
-        host: i64,
-        pane: i64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.menu_chose(host);
-        self.workspace.add_to_panel(host, pane, true);
-        self.open_panel_tab(pane, window, cx);
-    }
-
     fn open_menu_url(
         &mut self,
         host: i64,
@@ -354,21 +406,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.menu_chose(host, cx);
         let pane = self.create_browser_pane(host, url);
-        self.open_menu_page(host, pane, window, cx);
-    }
-
-    fn open_menu_sub_session(
-        &mut self,
-        host: i64,
-        child: i64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.menu_chose(host);
-        if !self.open_sub_session(host, child, window, cx) {
-            self.open(child, window, cx);
-        }
+        self.workspace.add_to_panel(host, pane, true);
+        self.open_panel_tab(pane, window, cx);
     }
 
     fn open_menu_changes(&mut self, host: i64, window: &mut Window, cx: &mut Context<Self>) {
@@ -376,7 +417,7 @@ impl Shell {
             return;
         };
         let cwd = view.read(cx).review.read(cx).session().1.to_owned();
-        self.menu_chose(host);
+        self.menu_chose(host, cx);
         self.focus_pane(host, window, cx);
         self.open_review_tab(
             ReviewTab::Session {
@@ -388,6 +429,95 @@ impl Shell {
             window,
             cx,
         );
+    }
+}
+
+// ---- The folder's and the branch's menus ----
+
+impl Shell {
+    pub(super) fn session_folder_menu(
+        &self,
+        host: i64,
+        cx: &App,
+    ) -> (SharedString, Vec<MenuItem>, f32, MenuStyle) {
+        let mut items: Vec<MenuItem> = vec![
+            MenuAction::new("reveal", REVEAL_LABEL)
+                .icon("folder-open")
+                .into(),
+        ];
+        if let Some(remote) = self.session_repository(host, cx) {
+            let label = format!("Open Repository on {}", remote.name());
+            items.push(
+                MenuAction::new("repository", label)
+                    .icon("external-link")
+                    .into(),
+            );
+        }
+        items.extend([
+            MenuItem::Separator,
+            MenuAction::new("copy-path", "Copy Path").into(),
+            MenuItem::Separator,
+            terminal_item(),
+            MenuItem::Separator,
+            self.external_editor_menu().into(),
+        ]);
+        ("Folder actions".into(), items, 228., MenuStyle::Explorer)
+    }
+
+    pub(super) fn session_branch_menu(
+        &self,
+        host: i64,
+        cx: &App,
+    ) -> (SharedString, Vec<MenuItem>, f32, MenuStyle) {
+        let mut items = Vec::new();
+        if let Some((label, ..)) = self.menu_branch_copy(host, cx) {
+            items.push(MenuAction::new("copy-branch", label).into());
+            items.push(MenuItem::Separator);
+        }
+        items.push(terminal_item());
+        ("Branch actions".into(), items, 228., MenuStyle::Explorer)
+    }
+
+    pub(super) fn run_session_row_menu(
+        &mut self,
+        host: i64,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = self.session_working_copy(host, cx).to_owned();
+        self.menu_chose(host, cx);
+        match action {
+            "reveal" => cx.reveal_path(Path::new(&folder)),
+            "repository" => {
+                if let Some(remote) = self.session_repository(host, cx) {
+                    crate::shell::browser_links::open_link(&remote.base, false, window, cx);
+                }
+            }
+            "copy-path" => cx.write_to_clipboard(ClipboardItem::new_string(folder)),
+            "copy-branch" => {
+                if let Some((_, text, _)) = self.menu_branch_copy(host, cx) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
+            "terminal" => self.open_session_terminal(host, window, cx),
+            _ => {
+                if let Some(editor) = action.strip_prefix("external-editor:") {
+                    self.open_in_external_editor(editor, &folder, cx);
+                }
+            }
+        }
+    }
+
+    /// A new terminal in the chat's working copy, where terminals open.
+    fn open_session_terminal(&mut self, host: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.session_working_copy(host, cx).to_owned();
+        self.focus_pane(host, window, cx);
+        if self.terminal_in_title() {
+            self.add_title_terminal(host, cwd, window, cx);
+        } else {
+            self.new_terminal_in(cwd, window, cx);
+        }
     }
 }
 
@@ -412,10 +542,12 @@ impl Shell {
             })
     }
 
+    /// Draws no surface of its own: docked it is part of the pane, else it
+    /// sits on the card around it.
     pub(super) fn session_menu(
         &mut self,
         host: i64,
-        _: &mut Window,
+        docked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !self.session_summaries.contains_key(&host) {
@@ -424,8 +556,6 @@ impl Shell {
         let sections = [
             Some(self.menu_environment(host, cx)),
             self.menu_output_section(host, cx),
-            Some(self.menu_browser_section(host, cx)),
-            Some(self.menu_sub_session_section(host, cx)),
             self.menu_changes_section(host, cx),
         ];
         div()
@@ -439,27 +569,69 @@ impl Shell {
             .occlude()
             .flex()
             .flex_col()
-            .bg(background_base())
-            .border_l_1()
-            .border_color(stroke())
+            .when(docked, |d| d.border_l_1().border_color(stroke()))
             .children(sections.into_iter().flatten())
             .into_any_element()
     }
 
-    /// The panel tab on screen beside `host`, for marking its row.
-    fn menu_shown_tab(&self, host: i64) -> Option<i64> {
-        (self.workspace.session_panels.get(&host))
-            .filter(|panel| !panel.hidden && !panel.tabs.is_empty())
-            .map(|panel| panel.visible)
+    /// A row that drops `target`'s menu under itself.
+    fn row_with_menu(
+        &self,
+        row: gpui::Stateful<gpui::Div>,
+        label: String,
+        target: MenuTarget,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let anchor = AnchorSlot::default();
+        pressable(row, label, self.menu_open(&target))
+            .relative()
+            .child(anchor.probe())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.menu_open(&target) {
+                    this.close_menu(cx);
+                } else {
+                    this.open_menu(target.clone(), Anchor::Slot(anchor.clone()), window, cx);
+                }
+            }))
     }
 
     fn menu_environment(&self, host: i64, cx: &mut Context<Self>) -> AnyElement {
         let cwd = self.session_metadata(host, cx).summary.cwd.clone();
         let folder = self.session_working_copy(host, cx).to_owned();
-        let branch = self.menu_branch(host, cx);
         let key = host as usize;
-        let reveal = PathBuf::from(&folder);
-        let shown = home_relative(&folder);
+        // The parent gives way first, so the folder's name stays readable.
+        let parent = (Path::new(&folder).parent())
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| format!(" \u{b7} {}", home_relative(&parent.to_string_lossy())));
+        let name = div()
+            .flex()
+            .min_w_0()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .max_w_full()
+                    .truncate()
+                    .child(project_name(&folder)),
+            )
+            .children(parent.map(|parent| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(content(0.45))
+                    .child(parent)
+            }));
+        let glyph = if path_key(&folder) != path_key(&cwd) {
+            "layers-01"
+        } else {
+            "folder"
+        };
+        let row = menu_row(
+            ("session-menu-folder", key),
+            format!("session-menu-folder-{host}"),
+            icon(glyph, 16.),
+            name,
+        );
+        let label = format!("Folder: {}", home_relative(&folder));
         let mut rows = vec![
             menu_row(
                 ("session-menu-project", key),
@@ -468,40 +640,21 @@ impl Shell {
                 self.project_label(&cwd),
             )
             .into_any_element(),
-            pressable(
-                menu_row(
-                    ("session-menu-folder", key),
-                    format!("session-menu-folder-{host}"),
-                    icon("folder", 16.),
-                    shown.clone(),
-                ),
-                format!("{REVEAL_LABEL}: {shown}"),
-                false,
-            )
-            .tooltip(tip(REVEAL_LABEL))
-            .on_click(move |_, _, cx| cx.reveal_path(&reveal))
-            .into_any_element(),
+            self.row_with_menu(row, label, MenuTarget::SessionFolder(host), cx)
+                .tooltip(tip(folder))
+                .into_any_element(),
         ];
-        if let Some(branch) = branch {
-            rows.push(
-                menu_row(
-                    ("session-menu-branch", key),
-                    format!("session-menu-branch-{host}"),
-                    icon("git-branch", 16.),
-                    branch,
-                )
-                .into_any_element(),
+        if let Some((_, full, shown)) = self.menu_branch_copy(host, cx) {
+            let row = menu_row(
+                ("session-menu-branch", key),
+                format!("session-menu-branch-{host}"),
+                icon("git-branch", 16.),
+                shown.clone(),
             );
-        }
-        if path_key(&folder) != path_key(&cwd) {
             rows.push(
-                menu_row(
-                    ("session-menu-worktree", key),
-                    format!("session-menu-worktree-{host}"),
-                    icon("layers-01", 16.),
-                    project_name(&folder),
-                )
-                .into_any_element(),
+                self.row_with_menu(row, shown, MenuTarget::SessionBranch(host), cx)
+                    .tooltip(tip(full))
+                    .into_any_element(),
             );
         }
         section(host, "environment", "Environment", rows)
@@ -552,103 +705,6 @@ impl Shell {
             });
         }
         Some(section(host, "outputs", "Outputs", rows))
-    }
-
-    fn menu_browser_section(&self, host: i64, cx: &mut Context<Self>) -> AnyElement {
-        let shown = self.menu_shown_tab(host);
-        let mut rows = Vec::new();
-        for pane in self.menu_pages(host) {
-            let title = self.browser_pane_title(pane, cx).unwrap_or_default();
-            let favicon = (self.workspace.browser_panes.get(&pane))
-                .and_then(|page| page.favicon.clone())
-                .and_then(|url| crate::favicons::icon(&url, 16., cx));
-            let mark = match favicon {
-                Some(image) => gpui::img(image)
-                    .size(px(16.))
-                    .rounded(px(3.))
-                    .into_any_element(),
-                None => icon("globe", 16.).into_any_element(),
-            };
-            rows.push(
-                pressable(
-                    menu_row(
-                        ("session-menu-page", pane as usize),
-                        format!("session-menu-page-{pane}"),
-                        mark,
-                        title.clone(),
-                    ),
-                    title,
-                    shown == Some(pane),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_menu_page(host, pane, window, cx)
-                }))
-                .into_any_element(),
-            );
-        }
-        rows.push(
-            pressable(
-                menu_row(
-                    ("session-menu-new-page", host as usize),
-                    format!("session-menu-new-page-{host}"),
-                    icon("plus", 16.),
-                    "New Page".to_owned(),
-                ),
-                "New Page".to_owned(),
-                false,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.menu_chose(host);
-                this.run_panel_add_menu(host, "browser", window, cx)
-            }))
-            .into_any_element(),
-        );
-        section(host, "browser", "Browser", rows)
-    }
-
-    fn menu_sub_session_section(&self, host: i64, cx: &mut Context<Self>) -> AnyElement {
-        let shown = self.menu_shown_tab(host);
-        let mut rows = Vec::new();
-        for id in self.menu_sub_sessions(host, cx) {
-            let Some(face) = self.tab_face(id, cx) else {
-                continue;
-            };
-            let (tile, mark) = self.pane_tile(&face.mark, true);
-            rows.push(
-                pressable(
-                    menu_row(
-                        ("session-menu-subsession", id as usize),
-                        format!("session-menu-subsession-{id}"),
-                        crate::tab_tile::mark_tile(&TAB_TILE, tile, mark),
-                        face.title.clone(),
-                    ),
-                    face.title,
-                    shown == Some(id),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_menu_sub_session(host, id, window, cx)
-                }))
-                .into_any_element(),
-            );
-        }
-        rows.push(
-            pressable(
-                menu_row(
-                    ("session-menu-new-subsession", host as usize),
-                    format!("session-menu-new-subsession-{host}"),
-                    icon("plus", 16.),
-                    "New Sub-session".to_owned(),
-                ),
-                "New Sub-session".to_owned(),
-                false,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.menu_chose(host);
-                this.new_sub_session(host, window, cx)
-            }))
-            .into_any_element(),
-        );
-        section(host, "subsessions", "Sub-sessions", rows)
     }
 
     fn menu_changes_section(&self, host: i64, cx: &mut Context<Self>) -> Option<AnyElement> {

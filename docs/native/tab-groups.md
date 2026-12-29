@@ -250,27 +250,39 @@ right, a panel with tabs of its own. Without the setting nothing here applies.
   background, also when that chat is not on screen, and an empty panel stays
   hidden until `browser_tab_show` shows the page. Neither takes the keyboard.
 - Deleting a chat, moving it to a window of its own and turning the setting
-  off give the panel's tabs back to the chat's group (`release_panel`). A chat
-  shown in a panel has no panel of its own.
+  off give the panel's tabs back to the chat's group (`release_panel`).
+- A chat is never a panel tab. A workspace saved while it could be one reopens
+  that chat as a background tab of its host chat's group, or as a tab of its
+  own when the host has none (`restore_panels`).
 
 ### Side menu (`shell/session_menu.rs`)
 
 The Session Menu button in a chat's group strip (only with the setting on)
-opens a column at the pane's right edge, per chat. It has its own column while
-the chat (and its panel) keep their minimum widths beside it; in a narrower
-pane it lies over them and closes when a row is chosen. Its sections show
-only what there is:
+opens a menu at the pane's right edge, per chat.
 
-- **Environment**: the project, the working folder (a click reveals it), the
-  branch and, in a worktree, the worktree.
+- **Where it sits.** While the chat (and its panel) keep their minimum widths
+  beside it, it is a column that is part of the pane: no fill of its own, only
+  a hairline. In a narrower pane it is a floating card over them, inset from
+  the pane's edges with the popover surface, and closes once a row opens
+  something or a row menu's item is chosen. It slides in and out like the
+  right panel, and not at all with reduced motion.
+
+Its sections show only what there is:
+
+- **Environment**: the project; the working folder, as its name and its parent
+  (a worktree has its own icon, the tooltip the full path); and the branch, or
+  `Detached` and the commit. The folder and branch rows open a menu:
+  - Folder: Reveal in Finder (or the platform's wording), Open Repository on
+    GitHub (GitLab, Bitbucket and so on, only with a web remote; never with the
+    remote's credentials), Copy Path, Open in Terminal and Open in editor.
+  - Branch: Copy Branch Name (Copy Commit Hash when detached) and Open in
+    Terminal.
+
+  They act on the chat's own folder, the worktree in a worktree chat. The
+  terminal opens where new terminals do (a tab or the dock).
 - **Outputs**: documents the chat wrote (Markdown, pages, images, PDF, text
   and data files among its edited files) and the visuals it showed. A document
   opens in the panel; a visual scrolls the chat to it.
-- **Browser**: the chat's open pages and New Page. A page that is a tab of a
-  group moves into the panel when chosen.
-- **Sub-sessions**: the chats started from this one (`started_by`, and an
-  orchestration's workers) and New Sub-session, which starts a chat in the
-  same checkout, records the link and opens it in the panel.
 - **Changes**: the totals of the chat's recorded edits (opens its review in
   the panel) and the pull request of its branch or the one it is linked to
   (opens in a page in the panel).
