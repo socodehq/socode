@@ -1738,6 +1738,103 @@ fn each_project_lists_its_sources_and_comes_back_to_the_one_it_showed(cx: &mut T
         .unwrap();
 }
 
+fn on_database(name: &str, kind: DbKind, database: &str) -> DataSource {
+    DataSource {
+        database: database.into(),
+        ..DataSource::new_of(kind, name)
+    }
+}
+
+#[test]
+fn a_tab_is_named_after_the_database_and_never_shows_a_connection_string() {
+    let prod = on_database("prod", DbKind::Postgres, "shop");
+    let preprod = on_database("preprod", DbKind::MongoDb, " shop ");
+    assert_eq!(source_title(&prod, std::slice::from_ref(&prod)), "shop");
+    let both = [prod, preprod];
+    assert_eq!(source_title(&both[0], &both), "prod · shop");
+    assert_eq!(source_title(&both[1], &both), "preprod · shop");
+    for (kind, database, title) in [
+        (
+            DbKind::Sqlite,
+            "/tmp/data/inventory.sqlite",
+            "inventory.sqlite",
+        ),
+        (DbKind::Postgres, "", "local"),
+        (DbKind::Redis, "0", "local"),
+        (
+            DbKind::Postgres,
+            "postgres://user:secret@db.example/shop",
+            "local",
+        ),
+        (DbKind::MongoDb, "user@host", "local"),
+    ] {
+        let source = on_database("local", kind, database);
+        let shown = source_title(&source, std::slice::from_ref(&source));
+        assert_eq!(shown, title);
+        assert!(!shown.contains("secret") && !shown.contains('@'));
+    }
+}
+
+#[gpui::test]
+fn the_tab_title_follows_the_selection_a_rename_and_a_restart(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    window
+        .update(cx, |view, _, cx| {
+            let title = |view: &DatabaseView| view.view_title(None);
+            assert_eq!(title(view), None);
+            let mut prod = on_database("prod", DbKind::Postgres, "shop");
+            view.save_source(prod.clone(), None, cx);
+            assert_eq!(title(view).as_deref(), Some("shop"));
+            let preprod = on_database("preprod", DbKind::Postgres, "shop");
+            view.save_source(preprod, None, cx);
+            assert_eq!(title(view).as_deref(), Some("preprod · shop"));
+            view.select_source(&prod.id, cx);
+            assert_eq!(title(view).as_deref(), Some("prod · shop"));
+            prod.name = "live".into();
+            view.save_source(prod, None, cx);
+            assert_eq!(title(view).as_deref(), Some("live · shop"));
+        })
+        .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let again = open(cx, dir.path());
+    again
+        .update(cx, |view, _, _| {
+            assert_eq!(view.view_title(None).as_deref(), Some("live · shop"));
+            assert!(view.nodes.is_empty(), "nothing was connected to");
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn another_projects_tab_is_named_as_if_it_were_shown(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = ("/work/a", "/work/b");
+    let window = open(cx, dir.path());
+    window
+        .update(cx, |view, _, cx| {
+            let shared = on_database("shared", DbKind::Postgres, "shop");
+            let mut mine = on_database("mine", DbKind::Postgres, "stock");
+            mine.projects = vec![a.into()];
+            view.save_source(shared.clone(), None, cx);
+            view.save_source(mine.clone(), None, cx);
+            let mut check = |view: &mut DatabaseView, project: &str, title: &str| {
+                assert_eq!(view.view_title(Some(project)).as_deref(), Some(title));
+                view.set_scope(Some(project.into()), Vec::new(), cx);
+                assert_eq!(view.view_title(Some(project)).as_deref(), Some(title));
+            };
+            check(view, a, "stock");
+            check(view, b, "shop");
+            check(view, a, "stock");
+            view.selected = Some(shared.id);
+            check(view, b, "shop");
+            view.selected_by_scope.insert(a.into(), mine.id);
+            check(view, a, "stock");
+        })
+        .unwrap();
+}
+
 #[gpui::test]
 fn a_new_source_in_a_project_belongs_to_it_and_the_dialog_switches_projects(
     cx: &mut TestAppContext,

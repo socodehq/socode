@@ -553,8 +553,46 @@ impl Shell {
                 }
             },
         ));
+        // The view notifies often; only a new title redraws the strips.
+        self.app_view_events.push(cx.observe(&view, |this, _, cx| {
+            let titles: Vec<_> = (this.workspace.view_panes.iter())
+                .filter(|(_, view)| **view == TitleTab::App(AppView::Database))
+                .map(|(pane, _)| this.database_tab_title(*pane, cx))
+                .collect();
+            if this.database_titles != titles {
+                this.database_titles = titles;
+                this.invalidate_chrome(cx);
+                this.schedule_detached_sync(cx);
+                cx.notify();
+            }
+        }));
         self.database = Some(view.clone());
         view
+    }
+
+    /// A Database tab is named after the data source its project shows.
+    pub(super) fn database_tab_title(&self, pane: i64, cx: &App) -> Option<String> {
+        let scope = self.project_app_scope(AppView::Database).then(|| {
+            (self.view_pane_project(pane)).unwrap_or_else(|| self.workspace.project.clone())
+        });
+        self.database
+            .as_ref()?
+            .read(cx)
+            .view_title(scope.as_deref())
+    }
+
+    /// Database tabs kept from the last run are named before they are opened.
+    pub(super) fn name_restored_database_tabs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = (self.workspace.view_panes.values())
+            .any(|view| *view == TitleTab::App(AppView::Database));
+        if open {
+            self.ensure_database(window, cx);
+            self.schedule_detached_sync(cx);
+        }
     }
 
     pub(super) fn open_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {

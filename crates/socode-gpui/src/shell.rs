@@ -936,6 +936,8 @@ pub(crate) struct Shell {
     pr_conflicts: Option<pr_conflicts::PrConflicts>,
     automations: Option<Entity<crate::automations::Automations>>,
     database: Option<Entity<crate::database::DatabaseView>>,
+    /// The Database tabs' titles as last drawn.
+    database_titles: Vec<Option<String>>,
     api: Option<Entity<crate::api::ApiView>>,
     redis: Option<Entity<crate::redis_view::RedisView>>,
     plugins: Option<Entity<crate::plugin_store::PluginsView>>,
@@ -1395,6 +1397,7 @@ impl Shell {
             pr_conflicts: None,
             automations: None,
             database: None,
+            database_titles: Vec::new(),
             api: None,
             redis: None,
             plugins: None,
@@ -8630,6 +8633,7 @@ impl Render for Shell {
             crate::browser::passwords::init(self.browser_passwords_dir(), cx);
             crate::browser::extensions::init(self.browser_data_dir(), cx);
             self.start_database_footer(window, cx);
+            self.name_restored_database_tabs(window, cx);
             self.follow_plugin_updates(cx);
             self.perf_detach(window, cx);
             #[cfg(feature = "selftest")]

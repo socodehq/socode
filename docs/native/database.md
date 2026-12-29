@@ -21,6 +21,11 @@ the top right and the result grid at the bottom right.
   database (a file that exists is never replaced), and there is no host, user,
   password or tunnel. Connecting never creates a file. An encrypted file does
   not open. Attached files show as schemas beside `main`.
+- The Database tab is named after the selected source's database (a SQLite
+  file's name), with the source's name in front when another source has a
+  database of that name (`prod · shop`). A source with no database to name
+  (Redis, a connection string) shows its own name, and with no data source
+  the tab reads **Database**.
 
 ## Consoles and results
 

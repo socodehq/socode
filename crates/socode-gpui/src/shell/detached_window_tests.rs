@@ -1154,6 +1154,75 @@ fn the_database_and_api_move_with_their_view_and_keyboard(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_database_tab_is_named_after_its_database_in_either_window(cx: &mut TestAppContext) {
+    use socode_core::db::{DataSource, DataSourceStore};
+    let (main, _, b) = setup(cx);
+    let dir = tool_dirs(main, cx);
+    let pane = tool(main, AppView::Database, cx);
+    let title = |main: Main, cx: &mut TestAppContext| {
+        main.update(cx, |shell, _, cx| shell.tab_face(pane, cx).unwrap().title)
+            .unwrap()
+    };
+    let keep = |database: &str, cx: &mut TestAppContext| {
+        let mut source = DataSource::new("prod");
+        source.database = database.into();
+        DataSourceStore::new(&dir.path().join("db"))
+            .save(&[source])
+            .unwrap();
+        main.update(cx, |shell, _, cx| {
+            let view = shell.database.clone().unwrap();
+            view.update(cx, |view, cx| view.reload_sources(cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    assert_eq!(title(main, cx), "Database");
+    keep("shop", cx);
+    assert_eq!(title(main, cx), "shop");
+
+    // After a restart, behind another tab.
+    let (store, saved, summaries, db) = main
+        .update(cx, |shell, w, cx| {
+            shell.open(b, w, cx);
+            shell.persist(cx);
+            (
+                shell.store.clone(),
+                shell.workspace.saved_json(),
+                shell.session_summaries.values().cloned().collect(),
+                shell.database_dir.clone(),
+            )
+        })
+        .unwrap();
+    let again = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| {
+                let project = "/work/monocode".into();
+                let mut shell = Shell::new(store, summaries, project, Some(saved), cx);
+                shell.database_dir = db;
+                shell
+            })
+        })
+        .unwrap()
+    });
+    cx.run_until_parked();
+    assert_eq!(title(again, cx), "shop");
+    again
+        .update(cx, |shell, w, _| {
+            assert_eq!(shell.workspace.active, Some(b));
+            w.remove_window();
+        })
+        .unwrap();
+
+    let window = detach(main, pane, cx);
+    keep("stock", cx);
+    window
+        .update(cx, |root, _, _| {
+            assert_eq!(root.snapshot.tabs[0].face.title, "stock")
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn opening_a_detached_database_turns_it_to_the_project_in_front(cx: &mut TestAppContext) {
     let (main, a, b) = setup(cx);
     let _dir = tool_dirs(main, cx);

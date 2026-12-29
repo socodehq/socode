@@ -797,6 +797,37 @@ fn title_of(name: Option<&str>, text: &str, id: u32) -> String {
     }
 }
 
+/// The database `source` opens, as a tab may show it: empty for one that
+/// looks like a connection string.
+fn database_label(source: &DataSource) -> &str {
+    let label = match source.kind {
+        DbKind::Sqlite => (std::path::Path::new(&source.database).file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or(""),
+        DbKind::Postgres | DbKind::MongoDb => source.database.trim(),
+        // Its database is an index.
+        DbKind::Redis => "",
+    };
+    if label.contains("://") || label.contains('@') {
+        return "";
+    }
+    label
+}
+
+/// What a Database tab is called: the source's database, behind the
+/// source's name when another source has a database of that name.
+fn source_title(source: &DataSource, all: &[DataSource]) -> String {
+    let label = database_label(source);
+    if label.is_empty() {
+        return source.name.clone();
+    }
+    let shared = (all.iter()).any(|s| s.id != source.id && database_label(s) == label);
+    if shared && source.name != label {
+        return format!("{} · {label}", source.name);
+    }
+    label.to_owned()
+}
+
 fn group_key(source: &str, schema: &str, table: &str, kind: GroupKind) -> String {
     format!("g:{source}/{schema}/{table}/{}", kind.label())
 }
@@ -1166,6 +1197,25 @@ impl DatabaseView {
         self.reselect_shown(cx);
         self.save_state();
         cx.notify();
+    }
+
+    /// The data source a tab of `scope` shows, as `set_scope` would pick it.
+    fn selected_in(&self, scope: Option<&str>) -> Option<&DataSource> {
+        if scope == self.scope.as_deref() {
+            return self.source(self.selected.as_deref()?);
+        }
+        let shown = |s: &&DataSource| scope.is_none_or(|project| s.in_project(project));
+        let remembered = scope.and_then(|project| self.selected_by_scope.get(project));
+        (remembered.and_then(|id| self.source(id)).filter(shown))
+            .or_else(|| self.source(self.selected.as_deref()?).filter(shown))
+            .or_else(|| self.sources.iter().find(shown))
+    }
+
+    /// A tab's title in `scope` (a project, with project tabs); `None` with
+    /// no data source to show.
+    pub(crate) fn view_title(&self, scope: Option<&str>) -> Option<String> {
+        let title = source_title(self.selected_in(scope)?, &self.sources);
+        (!title.is_empty()).then_some(title)
     }
 
     /// Reads the data sources again after another view (Redis) changed

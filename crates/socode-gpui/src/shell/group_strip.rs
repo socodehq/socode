@@ -269,7 +269,13 @@ impl Shell {
         if let Some(view) = self.workspace.view_panes.get(&id) {
             let (title, icon) = match view {
                 TitleTab::App(view) | TitleTab::ProjectApp { view, .. } => {
-                    (view.label().to_owned(), view.icon())
+                    let title = (*view == crate::workspace::AppView::Database)
+                        .then(|| self.database_tab_title(id, cx))
+                        .flatten();
+                    (
+                        title.unwrap_or_else(|| view.label().to_owned()),
+                        view.icon(),
+                    )
                 }
                 TitleTab::Search => ("Search".to_owned(), "search"),
                 TitleTab::Mono { .. } | TitleTab::Session(_) => ("Mono".to_owned(), "bot"),
