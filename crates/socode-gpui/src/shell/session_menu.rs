@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     explorer::{ENTRY_FONT_SIZE, ROW},
     review::ReviewTab,
-    right_panel::{DIFF_ADD, DIFF_DEL, format_integer, selection, stroke, tabular},
+    right_panel::{selection, stroke},
     theme::{content, icon, icon_button, section_label, tip},
 };
 use socode_core::{
@@ -43,14 +43,6 @@ enum Output {
         title: String,
         tooltip: String,
     },
-}
-
-struct MenuPr {
-    number: String,
-    url: String,
-    detail: Option<String>,
-    glyph: &'static str,
-    title: Option<String>,
 }
 
 fn output_kind(path: &str) -> Option<&'static str> {
@@ -312,42 +304,6 @@ impl Shell {
         }));
         outputs
     }
-
-    /// The branch's pull request while the Changes view reads this checkout,
-    /// else the one the session is linked to.
-    fn menu_pr(&self, host: i64, cx: &App) -> Option<MenuPr> {
-        let folder = self.session_working_copy(host, cx);
-        let branch_pr = (path_key(&self.git.read(cx).root) == path_key(folder))
-            .then(|| {
-                (self.right_panel.as_ref()).and_then(|panel| panel.read(cx).changes.read(cx).pr())
-            })
-            .flatten()
-            .filter(|pr| !pr.url.is_empty());
-        if let Some(pr) = branch_pr {
-            return Some(MenuPr {
-                number: format!("#{}", pr.number),
-                url: pr.url.clone(),
-                detail: Some(pr.state.clone()),
-                glyph: match pr.state.as_str() {
-                    "merged" => "git-merge",
-                    "closed" => "git-pull-request-closed",
-                    _ => "git-pull-request",
-                },
-                title: Some(pr.title.clone()),
-            });
-        }
-        let item = (self.session_metadata(host, cx).summary.work_item.as_ref())
-            .filter(|item| item.kind == "pr")?;
-        Some(MenuPr {
-            number: format!("#{}", item.number),
-            url: item.url.clone(),
-            detail: (item.repo.rsplit('/').next())
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned),
-            glyph: "git-pull-request",
-            title: None,
-        })
-    }
 }
 
 // ---- What a row does ----
@@ -469,25 +425,6 @@ impl Shell {
         let pane = self.create_browser_pane(host, url);
         self.workspace.add_to_panel(host, pane, true);
         self.open_panel_tab(pane, window, cx);
-    }
-
-    fn open_menu_changes(&mut self, host: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.sessions.get(&host) else {
-            return;
-        };
-        let cwd = view.read(cx).review.read(cx).session().1.to_owned();
-        self.menu_chose(host, cx);
-        self.focus_pane(host, window, cx);
-        self.open_review_tab(
-            ReviewTab::Session {
-                cwd,
-                session: host,
-                path: None,
-            },
-            OpenIn::default(),
-            window,
-            cx,
-        );
     }
 }
 
@@ -824,77 +761,6 @@ impl Shell {
             });
         }
         Some(self.folding_section(host, "outputs", "Outputs", rows, cx))
-    }
-
-    fn menu_changes_section(&self, host: i64, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let totals =
-            (self.sessions.get(&host)).and_then(|view| view.read(cx).review.read(cx).totals());
-        let pr = self.menu_pr(host, cx);
-        let mut rows = Vec::new();
-        if let Some((files, additions, deletions)) = totals {
-            let label = if files == 1 {
-                "1 file".to_owned()
-            } else {
-                format!("{files} files")
-            };
-            let stats = div()
-                .flex_shrink_0()
-                .flex()
-                .gap(px(6.))
-                .text_size(px(12.))
-                .font_features(tabular())
-                .child(
-                    div()
-                        .text_color(rgb(DIFF_ADD))
-                        .child(format!("+{}", format_integer(additions))),
-                )
-                .child(
-                    div()
-                        .text_color(rgb(DIFF_DEL))
-                        .child(format!("-{}", format_integer(deletions))),
-                );
-            rows.push(
-                pressable(
-                    menu_row(
-                        ("session-menu-files", host as usize),
-                        format!("session-menu-files-{host}"),
-                        icon("file-diff", 16.),
-                        label.clone(),
-                    ),
-                    format!("Review {label}"),
-                    false,
-                )
-                .child(stats)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.open_menu_changes(host, window, cx)
-                    }),
-                )
-                .into_any_element(),
-            );
-        }
-        if let Some(pr) = pr {
-            let url = pr.url;
-            rows.push(
-                pressable(
-                    menu_row(
-                        ("session-menu-pr", host as usize),
-                        format!("session-menu-pr-{host}"),
-                        icon(pr.glyph, 16.),
-                        pr.number.clone(),
-                    ),
-                    format!("Open PR {}", pr.number),
-                    false,
-                )
-                .children(pr.detail.map(row_detail))
-                .when_some(pr.title, |d, title| d.tooltip(tip(title)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_menu_url(host, url.clone(), window, cx)
-                }))
-                .into_any_element(),
-            );
-        }
-        (!rows.is_empty()).then(|| section(host, "changes", section_label("Changes"), rows))
     }
 }
 

@@ -299,11 +299,18 @@ Its sections show only what there is:
   artifacts it published: a finished `Artifact` tool call that names a file
   and answers `Published … at` a claude.ai artifact link. A document or an
   artifact opens in the panel; a visual scrolls the chat to it.
-- **Changes**: the totals of the chat's recorded edits (opens its review in
-  the panel) and the pull request of its branch or the one it is linked to
-  (opens in a page in the panel).
+- **Changes** (`shell/session_changes.rs`): what the chat's own checkout
+  holds that its base does not (the working tree, untracked files included,
+  against the merge base with the default branch; on the default branch,
+  against the last commit; the tooltip says which), opening the app's Changes
+  view for that checkout. Then the pull requests of its branch, the one the
+  chat is linked to and those it opened, each with its lines, how its checks
+  ended (a failing count opens the checks page) and a menu to open or copy
+  it. They are read off the main thread, only while the menu is drawn: when
+  it opens, after a turn, and once a minute. Without `gh`, a login or a
+  GitHub remote there are simply none.
 
-Outputs folds under its header, remembered per chat
+Outputs and Changes fold under their headers, remembered per chat
 (`SessionPanel::folded`).
 
 ## Closing and keys

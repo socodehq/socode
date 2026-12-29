@@ -7,7 +7,7 @@ mod pr_meta;
 mod ui;
 pub(crate) use avatar::image as avatar_image;
 pub(crate) use pr_meta::RevealPr;
-pub(crate) use ui::{label_badge, relative_time};
+pub(crate) use ui::{label_badge, relative_time, state_color};
 
 use crate::{
     diff_view::{DiffEvent, DiffView},

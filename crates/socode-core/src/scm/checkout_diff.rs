@@ -128,7 +128,7 @@ pub fn checkout_diff(cwd: &Path, base: Option<&str>) -> Result<CheckoutDiff, Str
 }
 
 /// The commit `base` and `HEAD` last share.
-fn merge_base(root: &Path, base: &str) -> Result<String, String> {
+pub(super) fn merge_base(root: &Path, base: &str) -> Result<String, String> {
     if base.is_empty() || base.starts_with('-') || base.contains(['\0', '\n']) {
         return Err(format!("\"{base}\" is not a branch or commit"));
     }

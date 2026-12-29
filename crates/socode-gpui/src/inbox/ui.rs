@@ -242,7 +242,11 @@ fn provider_mark(provider: &str) -> gpui::Svg {
     icon(path, 14.).text_color(color)
 }
 fn status_color(item: &Item) -> Hsla {
-    match item.status() {
+    state_color(item.status())
+}
+/// The colour of an [`Item::status`].
+pub(crate) fn state_color(status: &str) -> Hsla {
+    match status {
         "Merged" => rgb(0xa78bfa).into(),
         "Closed" => rgb(0xf87171).into(),
         "Draft" => content(0.4),

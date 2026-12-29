@@ -8,6 +8,7 @@ pub use avatar::png as avatar_png;
 mod commits;
 pub use commits::{pr_checkout, pr_merge_base, pr_merge_cleanup, PrCommit, PrMerge};
 mod github;
+pub(crate) use github::{github_pr_check_from_row, GitHubStatusCheckRow};
 pub mod gitlab;
 pub mod jira;
 pub mod linear;

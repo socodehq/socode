@@ -351,7 +351,7 @@ pub(crate) fn github_enterprise_authenticated(root: &Path) -> bool {
 }
 
 /// The remotes of `root` that are GitHub repositories, main remote first.
-fn github_remotes(root: &Path) -> Result<Vec<(String, RemoteUrl)>, String> {
+pub(super) fn github_remotes(root: &Path) -> Result<Vec<(String, RemoteUrl)>, String> {
     let mut other_hosts = Vec::new();
     let mut remotes = Vec::new();
     for (name, url) in remote_urls(root) {
@@ -390,7 +390,7 @@ pub(super) fn gh_host_args<'a>(host: &'a str, args: &[&'a str]) -> (Vec<&'a str>
     }
 }
 
-fn gh_host_output(
+pub(super) fn gh_host_output(
     root: &Path,
     host: &str,
     args: &[&str],
@@ -413,7 +413,7 @@ fn gh_host_output(
     ))
 }
 
-fn gh_host(root: &Path, host: &str, args: &[&str]) -> Result<String, String> {
+pub(super) fn gh_host(root: &Path, host: &str, args: &[&str]) -> Result<String, String> {
     let (output, args, applied) = gh_host_output(root, host, args)?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if output.status.success() {
@@ -514,7 +514,12 @@ fn graphql(root: &Path, host: &str, query: &str, variables: Value) -> Result<Gql
     })
 }
 
-fn graphql_strict(root: &Path, host: &str, query: &str, variables: Value) -> Result<Value, String> {
+pub(super) fn graphql_strict(
+    root: &Path,
+    host: &str,
+    query: &str,
+    variables: Value,
+) -> Result<Value, String> {
     graphql(root, host, query, variables)?.strict()
 }
 

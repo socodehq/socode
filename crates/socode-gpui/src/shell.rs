@@ -107,6 +107,7 @@ mod resume_session;
 mod scratches_tests;
 mod search;
 mod session_agent_rows;
+mod session_changes;
 mod session_close;
 mod session_filters;
 mod session_folders;
@@ -571,6 +572,9 @@ pub(crate) enum MenuTarget {
     SessionMemory(i64),
     /// Its Remote Control row, for the session's link.
     SessionRemote(i64),
+    /// The `...` of a pull request it lists, by the chat and the place in
+    /// the list.
+    SessionPull(i64, usize),
     /// A mode button of the bar (docs/native/modes.md).
     Mode(crate::modes::AppMode),
     /// A tab of Browser mode's sidebar, by its pane.
@@ -1076,6 +1080,10 @@ pub(crate) struct Shell {
     menu_slides: HashMap<i64, session_menu::MenuSlide>,
     /// What the side menus' Memory rows found, by chat.
     agent_memory: HashMap<i64, session_agent_rows::AgentMemory>,
+    /// What the side menus' Changes sections last read, by chat.
+    session_changes: HashMap<i64, session_changes::SessionChanges>,
+    /// Where they read it from; a fake in tests.
+    changes_host: Arc<dyn session_changes::ChangesHost>,
     pane_bounds: AnchorSlot,
     /// The visible Mono's view, a drop target for tabs and panes.
     pane_drag: Option<PaneDrag>,
@@ -1509,6 +1517,8 @@ impl Shell {
             panel_scrolls: HashMap::new(),
             menu_slides: HashMap::new(),
             agent_memory: HashMap::new(),
+            session_changes: HashMap::new(),
+            changes_host: session_changes::default_host(),
             pane_bounds: AnchorSlot::default(),
             pane_drag: None,
             drag_ghost: cx.new(|_| Default::default()),
@@ -6261,23 +6271,26 @@ impl Shell {
                                 this.invalidate_chrome(cx);
                                 return;
                             }
-                            this.ensure_right_panel(window, cx);
-                            let panel = this.right_panel.clone().unwrap();
-                            let previous = panel.read(cx).tab();
-                            let changes = crate::right_panel::RightTab::Changes;
-                            if previous != changes {
-                                this.corner_reveal =
-                                    Some(crate::project_tabs::TabReveal::new(changes, previous));
-                            }
-                            panel.update(cx, |panel, cx| panel.select(changes, cx));
-                            this.set_right_panel_open(true, window, cx);
-                            panel.update(cx, |panel, cx| panel.focus_pane(window, cx));
-                            this.invalidate_chrome(cx);
-                            cx.notify();
+                            this.show_changes(window, cx);
                         }))
                 })
                 .into_any_element()
         })
+    }
+    /// Opens the right panel on its Changes tab.
+    fn show_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_right_panel(window, cx);
+        let panel = self.right_panel.clone().unwrap();
+        let previous = panel.read(cx).tab();
+        let changes = crate::right_panel::RightTab::Changes;
+        if previous != changes {
+            self.corner_reveal = Some(crate::project_tabs::TabReveal::new(changes, previous));
+        }
+        panel.update(cx, |panel, cx| panel.select(changes, cx));
+        self.set_right_panel_open(true, window, cx);
+        panel.update(cx, |panel, cx| panel.focus_pane(window, cx));
+        self.invalidate_chrome(cx);
+        cx.notify();
     }
     fn file_search_button(&self, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         let label = if cfg!(target_os = "macos") {
@@ -6668,6 +6681,7 @@ impl Shell {
             MenuTarget::SessionBranch(host) => self.session_branch_menu(*host, cx),
             MenuTarget::SessionMemory(host) => self.session_memory_menu(*host),
             MenuTarget::SessionRemote(host) => self.session_remote_menu(*host, cx),
+            MenuTarget::SessionPull(host, at) => self.session_pull_menu(*host, *at),
             MenuTarget::Mode(mode) => self.mode_menu(*mode),
             MenuTarget::BrowseTab(pane) => self.browse_tab_menu(*pane, cx),
             MenuTarget::BrowseSidebar => self.browse_sidebar_menu(),
@@ -7091,6 +7105,9 @@ impl Shell {
             }
             MenuTarget::SessionRemote(host) => {
                 self.run_session_remote_menu(host, action, window, cx)
+            }
+            MenuTarget::SessionPull(host, at) => {
+                self.run_session_pull_menu(host, at, action, window, cx)
             }
             MenuTarget::Mode(mode) => self.run_mode_menu(mode, action, window, cx),
             MenuTarget::BrowseTab(pane) => self.run_browse_tab_menu(pane, action, window, cx),
@@ -9036,6 +9053,7 @@ impl Render for Shell {
             None => full,
         };
         self.advance_menu_slides(window);
+        self.expire_closed_changes();
         let right_shown = self.right_panel_shown(cx);
         self.right_drawn = if right_shown { right_width } else { 0. };
         let poll_git = self.window_active && !self.mono_active(cx);

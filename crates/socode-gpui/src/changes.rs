@@ -985,9 +985,6 @@ impl Changes {
         true
     }
 
-    pub(crate) fn pr(&self) -> Option<&Pr> {
-        self.pr.as_ref()
-    }
     #[cfg(test)]
     pub(crate) fn branch_picker_open(&self) -> bool {
         self.branch_picker.is_some()
