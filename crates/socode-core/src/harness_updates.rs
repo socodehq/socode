@@ -1,5 +1,6 @@
 //! Launch-only harness update detection. All I/O runs on a worker; installation
-//! occurs only when the user chooses Update. Nothing is persisted.
+//! occurs only when the user chooses Update. Nothing is persisted here; the app
+//! remembers the versions an updater could not deliver.
 use crate::{
     catalog, cli,
     provider::{self, Kind},
@@ -21,23 +22,24 @@ pub struct Update {
     pub installed: String,
     pub latest: String,
 }
-/// Where a harness's latest version comes from. Neither kind installs anything.
+/// Where a harness's latest version comes from. No kind installs anything.
 enum Feed {
-    /// The npm registry's `latest`, or a plain-text version.
-    Url(String),
+    /// A package on the npm registry.
+    Npm(&'static str),
+    /// A file that holds only the version.
+    Text(&'static str),
     /// The CLI's own check and what its line naming a newer version says: it
     /// alone knows the release its channel and kind of install would get.
     Check(&'static [&'static str], &'static str),
 }
 fn feed(kind: Kind) -> Option<Feed> {
-    let npm = |package: &str| Feed::Url(format!("https://registry.npmjs.org/{package}/latest"));
     Some(match kind {
-        Kind::Claude => npm("@anthropic-ai/claude-code"),
-        Kind::Codex => npm("@openai/codex"),
-        Kind::OpenCode => npm("opencode-ai"),
-        Kind::Pi => npm("@earendil-works/pi-coding-agent"),
+        Kind::Claude => Feed::Npm("@anthropic-ai/claude-code"),
+        Kind::Codex => Feed::Npm("@openai/codex"),
+        Kind::OpenCode => Feed::Npm("opencode-ai"),
+        Kind::Pi => Feed::Npm("@earendil-works/pi-coding-agent"),
         // The file fx's own updater reads.
-        Kind::Fx => Feed::Url("https://releases.fx.sh/latest.txt".into()),
+        Kind::Fx => Feed::Text("https://releases.fx.sh/latest.txt"),
         Kind::Omp => Feed::Check(&["update", "--check"], "New version available"),
         Kind::Hermes => Feed::Check(&["update", "--check"], "release available"),
         _ => return None,
@@ -78,40 +80,69 @@ fn installed(kind: Kind) -> Result<String, String> {
     let output = run(kind, &["--version"], Duration::from_secs(10))?;
     parse_version(&output).ok_or("CLI returned no version".into())
 }
-/// The version a feed's answer names: npm's JSON or plain text.
-fn published(text: &str) -> Option<String> {
-    let json = serde_json::from_str::<serde_json::Value>(text).ok();
-    parse_version(
-        json.as_ref()
-            .and_then(|body| body["version"].as_str())
-            .unwrap_or(text),
-    )
+/// `text` when it is a version and nothing else.
+fn exact_version(text: &str) -> Option<String> {
+    parse_version(text).filter(|version| version == text)
+}
+fn npm_version(text: &str) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_str(text).ok()?;
+    exact_version(body["version"].as_str()?)
+}
+fn text_version(text: &str) -> Option<String> {
+    let text = text.trim();
+    exact_version(text.strip_prefix('v').unwrap_or(text))
+}
+fn npm_url(package: &str, tag: &str) -> String {
+    format!("https://registry.npmjs.org/{package}/{tag}")
+}
+/// The npm tag of the release channel `claude update` follows, from the text
+/// of Claude Code's user settings.
+fn claude_channel(settings: &str) -> &'static str {
+    let settings: serde_json::Value = serde_json::from_str(settings).unwrap_or_default();
+    match settings["autoUpdatesChannel"].as_str() {
+        Some("stable") => "stable",
+        _ => "latest",
+    }
+}
+fn claude_settings() -> Option<String> {
+    let home = crate::accounts::Profile::default()
+        .home(Kind::Claude)
+        .ok()?;
+    std::fs::read_to_string(home.join("settings.json")).ok()
 }
 /// The newer version a CLI's check offers, on its line that says `marker`.
 fn offered(output: &str, marker: &str) -> Option<String> {
     let line = output.lines().find(|line| line.contains(marker))?;
     parse_version(line)
 }
+fn fetch(url: &str) -> Result<String, String> {
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .get(url)
+        .set("User-Agent", "SOCode")
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|e| e.to_string())?
+        .into_string()
+        .map_err(|e| e.to_string())
+}
 fn latest_version(kind: Kind, installed: &str) -> Result<String, String> {
-    match feed(kind).ok_or("No update feed for harness")? {
-        Feed::Url(url) => {
-            let text = ureq::AgentBuilder::new()
-                .timeout(Duration::from_secs(10))
-                .build()
-                .get(&url)
-                .set("User-Agent", "SOCode")
-                .set("Accept", "application/json")
-                .call()
-                .map_err(|e| e.to_string())?
-                .into_string()
-                .map_err(|e| e.to_string())?;
-            published(&text).ok_or("Update feed returned no version".into())
+    let version = match feed(kind).ok_or("No update feed for harness")? {
+        Feed::Npm(package) => {
+            let tag = match kind {
+                Kind::Claude => claude_channel(&claude_settings().unwrap_or_default()),
+                _ => "latest",
+            };
+            npm_version(&fetch(&npm_url(package, tag))?)
         }
+        Feed::Text(url) => text_version(&fetch(url)?),
         Feed::Check(args, marker) => {
             let output = run(kind, args, Duration::from_secs(30))?;
-            Ok(offered(&output, marker).unwrap_or_else(|| installed.to_owned()))
+            Some(offered(&output, marker).unwrap_or_else(|| installed.to_owned()))
         }
-    }
+    };
+    version.ok_or("Update feed returned no version".into())
 }
 /// Hidden and unresolved providers are excluded; failures are only logged.
 pub fn find_updates(hidden: &[String]) -> Vec<Update> {
@@ -142,9 +173,14 @@ pub fn find_updates(hidden: &[String]) -> Vec<Update> {
             .collect()
     })
 }
+/// `now` when it is newer than `before`.
+fn risen(before: &str, now: String) -> Option<String> {
+    compare_versions(&now, before).is_gt().then_some(now)
+}
 /// Use exactly the resolved CLI's own updater, then verify its actual version
-/// before reporting success (exit status alone is insufficient).
-pub fn run_update(update: &Update) -> Result<String, String> {
+/// before reporting success (exit status alone is insufficient). `None`: the
+/// updater was content, but this install has no newer version.
+pub fn run_update(update: &Update) -> Result<Option<String>, String> {
     let args = updater(update.harness).ok_or("No updater for harness")?;
     // Hermes first lets its gateways' running turns finish, for up to half an hour.
     let minutes = if update.harness == Kind::Hermes {
@@ -159,10 +195,15 @@ pub fn run_update(update: &Update) -> Result<String, String> {
             .unwrap_or("Update failed")
             .to_owned()
     })?;
-    let version = installed(update.harness).unwrap_or_else(|_| update.installed.clone());
-    if compare_versions(&version, &update.latest).is_lt() {
-        return Err(format!("Still on {version} after updating."));
-    }
+    let Some(version) = risen(&update.installed, installed(update.harness)?) else {
+        eprintln!(
+            "{} updater kept {}, not {}",
+            update.harness.label(),
+            update.installed,
+            update.latest
+        );
+        return Ok(None);
+    };
     catalog::invalidate_all(update.harness);
     // Claude reloads its catalog lazily for the account in use. Probing the
     // default account here would start a cold CLI on an account that may not
@@ -173,7 +214,7 @@ pub fn run_update(update: &Update) -> Result<String, String> {
             eprintln!("{} models after update: {error}", update.harness.label());
         }
     }
-    Ok(version)
+    Ok(Some(version))
 }
 
 #[cfg(test)]
@@ -195,11 +236,68 @@ mod tests {
     }
 
     #[test]
-    fn feeds_answer_json_or_plain_text() {
-        let npm = r#"{"name":"@anthropic-ai/claude-code","version":"2.1.358"}"#;
-        assert_eq!(published(npm).as_deref(), Some("2.1.358"));
-        assert_eq!(published("v0.0.21\n").as_deref(), Some("0.0.21"));
-        assert_eq!(published(r#"{"error":"not_found"}"#), None);
+    fn npm_answers_with_a_version_string() {
+        for (text, version) in [
+            (
+                r#"{"name":"@anthropic-ai/claude-code","version":"2.1.358"}"#,
+                Some("2.1.358"),
+            ),
+            (r#"{"error":"version 9.9.9 not found"}"#, None),
+            (r#"{"version":"1.2.3-beta.1"}"#, None),
+            (r#"{"version":"v1.2.3"}"#, None),
+            (r#"{"version":123}"#, None),
+            (r#""1.2.3""#, None),
+            ("1.2.3", None),
+            ("<html>1.2.3</html>", None),
+            ("", None),
+        ] {
+            assert_eq!(npm_version(text).as_deref(), version, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_text_feed_holds_only_the_version() {
+        for (text, version) in [
+            ("v0.0.21\n", Some("0.0.21")),
+            ("0.0.21", Some("0.0.21")),
+            ("1.2.3-beta.1", None),
+            ("version 9.9.9 not found", None),
+            ("<html>1.2.3</html>", None),
+            ("", None),
+        ] {
+            assert_eq!(text_version(text).as_deref(), version, "{text}");
+        }
+    }
+
+    #[test]
+    fn claude_follows_its_release_channel() {
+        for (settings, tag) in [
+            (r#"{"autoUpdatesChannel":"stable"}"#, "stable"),
+            (r#"{"autoUpdatesChannel":"latest"}"#, "latest"),
+            (r#"{"autoUpdatesChannel":"Stable"}"#, "latest"),
+            (r#"{"autoUpdatesChannel":true}"#, "latest"),
+            (r#"{"model":"opus"}"#, "latest"),
+            (r#"{"autoUpdatesChannel":"stable""#, "latest"),
+            ("", "latest"),
+        ] {
+            assert_eq!(claude_channel(settings), tag, "{settings}");
+        }
+        assert_eq!(
+            npm_url("@anthropic-ai/claude-code", "stable"),
+            "https://registry.npmjs.org/@anthropic-ai/claude-code/stable"
+        );
+    }
+
+    #[test]
+    fn an_update_counts_once_the_version_rises() {
+        for (now, risen_to) in [
+            ("2.1.358", Some("2.1.358")),
+            ("2.1.355", Some("2.1.355")),
+            ("2.1.352", None),
+            ("2.1.351", None),
+        ] {
+            assert_eq!(risen("2.1.352", now.into()).as_deref(), risen_to, "{now}");
+        }
     }
 
     #[test]

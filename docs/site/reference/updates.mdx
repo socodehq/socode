@@ -65,6 +65,15 @@ update available**, with the version you have and the new one. Choose
 The card shows the update running and then the new version. If it fails, the
 card says why and offers **Retry**.
 
+You can close the card while an update runs. The update goes on, the footer
+shows it, and the card comes back with the result. Hermes Agent first waits for
+its running turns to finish, which can take up to half an hour.
+
+Claude Code follows its own release channel: on `stable`, only a newer stable
+version is offered. Sometimes an agent's updater has nothing newer for the way
+it was installed, for example with Homebrew. The card then says **No newer
+Claude Code for this install**, and that version is not offered again.
+
 When several agents have updates, one card lists them, each with its own
 **Later** and **Update**. An update that runs does not hold up the others. To
 update them together, click the footer's updates and choose **Update all**.

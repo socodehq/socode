@@ -70,6 +70,7 @@ impl State {
                 HarnessUpdates::new(
                     prefs.check_harness_updates,
                     prefs.hidden_providers.clone(),
+                    prefs.harness_updates_unavailable.clone(),
                     cx,
                 )
             }),
@@ -171,6 +172,12 @@ impl Shell {
                         }
                     }
                     this.sync_settings(cx);
+                }
+                if let HarnessUpdatesEvent::Unavailable(kind, latest) = event {
+                    (this.workspace.preferences.harness_updates_unavailable)
+                        .insert(kind.id().into(), latest.clone());
+                    this.sync_settings(cx);
+                    this.persist(cx);
                 }
                 this.harness_updates_changed(cx);
             },
@@ -1562,6 +1569,28 @@ mod tests {
             .update(visual, |shell, _, cx| {
                 assert!(shell.error.is_none());
                 assert!(!shell.notification_state.file_error.read(cx).is_visible());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_version_an_updater_cannot_deliver_is_kept(cx: &mut TestAppContext) {
+        let (window, _, _) = crate::shell::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.notification_state.harness.update(cx, |_, cx| {
+                    cx.emit(HarnessUpdatesEvent::Unavailable(
+                        Kind::Claude,
+                        "2.1.358".into(),
+                    ))
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                let kept = &shell.workspace.preferences.harness_updates_unavailable;
+                assert_eq!(kept.get("claude").map(String::as_str), Some("2.1.358"));
             })
             .unwrap();
     }

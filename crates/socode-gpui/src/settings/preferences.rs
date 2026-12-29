@@ -2,7 +2,7 @@
 //! app's (`settings.ts`, `appearance.ts`, `displayPrefs.ts`, `sounds.ts`).
 use serde::{Deserialize, Serialize};
 use socode_core::provider::Kind;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -41,6 +41,9 @@ pub(crate) struct Preferences {
     /// the data folder for `socode_core::telemetry`.
     pub share_usage_counts: bool,
     pub check_harness_updates: bool,
+    /// By harness, the version its updater could not deliver to this install:
+    /// not offered again.
+    pub harness_updates_unavailable: BTreeMap<String, String>,
     /// The terminal's text size in points.
     pub terminal_font_size: u32,
     /// Lines of history each new terminal keeps above the screen.
@@ -262,6 +265,7 @@ impl Default for Preferences {
             action_opens_terminal: true,
             share_usage_counts: true,
             check_harness_updates: true,
+            harness_updates_unavailable: BTreeMap::new(),
             terminal_font_size: 13,
             terminal_scrollback: 2000,
             terminal_copy_on_select: false,

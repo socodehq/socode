@@ -268,6 +268,10 @@ pub(crate) fn run_tint(tint: RunTint) -> Hsla {
     };
     rgb(if is_light() { light } else { dark }).into()
 }
+/// Small error text, readable on a card in either theme.
+pub(crate) fn error_text() -> Hsla {
+    rgb(if is_light() { 0xbe123c } else { 0xfda4af }).into()
+}
 pub(crate) fn content(alpha: f32) -> Hsla {
     let mut color: Hsla = TOKENS.with(|t| {
         t.borrow()
@@ -808,6 +812,16 @@ mod composer_tests {
         assert_eq!(composer_blur(), 0.);
         assert_eq!(composer_border(false), content(0.1));
         assert_eq!(composer_border(true), content(0.2));
+    }
+
+    #[test]
+    fn error_text_is_dark_on_light_and_light_on_dark() {
+        let mut preferences = crate::settings::Preferences::default();
+        configure(&preferences, false);
+        assert!(error_text().l > 0.7);
+        preferences.theme = "light".into();
+        configure(&preferences, false);
+        assert!(error_text().l < 0.5);
     }
 
     #[test]

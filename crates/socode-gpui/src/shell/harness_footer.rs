@@ -7,7 +7,7 @@
 //! the offer after its Later.
 use super::*;
 use crate::app_update::{FooterRow, FooterState};
-use crate::notifications::harness_updates::{MODELS_HINT, MODELS_REFRESHED, RowView};
+use crate::notifications::harness_updates::{MODELS_HINT, MODELS_REFRESHED, NO_NEWER, RowView};
 use plugins_footer::PluginState;
 
 const WARNING: u32 = 0xfbbf24;
@@ -88,6 +88,7 @@ impl Shell {
                     RowView::Updated(version) => action
                         .description(format!("✓ Updated to {version}"))
                         .disabled(true),
+                    RowView::Unavailable => action.description(NO_NEWER).disabled(true),
                     RowView::Failed(error) => action
                         .value(versions)
                         .description(format!("Failed: {error} · Click to retry")),
@@ -205,8 +206,12 @@ impl Shell {
             .count()
             + plugins.iter().filter(|p| p.state.waits()).count()
             + usize::from(app.is_some() && !app_busy);
+        let updated = rows.iter().any(|(_, r)| matches!(r, RowView::Updated(_)))
+            || plugins.iter().any(|p| p.state == PluginState::Updated);
         let label: SharedString = if busy {
             "Updating…".into()
+        } else if waiting == 0 && !updated {
+            "Up to date".into()
         } else if waiting == 0 {
             "Updated".into()
         } else if waiting == 1 {
