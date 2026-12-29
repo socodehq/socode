@@ -205,6 +205,76 @@ when it differs. `DetachedRoot` must never read `Shell` while drawing: GPUI
 would then redraw every window whenever the shell changes. Only the visible tab
 is drawn, and only on change (`scripts/perf/README.md`, `SOCODE_PERF_DETACH`).
 
+## Session panel (`shell/session_panel.rs`)
+
+With **Settings → Chat → Open in a side panel** on (`session_side_panel`, off
+by default) a chat's pane splits in two: the chat on the left and, on the
+right, a panel with tabs of its own. Without the setting nothing here applies.
+
+- **What opens there.** A file, diff, commit or browser page opened while a
+  chat is the focused pane (a link in an answer, a tool row, the Changes
+  card's Review, the Explorer, a new browser page) becomes a tab of that
+  chat's panel instead of a tab of a group (`Shell::panel_host`, asked by
+  `place_new_tab` and `open_review_tab`). An open that names a group (a
+  strip's `+`, a drop, Reopen Closed Tab) and anything opened while a file,
+  terminal or page is the focused pane go where they always did. Terminals,
+  the emulator, Monos and the app views stay tabs of groups. Opening
+  something that is already a tab of a group shows that tab; a file open in
+  another chat's panel comes over to this one.
+- **One panel per chat.** `Workspace::session_panels` keeps, by chat, the
+  panel's tabs, the one shown, its share of the pane's width, whether it is
+  hidden or expanded, its preview tab and whether the side menu is open. A
+  panel is a third place a tab can be, after the main layout and a detached
+  window: `tab_of` answers for neither, `panel_of` names the chat, and
+  `is_open` and `open_sessions` count all three. Showing another chat in the
+  group shows that chat's panel; closing a chat's tab keeps its panel for the
+  next time it opens. The panels are saved with the workspace and restored
+  (`restore_panels` drops tabs that are gone or open elsewhere).
+- **The strip.** Tabs with icon, title (`Shell::tab_face`) and close; the
+  preview tab in italics, kept by a double click. `+` offers New Browser Page
+  and Open File…. At the right: Move to Tab (the shown tab becomes a tab of
+  the chat's group), Expand Panel / Restore Panel (the panel takes the whole
+  pane) and Hide Panel. A hidden panel with tabs puts a Show Panel button in
+  the group's strip.
+- **Widths.** The divider drags; a double click on it restores the default
+  share. The chat keeps at least 360 points and the panel 320. In a pane
+  without room for both, the panel covers the chat until it is hidden;
+  writing to the chat from elsewhere (Add to Chat, a composer focus) brings
+  the chat back.
+- **Focus.** The chat stays the active pane (`Workspace::active`) while its
+  panel is used; `Shell::panel_focus` says the keyboard is in the panel, and
+  `Shell::focused_pane` gives the tab that has it. ⌘W closes the panel's tab
+  then, an unsaved file asks as in a group, and the page and editor keys
+  (address, find, zoom, save) reach the panel's tab.
+- **Agents.** A page an agent opens joins its own chat's panel in the
+  background, also when that chat is not on screen, and an empty panel stays
+  hidden until `browser_tab_show` shows the page. Neither takes the keyboard.
+- Deleting a chat, moving it to a window of its own and turning the setting
+  off give the panel's tabs back to the chat's group (`release_panel`). A chat
+  shown in a panel has no panel of its own.
+
+### Side menu (`shell/session_menu.rs`)
+
+The Session Menu button in a chat's group strip (only with the setting on)
+opens a column at the pane's right edge, per chat. It has its own column while
+the chat (and its panel) keep their minimum widths beside it; in a narrower
+pane it lies over them and closes when a row is chosen. Its sections show
+only what there is:
+
+- **Environment**: the project, the working folder (a click reveals it), the
+  branch and, in a worktree, the worktree.
+- **Outputs**: documents the chat wrote (Markdown, pages, images, PDF, text
+  and data files among its edited files) and the visuals it showed. A document
+  opens in the panel; a visual scrolls the chat to it.
+- **Browser**: the chat's open pages and New Page. A page that is a tab of a
+  group moves into the panel when chosen.
+- **Sub-sessions**: the chats started from this one (`started_by`, and an
+  orchestration's workers) and New Sub-session, which starts a chat in the
+  same checkout, records the link and opens it in the panel.
+- **Changes**: the totals of the chat's recorded edits (opens its review in
+  the panel) and the pull request of its branch or the one it is linked to
+  (opens in a page in the panel).
+
 ## Closing and keys
 
 | Key | Action |
