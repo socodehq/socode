@@ -203,6 +203,7 @@ impl Shell {
                     this.finish_close_pane(pane, window, cx);
                 }
                 this.workspace.remove_detached(pane);
+                this.workspace.remove_from_panel(pane);
                 if let Some(review) = this.reviews.remove(&pane) {
                     review.update(cx, |r, cx| r.cache_closed(cx));
                 }

@@ -523,6 +523,7 @@ impl Shell {
             cx.notify();
             return;
         }
+        self.release_panel(id, cx);
         // What it opened stays with another chat of the folder it leaves.
         if !self.hand_over_panes(id, window, cx) {
             return;

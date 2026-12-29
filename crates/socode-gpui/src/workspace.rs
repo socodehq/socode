@@ -2227,7 +2227,6 @@ impl Workspace {
     }
     /// Moves `id` from wherever it is to the end of `host`'s panel. `show`
     /// brings it on screen; without it an empty panel stays hidden.
-    #[allow(dead_code)]
     pub fn add_to_panel(&mut self, host: i64, id: i64, show: bool) -> bool {
         if id == host || !self.fits_panel(id) || self.panel_of(host).is_some() {
             return false;
@@ -2247,7 +2246,6 @@ impl Workspace {
         true
     }
     /// Makes `id` its panel's shown tab, and the panel visible.
-    #[allow(dead_code)]
     pub fn show_in_panel(&mut self, id: i64) -> bool {
         let mut panels = self.session_panels.values_mut();
         let Some(panel) = panels.find(|panel| panel.tabs.contains(&id)) else {

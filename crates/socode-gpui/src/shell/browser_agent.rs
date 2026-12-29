@@ -154,11 +154,12 @@ impl Shell {
         !self.settings_fill_window()
             && (self.workspace.active_tab())
                 .is_some_and(|tab| self.workspace.layout(tab).contains(pane))
+            || (!self.settings_fill_window() && self.panel_tabs_shown().contains(&pane))
     }
 
     /// A page an agent session opens: a tab in the group of the
-    /// session's chat if it is open, else in the focused group, in the
-    /// background. `isolated` gives it a throwaway profile.
+    /// session's chat if it is open, else in the focused group, or in the
+    /// session's panel where chats have one, in the background. `isolated` gives it a throwaway profile.
     #[cfg(test)]
     pub(super) fn open_agent_browser_page(
         &mut self,
@@ -185,6 +186,13 @@ impl Shell {
             state.opened_by = Some(session);
             state.ephemeral = isolated.then(ephemeral_profile_name);
             state.project = project;
+        }
+        if let Some(host) = self.agent_panel_host(session, cx) {
+            self.workspace.add_to_panel(host, pane, false);
+            self.browser_page(pane, cx);
+            self.persist(cx);
+            cx.notify();
+            return pane;
         }
         let active = self.workspace.active;
         let chat = self.workspace.tab_of(session).map(|_| session);
@@ -227,6 +235,9 @@ impl Shell {
         if self.workspace.show_detached_tab(pane) {
             self.persist(cx);
             cx.notify();
+            return;
+        }
+        if self.show_agent_panel_page(pane, window, cx) {
             return;
         }
         let before = self.workspace.active;

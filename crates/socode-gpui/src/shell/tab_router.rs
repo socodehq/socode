@@ -204,6 +204,18 @@ impl Shell {
             return false;
         };
         let editor = self.workspace.review_owners.contains_key(&id);
+        let page = self.workspace.browser_panes.contains_key(&id);
+        if (editor || page)
+            && let Some(host) = self.panel_host(&scope, how, cx)
+            && self.workspace.add_to_panel(host, id, true)
+        {
+            if how.preview
+                && let Some(panel) = self.workspace.session_panels.get_mut(&host)
+            {
+                panel.preview = Some(id);
+            }
+            return true;
+        }
         let spot = match self.spot(&scope, editor, how, cx) {
             Spot::Group(visible) if how.group.is_none() && self.page_splits(id, visible) => {
                 Spot::Beside(visible)
@@ -256,7 +268,11 @@ impl Shell {
         if self.reveal_detached(id, cx) {
             return;
         }
-        if self.workspace.tab_of(id).is_some() {
+        if self.workspace.panel_of(id).is_some() {
+            if !how.preview {
+                self.keep_preview(id, cx);
+            }
+        } else if self.workspace.tab_of(id).is_some() {
             if !how.preview {
                 self.keep_preview(id, cx);
             }
@@ -276,7 +292,10 @@ impl Shell {
 
     /// A preview opened for real, edited or double-clicked stays open.
     pub(super) fn keep_preview(&mut self, id: i64, cx: &mut Context<Self>) {
-        if self.workspace.preview_of_group(id) == Some(id) {
+        let panel = (self.workspace.session_panels.values_mut())
+            .find(|panel| panel.preview == Some(id))
+            .map(|panel| panel.preview = None);
+        if panel.is_some() || self.workspace.preview_of_group(id) == Some(id) {
             self.workspace.set_preview(id, None);
             if let Some(review) = self.reviews.get(&id) {
                 review.update(cx, |r, _| r.keep_preview());
@@ -308,7 +327,7 @@ impl Shell {
     }
 
     /// The pane `open_review_tab` just showed `tab` in: a detached window's,
-    /// else the main window's active one.
+    /// else the main window's focused one.
     pub(super) fn opened_review(
         &mut self,
         tab: &ReviewTab,
@@ -352,6 +371,7 @@ impl Shell {
         let Some(scope) = self.pane_scope(owner, cx) else {
             return;
         };
+        let host = self.panel_host(&scope, how, cx);
         if let Some(pane) = self.review_pane_showing(&tab, &scope, cx) {
             if let Some(review) = self.review_for(pane, cx) {
                 review.update(cx, |r, cx| r.open_file(tab, !how.preview, cx));
@@ -362,6 +382,16 @@ impl Shell {
             if self.reveal_detached(pane, cx) {
                 return;
             }
+            let panel = self.workspace.panel_of(pane);
+            if panel.is_some() && how.group.is_some() {
+                self.keep_preview(pane, cx);
+                self.workspace.remove_from_panel(pane);
+            } else if let Some(host) = host.filter(|host| panel.is_some_and(|p| p != *host)) {
+                // Another chat's file comes over, and its comments go here.
+                self.keep_preview(pane, cx);
+                self.workspace.add_to_panel(host, pane, true);
+                self.workspace.review_owners.insert(pane, host);
+            }
             if self.workspace.tab_of(pane).is_some() {
                 self.flash_tab(pane);
             } else {
@@ -370,9 +400,15 @@ impl Shell {
             self.open_file_pane(pane, window, cx);
             return;
         }
+        let preview = match host {
+            Some(host) => (self.workspace.session_panels.get(&host)).and_then(|p| p.preview),
+            None => match self.spot(&scope, true, how, cx) {
+                Spot::Group(visible) => self.workspace.preview_of_group(visible),
+                _ => None,
+            },
+        };
         if how.preview
-            && let Spot::Group(visible) = self.spot(&scope, true, how, cx)
-            && let Some(preview) = self.workspace.preview_of_group(visible)
+            && let Some(preview) = preview
             && let Some(review) = self.review_for(preview, cx)
             && !review.read(cx).unsaved_files(cx)
         {

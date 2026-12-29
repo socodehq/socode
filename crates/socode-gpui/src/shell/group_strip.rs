@@ -473,7 +473,13 @@ impl Shell {
             })
             .sum();
         let pin = Self::pinned_tab_width();
+        let show_panel = self.show_panel_button(visible, cx);
         let avail = (width
+            - if show_panel.is_some() {
+                STRIP_BUTTON
+            } else {
+                0.
+            }
             - lead
             - trail
             - STRIP_PAD
@@ -726,6 +732,7 @@ impl Shell {
             .when(!add_inline, |d| {
                 d.child(self.strip_button(visible, false, cx))
             })
+            .children(show_panel)
             .child(self.strip_button(visible, true, cx).mr(px(STRIP_TRAIL)))
             .when(trail > 0., |d| {
                 d.child(titlebar_drag_area().w(px(trail)).flex_shrink_0())
@@ -1084,6 +1091,10 @@ impl Shell {
         if self.workspace.review_owners.contains_key(&id)
             && let Some(review) = self.review_for(id, cx)
         {
+            // It asks about unsaved edits in its own pane.
+            if review.read(cx).unsaved_files(cx) {
+                self.open_panel_tab(id, window, cx);
+            }
             review.update(cx, |r, cx| r.close_active(cx));
             return;
         }

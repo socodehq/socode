@@ -28,7 +28,7 @@ impl Shell {
             cx.propagate();
             return;
         }
-        let Some(id) = self.workspace.active else {
+        let Some(id) = self.focused_pane() else {
             cx.propagate();
             return;
         };

@@ -207,7 +207,7 @@ impl Shell {
         }
         // A sleeping project's tabs wait in the main window.
         for path in &paths {
-            self.return_to_main(self.detached_of_project(path), cx);
+            self.return_to_main(self.detached_of_project(path), None, cx);
         }
         let now = socode_core::time::now_ms();
         for path in &paths {
