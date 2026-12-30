@@ -336,9 +336,6 @@ pub(crate) struct Everywhere {
     /// Whether the File mask checkbox is ticked; the text in `mask` is the
     /// sole source of truth for which patterns apply.
     mask_on: bool,
-    /// Guard while updating `mask` from code so `input::Changed` does not
-    /// trigger a second search or loop.
-    setting_mask: bool,
     /// Languages present in the searched projects, most files first.
     language_counts: Vec<(&'static Language, usize)>,
     language_anchor: AnchorSlot,
@@ -482,9 +479,6 @@ impl Everywhere {
                 }
             }),
             cx.subscribe(&mask, |this, _, _: &input::Changed, cx| {
-                if this.setting_mask {
-                    return;
-                }
                 if !this.mask_on && !this.mask.read(cx).content.trim().is_empty() {
                     this.mask_on = true;
                 }
@@ -511,7 +505,6 @@ impl Everywhere {
             tab,
             flags: ContentFlags::default(),
             mask_on: false,
-            setting_mask: false,
             language_counts: Vec::new(),
             language_anchor: AnchorSlot::default(),
             language_menu_surface: AnchorSlot::default(),
@@ -577,12 +570,6 @@ impl Everywhere {
         }
         let text = self.mask.read(cx).content.trim();
         (!text.is_empty()).then(|| text.to_owned())
-    }
-
-    fn set_mask_text(&mut self, text: String, cx: &mut Context<Self>) {
-        self.setting_mask = true;
-        self.mask.update(cx, |input, cx| input.set_text(text, cx));
-        self.setting_mask = false;
     }
 
     fn toggle_mask(&mut self, cx: &mut Context<Self>) {
@@ -685,19 +672,12 @@ impl Everywhere {
 
     fn pick_language(&mut self, id: &str, cx: &mut Context<Self>) {
         if id == "all" {
-            if self.mask.read(cx).content.is_empty() && !self.mask_on {
+            if self.mask.read(cx).content.is_empty() {
                 return;
             }
-            let was_active = self.active_mask(cx).is_some();
-            if !self.mask.read(cx).content.is_empty() {
-                self.set_mask_text(String::new(), cx);
-            }
-            self.sync_language_menu(cx);
-            if was_active {
-                self.refresh(cx);
-            } else {
-                cx.notify();
-            }
+            // `set_text` emits `input::Changed`, whose subscription syncs the menu and searches once.
+            self.mask
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
             return;
         }
         let Some(language) = languages::by_id(id) else {
@@ -711,9 +691,9 @@ impl Everywhere {
             self.mask_on = true;
             languages::add_language_to_mask(language, &current)
         };
-        self.set_mask_text(next, cx);
-        self.sync_language_menu(cx);
-        self.refresh(cx);
+        // `set_text` always emits `input::Changed` (even when `next == current`),
+        // so the subscription syncs the menu and starts exactly one search.
+        self.mask.update(cx, |input, cx| input.set_text(next, cx));
     }
 
     /// Reads the project's files into memory while the query is typed, so
@@ -1667,6 +1647,10 @@ impl Everywhere {
         self.pick(ix, cx)
     }
     #[cfg(test)]
+    pub(crate) fn search_generation(&self) -> u64 {
+        self.generation
+    }
+    #[cfg(test)]
     pub(crate) fn mask_enabled(&self) -> bool {
         self.mask_on
     }
@@ -2205,7 +2189,7 @@ impl Everywhere {
             .into_any_element()
     }
 
-    fn content_options_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn content_options_bar(&self, wide: bool, cx: &mut Context<Self>) -> AnyElement {
         let toggle = |id: &'static str,
                       glyph: &'static str,
                       label: &'static str,
@@ -2290,7 +2274,7 @@ impl Everywhere {
                     .child(div().flex_1().min_w_0().child(self.include.clone())),
             )
             .child(self.file_mask_toggle(cx))
-            .child(self.file_mask_field(cx))
+            .child(self.file_mask_field(wide, cx))
             .into_any_element()
     }
 
@@ -2307,12 +2291,13 @@ impl Everywhere {
         .into_any_element()
     }
 
-    fn file_mask_field(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn file_mask_field(&self, wide: bool, cx: &mut Context<Self>) -> AnyElement {
         let open = self.language_menu.is_some();
+        let has_text = !self.mask.read(cx).content.is_empty();
         div()
             .id("everywhere-mask-box")
             .debug_selector(|| "everywhere-mask-box".into())
-            .w(px(170.))
+            .w(px(if wide { 240. } else { 170. }))
             .flex_shrink(1.)
             .min_w_0()
             .h(px(26.))
@@ -2330,7 +2315,7 @@ impl Everywhere {
                     .debug_selector(|| "everywhere-mask-field".into())
                     .flex_1()
                     .min_w_0()
-                    .when(!self.mask_on, |d| d.opacity(0.5))
+                    .when(!self.mask_on && has_text, |d| d.opacity(0.5))
                     .child(self.mask.clone()),
             )
             .child(
@@ -2626,7 +2611,7 @@ impl Render for Everywhere {
             )
             .child(self.tabs(&query, tab, cx))
             .when(tab == Tab::Content, |d| {
-                d.child(self.content_options_bar(cx))
+                d.child(self.content_options_bar(wide, cx))
             })
             .child(
                 div()

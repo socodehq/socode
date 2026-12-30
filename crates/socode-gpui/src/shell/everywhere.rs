@@ -1457,9 +1457,9 @@ mod tests {
         assert!(mask_box.right() <= card.right(), "{mask_box:?} vs {card:?}");
         assert!(mask_field.size.width >= px(110.), "{mask_field:?}");
 
-        // Typing in the mask field ticks the checkbox and filters by file name only.
+        // Typing in the mask field with real key input ticks the checkbox and filters by file name only.
         window
-            .update(visual, |shell, _, cx| {
+            .update(visual, |shell, w, cx| {
                 let mask = shell
                     .everywhere
                     .as_ref()
@@ -1468,9 +1468,10 @@ mod tests {
                     .read(cx)
                     .mask
                     .clone();
-                mask.update(cx, |input, cx| input.set_text("*js".into(), cx));
+                w.focus(&mask.focus_handle(cx), cx);
             })
             .unwrap();
+        visual.simulate_input("*js");
         wait_for(
             visual,
             window,
@@ -1488,7 +1489,18 @@ mod tests {
             })
             .unwrap();
 
-        // Unticking the checkbox searches all files while keeping the mask text.
+        // Unticking the checkbox starts exactly one search, finds all files, and keeps the mask text.
+        let gen_before = window
+            .update(visual, |shell, _, cx| {
+                shell
+                    .everywhere
+                    .as_ref()
+                    .unwrap()
+                    .view
+                    .read(cx)
+                    .search_generation()
+            })
+            .unwrap();
         let toggle = visual.debug_bounds("everywhere-mask-toggle").unwrap();
         visual.simulate_click(toggle.center(), Default::default());
         wait_for(
@@ -1503,12 +1515,14 @@ mod tests {
         window
             .update(visual, |shell, _, cx| {
                 let view = shell.everywhere.as_ref().unwrap().view.read(cx);
+                assert_eq!(view.search_generation(), gen_before + 1);
                 assert_eq!(view.mask_text(cx), "*js");
             })
             .unwrap();
 
         // While checkbox is off, set hand-written + JS text, open chevron: "All files" is ticked,
-        // JavaScript is shown unticked; picking JavaScript ticks checkbox and keeps patterns (no removal).
+        // JavaScript is shown unticked; picking JavaScript ticks checkbox, keeps patterns (no removal),
+        // and starts exactly one search even though the text itself does not change.
         window
             .update(visual, |shell, _, cx| {
                 let mask = shell
@@ -1524,6 +1538,7 @@ mod tests {
                 });
             })
             .unwrap();
+        visual.run_until_parked();
         // Uncheck again so we test picking a language while the checkbox is off.
         let toggle = visual.debug_bounds("everywhere-mask-toggle").unwrap();
         visual.simulate_click(toggle.center(), Default::default());
@@ -1532,7 +1547,7 @@ mod tests {
         let chevron = visual.debug_bounds("everywhere-mask-chevron").unwrap();
         visual.simulate_click(chevron.center(), Default::default());
         visual.run_until_parked();
-        window
+        let gen_before = window
             .update(visual, |shell, _, cx| {
                 let view = shell.everywhere.as_ref().unwrap().view.read(cx);
                 assert!(!view.mask_enabled());
@@ -1544,6 +1559,7 @@ mod tests {
                 };
                 assert!(checked("all"), "All files ticked when checkbox is off");
                 assert!(!checked("javascript"), "JS unticked while checkbox is off");
+                view.search_generation()
             })
             .unwrap();
 
@@ -1561,12 +1577,24 @@ mod tests {
         window
             .update(visual, |shell, _, cx| {
                 let view = shell.everywhere.as_ref().unwrap().view.read(cx);
+                assert_eq!(view.search_generation(), gen_before + 1);
                 assert!(view.language_menu().is_some(), "menu stays open");
                 assert_eq!(view.mask_text(cx), "*.custom, *.js, *.jsx, *.mjs, *.cjs");
             })
             .unwrap();
 
-        // Unpicking JavaScript removes only its patterns and keeps hand-written `*.custom`.
+        // Unpicking JavaScript removes only its patterns, keeps hand-written `*.custom`, and starts one search.
+        let gen_before = window
+            .update(visual, |shell, _, cx| {
+                shell
+                    .everywhere
+                    .as_ref()
+                    .unwrap()
+                    .view
+                    .read(cx)
+                    .search_generation()
+            })
+            .unwrap();
         let js_row = visual.debug_bounds("menu-action-javascript").unwrap();
         visual.simulate_click(js_row.center(), Default::default());
         wait_for(
@@ -1578,6 +1606,12 @@ mod tests {
             },
             "unpicking JS leaves hand-written *.custom",
         );
+        window
+            .update(visual, |shell, _, cx| {
+                let view = shell.everywhere.as_ref().unwrap().view.read(cx);
+                assert_eq!(view.search_generation(), gen_before + 1);
+            })
+            .unwrap();
 
         // C and C++ share `*.h`: picking both, unpicking C keeps `*.h` for C++.
         let c_row = visual.debug_bounds("menu-action-c").unwrap();
@@ -1650,10 +1684,22 @@ mod tests {
             "shortened empty text naming long mask",
         );
 
-        // "All files" clears the mask text and restores all 12 matches.
+        // "All files" clears the mask text, starts exactly one search, and restores all 12 matches.
         window
             .update(visual, |shell, _, cx| {
                 shell.set_everywhere_query("needle".into(), cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let gen_before = window
+            .update(visual, |shell, _, cx| {
+                shell
+                    .everywhere
+                    .as_ref()
+                    .unwrap()
+                    .view
+                    .read(cx)
+                    .search_generation()
             })
             .unwrap();
         let all_row = visual.debug_bounds("menu-action-all").unwrap();
@@ -1667,6 +1713,12 @@ mod tests {
             },
             "All files clears mask text and returns all 12 matches",
         );
+        window
+            .update(visual, |shell, _, cx| {
+                let view = shell.everywhere.as_ref().unwrap().view.read(cx);
+                assert_eq!(view.search_generation(), gen_before + 1);
+            })
+            .unwrap();
 
         // A second click on the chevron closes the list while the dialog stays open.
         let chevron = visual.debug_bounds("everywhere-mask-chevron").unwrap();
@@ -1680,7 +1732,55 @@ mod tests {
                     .expect("second click on chevron must keep dialog open");
                 let view = open.view.read(cx);
                 assert!(view.language_menu().is_none(), "list closed");
-                assert!(view.input.focus_handle(cx).is_focused(w), "focus returned");
+                assert!(
+                    view.mask.focus_handle(cx).is_focused(w),
+                    "focus returned to mask field"
+                );
+            })
+            .unwrap();
+
+        // Down and Enter in the mask field move in and open the filtered results.
+        window
+            .update(visual, |shell, w, cx| {
+                let mask = shell
+                    .everywhere
+                    .as_ref()
+                    .unwrap()
+                    .view
+                    .read(cx)
+                    .mask
+                    .clone();
+                w.focus(&mask.focus_handle(cx), cx);
+            })
+            .unwrap();
+        visual.simulate_input("*js");
+        wait_for(
+            visual,
+            window,
+            |shell, cx| {
+                shell
+                    .everywhere
+                    .as_ref()
+                    .unwrap()
+                    .view
+                    .read(cx)
+                    .row_labels()
+                    .len()
+                    == 2
+            },
+            "filtered to app.js and lib.mjs before Down+Enter",
+        );
+        visual.simulate_keystrokes("down");
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.everywhere.is_none(), "Enter opened the result");
+                let opened = &shell.workspace.recent_files[&cwd][0];
+                assert!(
+                    opened.ends_with("web/lib.mjs"),
+                    "Down moved from app.js to lib.mjs, opened {opened}"
+                );
             })
             .unwrap();
     }
