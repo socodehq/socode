@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use super::file_cache;
+use super::languages::{self, Language};
 const MAX_MATCHES: usize = 500;
 /// The most characters of a matching line kept as its preview.
 pub(crate) const PREVIEW_CHARS: usize = 240;
@@ -63,6 +64,9 @@ pub struct SearchOptions {
     pub regex: bool,
     pub include: Option<String>,
     pub exclude: Option<String>,
+    /// Language ids ([`super::languages::LANGUAGES`]) to search; empty searches all.
+    #[serde(default)]
+    pub languages: Vec<String>,
     #[serde(default)]
     pub search_id: String,
     /// Search the files `.gitignore` hides too (dependency and build folders
@@ -398,7 +402,7 @@ fn walk_search(
     threads: usize,
 ) -> Result<SearchResult, String> {
     let matcher = build_matcher(options, query)?;
-    let filters = PathFilters::new(&options.include, &options.exclude)?;
+    let filters = PathFilters::new(&options.include, &options.exclude, &options.languages)?;
 
     let found = Mutex::new(Vec::new());
     let full = AtomicBool::new(false);
@@ -856,7 +860,8 @@ fn run_replace(
                 if !crate::files::is_indexable_root(root) {
                     continue;
                 }
-                let filters = PathFilters::new(&options.include, &options.exclude)?;
+                let filters =
+                    PathFilters::new(&options.include, &options.exclude, &options.languages)?;
                 let (ctx, filters, seen, first_error) = (&ctx, &filters, &seen, &first_error);
                 walker_with_limit(root, options.include_ignored, filters.exclude.clone(), None)
                     .threads(search_threads())
@@ -957,13 +962,25 @@ fn glob_tokens(value: &Option<String>) -> Vec<String> {
 struct PathFilters {
     include: Option<Gitignore>,
     exclude: Option<Gitignore>,
+    languages: Option<Vec<&'static Language>>,
 }
 
 impl PathFilters {
-    fn new(include: &Option<String>, exclude: &Option<String>) -> Result<Self, String> {
+    fn new(
+        include: &Option<String>,
+        exclude: &Option<String>,
+        languages: &[String],
+    ) -> Result<Self, String> {
+        let languages = (!languages.is_empty()).then(|| {
+            languages
+                .iter()
+                .filter_map(|id| languages::by_id(id))
+                .collect()
+        });
         Ok(Self {
             include: glob_set(include)?,
             exclude: glob_set(exclude)?,
+            languages,
         })
     }
 
@@ -974,7 +991,12 @@ impl PathFilters {
                 .matched_path_or_any_parents(relative, false)
                 .is_ignore()
         };
-        self.include.as_ref().is_none_or(matches) && !self.exclude.as_ref().is_some_and(matches)
+        self.include.as_ref().is_none_or(matches)
+            && !self.exclude.as_ref().is_some_and(matches)
+            && self
+                .languages
+                .as_ref()
+                .is_none_or(|langs| langs.iter().any(|lang| lang.matches_path(relative)))
     }
 }
 
@@ -1013,6 +1035,7 @@ mod tests {
             regex: false,
             include: None,
             exclude: None,
+            languages: Vec::new(),
             search_id: String::new(),
             include_ignored: false,
         }
@@ -1790,5 +1813,108 @@ mod tests {
         let limited = search_file(root, &big, &root_options(root, "needle"), &cancel).unwrap();
         assert_eq!(limited.matches.len(), MAX_MATCHES);
         assert!(limited.truncated);
+    }
+
+    #[test]
+    fn language_filters_match_case_insensitively_combine_with_globs_and_respect_ignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet"]);
+        let write = |relative: &str| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "zzneedle\n").unwrap();
+        };
+        std::fs::write(root.join(".gitignore"), "ignored.py\n").unwrap();
+        for file in [
+            "src/app.js",
+            "src/App.JSX",
+            "src/util.mjs",
+            "src/lib.cjs",
+            "src/main.py",
+            "src/types.PYI",
+            "src/gui.pyw",
+            "ignored.py",
+            "other/script.py",
+            "src/skip.py",
+            "src/main.rs",
+            "Dockerfile",
+            "notes.unknown",
+        ] {
+            write(file);
+        }
+        let found = |languages: &[&str], include: Option<&str>, exclude: Option<&str>| {
+            let mut found: Vec<String> = search_project(
+                root,
+                &SearchOptions {
+                    include: include.map(str::to_owned),
+                    exclude: exclude.map(str::to_owned),
+                    languages: languages.iter().map(|s| (*s).to_owned()).collect(),
+                    ..options("zzneedle")
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .matches
+            .into_iter()
+            .map(|m| m.relative)
+            .collect();
+            found.sort();
+            found
+        };
+
+        // Empty languages searches everything not ignored, matching today's results.
+        let all = found(&[], None, None);
+        assert_eq!(
+            all,
+            [
+                "Dockerfile",
+                "notes.unknown",
+                "other/script.py",
+                "src/App.JSX",
+                "src/app.js",
+                "src/gui.pyw",
+                "src/lib.cjs",
+                "src/main.py",
+                "src/main.rs",
+                "src/skip.py",
+                "src/types.PYI",
+                "src/util.mjs",
+            ]
+        );
+
+        // Two languages are alternatives, case-insensitive, and ignored files stay out.
+        assert_eq!(
+            found(&["javascript", "python"], None, None),
+            [
+                "other/script.py",
+                "src/App.JSX",
+                "src/app.js",
+                "src/gui.pyw",
+                "src/lib.cjs",
+                "src/main.py",
+                "src/skip.py",
+                "src/types.PYI",
+                "src/util.mjs",
+            ]
+        );
+
+        // Language combines with include and exclude.
+        assert_eq!(
+            found(&["python"], Some("src"), Some("src/skip.py")),
+            ["src/gui.pyw", "src/main.py", "src/types.PYI"]
+        );
+
+        // Dockerfile by name.
+        assert_eq!(found(&["dockerfile"], None, None), ["Dockerfile"]);
+
+        // Only unknown language ids match no file; a known id alongside an unknown still matches.
+        assert!(found(&["nonexistent"], None, None).is_empty());
+        assert_eq!(found(&["rust", "nonexistent"], None, None), ["src/main.rs"]);
+
+        // Deserializing SearchOptions without `languages` defaults to empty.
+        let parsed: SearchOptions =
+            serde_json::from_str(r#"{"cwd":"/tmp","query":"needle"}"#).unwrap();
+        assert!(parsed.languages.is_empty());
     }
 }

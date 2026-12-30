@@ -2,6 +2,7 @@
 //! matches, stable identities, and the same per-scope ordering and limits.
 pub mod fast;
 mod file_cache;
+pub mod languages;
 pub mod project;
 use crate::{files::ProjectFile, store::Session, transcript::Row};
 use std::{
