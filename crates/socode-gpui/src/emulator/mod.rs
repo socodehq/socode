@@ -752,6 +752,7 @@ impl EmulatorView {
             device,
             platform: None,
             origin: AttachOrigin::User,
+            session: None,
             show: true,
         };
         cx.spawn(async move |this, cx| {

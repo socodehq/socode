@@ -204,9 +204,7 @@ impl Shell {
             return false;
         };
         let editor = self.workspace.review_owners.contains_key(&id);
-        let page = self.workspace.browser_panes.contains_key(&id);
-        if (editor || page)
-            && let Some(host) = self.panel_host(&scope, how, cx)
+        if let Some(host) = self.panel_host(&scope, how, cx)
             && self.workspace.add_to_panel(host, id, true)
         {
             if how.preview

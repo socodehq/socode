@@ -383,7 +383,11 @@ pub fn run_with(
     if !enabled {
         return error(EmulatorError::disabled());
     }
-    dispatch(hub, &scope.worktree, tool, arguments).unwrap_or_else(error)
+    let answer = match tool {
+        EMULATOR_ATTACH => attach(hub, scope, arguments),
+        _ => dispatch(hub, &scope.worktree, tool, arguments),
+    };
+    answer.unwrap_or_else(error)
 }
 
 fn need(has: bool, what: &str, target: &Target) -> Result<(), EmulatorError> {
@@ -402,6 +406,29 @@ fn count_nodes(nodes: &[AxNode]) -> (usize, bool) {
         let (inner, inner_cut) = count_nodes(&node.children);
         (count + 1 + inner, cut || node.truncated || inner_cut)
     })
+}
+
+fn attach(
+    hub: &dyn EmulatorHubApi,
+    scope: &Scope,
+    arguments: &Value,
+) -> Result<ToolOutput, EmulatorError> {
+    let args: AttachArgs = parse_args(EMULATOR_ATTACH, arguments)?;
+    let outcome = hub.attach(AttachRequest {
+        worktree: scope.worktree.clone(),
+        device: args.device,
+        platform: args.platform,
+        origin: AttachOrigin::Agent,
+        session: Some(scope.session),
+        show: args.show,
+    })?;
+    match outcome {
+        AttachOutcome::Attached(attached) => Ok(answer(&AttachAnswer::from(attached))),
+        AttachOutcome::SelectionRequired { .. } => Err(EmulatorError::new(
+            ErrorCode::DeviceNotFound,
+            "No device could be chosen; pick one from emulator_devices and pass it as device.",
+        )),
+    }
 }
 
 fn dispatch(
@@ -490,23 +517,6 @@ fn dispatch(
                     shared_with: view.shared_with,
                 }),
             }))
-        }
-        EMULATOR_ATTACH => {
-            let args: AttachArgs = parse_args(tool, arguments)?;
-            let outcome = hub.attach(AttachRequest {
-                worktree: worktree.to_path_buf(),
-                device: args.device,
-                platform: args.platform,
-                origin: AttachOrigin::Agent,
-                show: args.show,
-            })?;
-            match outcome {
-                AttachOutcome::Attached(attached) => Ok(answer(&AttachAnswer::from(attached))),
-                AttachOutcome::SelectionRequired { .. } => Err(EmulatorError::new(
-                    ErrorCode::DeviceNotFound,
-                    "No device could be chosen; pick one from emulator_devices and pass it as device.",
-                )),
-            }
         }
         EMULATOR_SCREENSHOT => {
             let args: ScreenshotArgs = parse_args(tool, arguments)?;

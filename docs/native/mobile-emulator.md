@@ -12,6 +12,13 @@ the command palette. The emulator opens as a pane to the right of the
 conversation; the first time, it asks which device to use. Each worktree has
 at most one active device, and its emulator tab belongs to that worktree.
 
+**In a chat's side panel.** With **Settings → Chat → Open in a side panel** on,
+an emulator opened from a chat, by you or by its agent, is a tab of that chat's
+panel ([tab-groups.md](tab-groups.md)). Chats that share a worktree share its
+one emulator: it is shown where it is already open. **Move to Tab** in the
+panel makes it a tab of the group. The chat's side menu lists it while it is
+open.
+
 **The device picker** lists iOS Simulators and Android virtual devices
 (AVDs) and devices connected over USB or Wi-Fi, grouped into the devices you
 used, the others, and those that cannot run (a missing runtime). Picking one
@@ -133,8 +140,8 @@ device down: **Disconnect device** lets it go.
   is none.
 - **When opening**: last used device, ask every time, or a specific device
   (**Default device**).
-- **Open emulator in**: a pane beside the conversation (default) or a
-  separate window.
+- **Open emulator in**: a pane beside the conversation (default), which is the
+  chat's side panel where that is on, or a separate window.
 - The agent tools and example prompts to try.
 
 ## Agents
@@ -149,7 +156,7 @@ on any tool must name that device or the call fails with
 | --- | --- |
 | `emulator_devices` | Every device with its state, whether this or other worktrees use it, and what is missing to set each platform up. |
 | `emulator_status` | This worktree's session: device and its kind, live or not, orientation, screen size, user control, Device Hub, sharing, a recording in progress; for a physical iPhone, what `devicectl` says (model, connection, Developer Mode, locked). |
-| `emulator_attach` | Boot if needed, start the stream, open the tab in the background (`show` brings it forward). Without `device`: the worktree's live device, the default device, a booted iPhone, any booted device, any device; `platform` limits the choice. |
+| `emulator_attach` | Boot if needed, start the stream, open the tab in the background (`show` brings it forward; in a chat's side panel neither takes the keyboard). Without `device`: the worktree's live device, the default device, a booted iPhone, any booted device, any device; `platform` limits the choice. |
 | `emulator_screenshot` | A JPEG of the live frame. |
 | `emulator_ax` | The accessibility tree: roles, labels, values, ids, frames. |
 | `emulator_tap` | A tap; `hold_ms` makes it a long press. |

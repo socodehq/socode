@@ -1,7 +1,8 @@
 //! Mobile emulator panes (task.md B6–B8, B15). One emulator per scope
 //! (project and worktree: the device is the worktree's), opened by New
 //! Mobile Emulator (⌘⌥⇧E) or by an agent's attach. By default it is a tab
-//! split right of the conversation, as in Orca; with the setting
+//! split right of the conversation, as in Orca, or a tab of the chat's side
+//! panel where chats have one (`session_panel.rs`); with the setting
 //! "Separate window", or "Move to Separate Window" on the tab, the same
 //! view shows in a window of its own and its pane entry stays without a
 //! tab. Closing the last one of a worktree tells the hub, which lets the
@@ -42,7 +43,7 @@ impl Shell {
     }
 
     /// The emulator pane of `worktree` in this window, if any.
-    fn emulator_pane_of(&self, worktree: &Path, cx: &App) -> Option<i64> {
+    pub(super) fn emulator_pane_of(&self, worktree: &Path, cx: &App) -> Option<i64> {
         let mut panes: Vec<i64> = self.workspace.emulator_panes.keys().copied().collect();
         panes.sort_unstable_by(|a, b| b.cmp(a));
         panes
@@ -50,14 +51,21 @@ impl Shell {
             .find(|pane| self.emulator_pane_worktree(*pane, cx).as_deref() == Some(worktree))
     }
 
+    fn works_in(&self, id: i64, worktree: &Path, cx: &App) -> bool {
+        self.session_summaries.contains_key(&id)
+            && emulator_bridge::worktree_key(Path::new(self.session_working_copy(id, cx)))
+                == worktree
+    }
+
     /// A session of this window working in `worktree`, preferring the one
-    /// in front.
-    fn emulator_owner_in(&self, worktree: &Path, cx: &App) -> Option<i64> {
-        let in_worktree = |id: i64| {
-            self.session_summaries.contains_key(&id)
-                && emulator_bridge::worktree_key(Path::new(self.session_working_copy(id, cx)))
-                    == worktree
-        };
+    /// in front; never `leaving`, which is being deleted.
+    pub(super) fn emulator_owner_in(
+        &self,
+        worktree: &Path,
+        leaving: Option<i64>,
+        cx: &App,
+    ) -> Option<i64> {
+        let in_worktree = |id: i64| Some(id) != leaving && self.works_in(id, worktree, cx);
         (self.terminal_owner().filter(|id| in_worktree(*id)))
             .or_else(|| self.order.iter().copied().find(|id| in_worktree(*id)))
             .or_else(|| {
@@ -236,14 +244,21 @@ impl Shell {
 
     /// B6: beside the conversation, in the group right of the focused pane
     /// when there is one, else in a new group split to its right. `show`
-    /// makes it the group's visible tab.
+    /// makes it the group's visible tab. One the user opens from a chat with
+    /// a side panel is a tab of that panel.
     fn place_emulator_pane(&mut self, pane: i64, show: bool, cx: &mut Context<Self>) {
-        if self.workspace.tab_of(pane).is_some() {
+        if self.workspace.is_open(pane) {
             return;
         }
-        let tab = self
-            .pane_scope(pane, cx)
-            .and_then(|scope| self.scope_title_tab(&scope, cx));
+        let scope = self.pane_scope(pane, cx);
+        if show
+            && let Some(scope) = &scope
+            && let Some(host) = self.panel_host(scope, OpenIn::default(), cx)
+            && self.workspace.add_to_panel(host, pane, true)
+        {
+            return;
+        }
+        let tab = scope.and_then(|scope| self.scope_title_tab(&scope, cx));
         let Some(tab) = tab else {
             // The scope's first tab: it becomes one.
             self.workspace.open(pane);
@@ -328,8 +343,9 @@ impl Shell {
         if self.browser_mode() || self.workspace.mode == crate::modes::AppMode::Sprint {
             self.set_mode(crate::modes::AppMode::Dev, window, cx);
         }
-        if self.workspace.tab_of(pane).is_none() {
-            self.place_emulator_pane(pane, true, cx);
+        self.place_emulator_pane(pane, true, cx);
+        if self.open_panel_tab(pane, window, cx) {
+            return;
         }
         if let Some(session) = self.ensure_session(state.owner, cx) {
             self.workspace.project = session.read(cx).summary.cwd.clone();
@@ -352,19 +368,31 @@ impl Shell {
             self.remember_title_tab(TitleTab::Session(tab));
         }
         self.reveal_active_tab(cx);
-        if let Some(view) = self.emulator_view(pane, cx) {
-            let focus = view.focus_handle(cx);
-            window.focus(&focus, cx);
-        }
+        self.focus_emulator_pane(window, cx);
         self.persist(cx);
         cx.notify();
     }
 
-    /// An agent attached a device to `worktree` (A23): open its emulator, in
-    /// the background unless `show`. Called for `HubEvent::OpenTab`.
+    /// The focused pane's screen takes the keyboard, when it is an emulator.
+    pub(super) fn focus_emulator_pane(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let view = (self.focused_pane()).and_then(|pane| self.emulator_view(pane, cx));
+        if let Some(view) = &view {
+            window.focus(&view.focus_handle(cx), cx);
+        }
+        view.is_some()
+    }
+
+    /// The agent of `session` attached a device to `worktree` (A23): open its
+    /// emulator, in the background unless `show`, in that chat's side panel
+    /// where it has one. Called for `HubEvent::OpenTab`.
     pub(crate) fn ensure_emulator_pane(
         &mut self,
         worktree: &Path,
+        session: Option<i64>,
         show: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -375,7 +403,9 @@ impl Shell {
         let pane = match self.emulator_pane_of(worktree, cx) {
             Some(pane) => pane,
             None => {
-                let Some(owner) = self.emulator_owner_in(worktree, cx) else {
+                let session = session.filter(|id| self.works_in(*id, worktree, cx));
+                let owner = session.or_else(|| self.emulator_owner_in(worktree, None, cx));
+                let Some(owner) = owner else {
                     log::info!(
                         "emulator: no conversation of this window works in {}",
                         worktree.display()
@@ -387,10 +417,19 @@ impl Shell {
                 } else {
                     EmulatorPlacement::Pane
                 };
-                self.create_emulator_pane(owner, None, placement)
+                let pane = self.create_emulator_pane(owner, None, placement);
+                if placement == EmulatorPlacement::Pane {
+                    match session.and_then(|id| self.agent_panel_host(id, cx)) {
+                        Some(host) => {
+                            self.add_agent_panel_tab(host, pane, cx);
+                        }
+                        None => self.place_emulator_pane(pane, false, cx),
+                    }
+                }
+                pane
             }
         };
-        if show {
+        if show && !self.show_agent_panel_tab(pane, window, cx) {
             self.open_emulator_pane(pane, window, cx);
             return;
         }
@@ -516,6 +555,10 @@ impl Shell {
                 // Its title tab held nothing else.
                 self.close(pane, window, cx);
             }
+        }
+        let keyboard = self.panel_tab() == Some(pane);
+        if self.workspace.remove_from_panel(pane) && keyboard {
+            self.focus_panel(window, cx);
         }
         self.show_emulator_window(pane, focus, cx);
         self.persist(cx);
@@ -733,12 +776,18 @@ impl Shell {
         for pane in panes {
             if self.workspace.tab_of(pane).is_some() {
                 self.finish_close_pane(pane, window, cx);
+            } else if self.workspace.panel_of(pane).is_some() {
+                self.close_panel_pane(pane, window, cx);
             }
             self.drop_emulator_pane(pane, cx);
         }
         self.persist(cx);
     }
 }
+
+#[cfg(test)]
+#[path = "emulator_panel_tests.rs"]
+pub(super) mod panel_tests;
 
 #[cfg(test)]
 mod tests {
@@ -771,6 +820,7 @@ mod tests {
                 device: Some(FAKE_IPHONE_UDID.into()),
                 platform: None,
                 origin: AttachOrigin::User,
+                session: None,
                 show: true,
             })
             .unwrap()

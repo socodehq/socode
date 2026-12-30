@@ -4993,6 +4993,7 @@ impl Shell {
         if self.focus_mono_pane(window, cx)
             || self.focus_terminal_pane(window, cx)
             || self.focus_browser_pane(window, cx)
+            || self.focus_emulator_pane(window, cx)
         {
             return;
         }

@@ -2241,10 +2241,11 @@ impl Workspace {
             .find(|(_, panel)| panel.tabs.contains(&id))
             .map(|(host, _)| *host)
     }
-    /// Files and Dev mode's pages.
+    /// Files, Dev mode's pages and emulators without a window of their own.
     fn fits_panel(&self, id: i64) -> bool {
         self.review_owners.contains_key(&id)
             || (self.browser_panes.contains_key(&id) && !self.browse.owns(id))
+            || (self.emulator_panes.get(&id)).is_some_and(|pane| pane.placement.is_pane())
     }
     /// Moves `id` from wherever it is to the end of `host`'s panel. `show`
     /// brings it on screen; without it an empty panel stays hidden.

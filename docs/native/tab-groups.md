@@ -211,16 +211,18 @@ With **Settings → Chat → Open in a side panel** on (`session_side_panel`, of
 by default) a chat's pane splits in two: the chat on the left and, on the
 right, a panel with tabs of its own. Without the setting nothing here applies.
 
-- **What opens there.** A file, diff, commit or browser page opened while a
-  chat is the focused pane (a link in an answer, a tool row, the Changes
-  card's Review, the Explorer, a new browser page) becomes a tab of that
+- **What opens there.** A file, diff, commit, browser page or mobile emulator
+  opened while a chat is the focused pane (a link in an answer, a tool row, the
+  Changes card's Review, the Explorer, a new browser page) becomes a tab of that
   chat's panel instead of a tab of a group (`Shell::panel_host`, asked by
-  `place_new_tab` and `open_review_tab`). An open that names a group (a
-  strip's `+`, a drop, Reopen Closed Tab) and anything opened while a file,
+  `place_new_tab`, `place_emulator_pane` and `open_review_tab`). An open that
+  names a group (a drop, Reopen Closed Tab) and anything opened while a file,
   terminal or page is the focused pane go where they always did. Terminals,
-  the emulator, Monos and the app views stay tabs of groups. Opening
-  something that is already a tab of a group shows that tab; a file open in
-  another chat's panel comes over to this one.
+  Monos and the app views stay tabs of groups. Opening something that is
+  already a tab of a group shows that tab; a file open in another chat's panel
+  comes over to this one. A worktree has one emulator: while it is open
+  anywhere, in another chat's panel too, it is shown there. With the emulator
+  set to open in a separate window it never joins a panel.
 - **One panel per chat.** `Workspace::session_panels` keeps, by chat, the
   panel's tabs, the one shown, its share of the pane's width, whether it is
   hidden or expanded, its preview tab and whether the side menu is open. A
@@ -246,9 +248,14 @@ right, a panel with tabs of its own. Without the setting nothing here applies.
   `Shell::focused_pane` gives the tab that has it. ⌘W closes the panel's tab
   then, an unsaved file asks as in a group, and the page and editor keys
   (address, find, zoom, save) reach the panel's tab.
-- **Agents.** A page an agent opens joins its own chat's panel in the
-  background, also when that chat is not on screen, and an empty panel stays
-  hidden until `browser_tab_show` shows the page. Neither takes the keyboard.
+- **Agents.** A page or emulator an agent opens (`browser_tab_open`, a popup of
+  a page it is driving, `emulator_attach`) joins its own chat's panel
+  (`add_agent_panel_tab`), also when that chat is not on screen. The first tab
+  shows the panel; the next ones wait behind the tab shown, and a panel the
+  user hid stays hidden. `browser_tab_show` and `emulator_attach` with `show`
+  bring the tab forward and show a hidden panel. None of it takes the keyboard,
+  and in a pane without room for both the panel stays hidden rather than cover
+  the chat.
 - Deleting a chat, moving it to a window of its own and turning the setting
   off give the panel's tabs back to the chat's group (`release_panel`).
 - A chat is never a panel tab. A workspace saved while it could be one reopens

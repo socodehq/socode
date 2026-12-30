@@ -263,6 +263,7 @@ impl World {
             device: device.map(str::to_string),
             platform: None,
             origin,
+            session: None,
             show: false,
         })
     }
@@ -318,6 +319,7 @@ fn user_attach(hub: &EmulatorHub, worktree: &str, device: Option<&str>) -> Attac
         device: device.map(str::to_string),
         platform: None,
         origin: AttachOrigin::User,
+        session: None,
         show: false,
     })
     .unwrap()
@@ -386,6 +388,7 @@ fn a_failed_attach_is_not_cleaned_up_while_another_claim_is_open() {
             device: Some(FAKE_IPHONE_UDID.into()),
             platform: None,
             origin: AttachOrigin::Agent,
+            session: None,
             show: false,
         })
     });
@@ -439,6 +442,7 @@ fn the_last_worktree_closing_during_another_attach_keeps_the_device() {
             device: Some(FAKE_IPHONE_UDID.into()),
             platform: None,
             origin: AttachOrigin::Agent,
+            session: None,
             show: false,
         })
     });
@@ -534,6 +538,7 @@ fn a_new_lease_waits_for_the_running_cleanup() {
             device: Some(FAKE_IPHONE_UDID.into()),
             platform: None,
             origin: AttachOrigin::Agent,
+            session: None,
             show: false,
         })
     });
@@ -576,6 +581,7 @@ fn a_claim_counts_before_an_earlier_lease_cleans_up() {
             device: Some(FAKE_IPHONE_UDID.into()),
             platform: None,
             origin: AttachOrigin::Agent,
+            session: None,
             show: false,
         })
     });
@@ -608,6 +614,7 @@ fn concurrent_attaches_of_one_device_start_one_stream() {
             device: Some(FAKE_IPHONE_UDID.into()),
             platform: None,
             origin: AttachOrigin::Agent,
+            session: None,
             show: false,
         })
     });
@@ -618,6 +625,7 @@ fn concurrent_attaches_of_one_device_start_one_stream() {
             device: Some("iPhone 17 Pro".into()),
             platform: None,
             origin: AttachOrigin::Agent,
+            session: None,
             show: false,
         })
     });
@@ -641,6 +649,7 @@ fn a_newer_user_choice_supersedes_an_attach_in_flight() {
             device: Some(FAKE_IPHONE_UDID.into()),
             platform: None,
             origin: AttachOrigin::User,
+            session: None,
             show: false,
         })
     });
@@ -675,6 +684,7 @@ fn an_attach_whose_worktree_went_away_lets_the_device_go() {
             device: Some(FAKE_IPHONE_UDID.into()),
             platform: None,
             origin: AttachOrigin::Agent,
+            session: None,
             show: false,
         })
     });
@@ -842,6 +852,7 @@ fn a_tab_closed_during_its_attach_lets_the_device_go() {
             device: Some(FAKE_IPHONE_UDID.into()),
             platform: None,
             origin: AttachOrigin::User,
+            session: None,
             show: false,
         })
     });
@@ -891,6 +902,7 @@ fn agent_attaches_open_a_tab() {
             device: Some(FAKE_IPHONE_UDID.into()),
             platform: None,
             origin: AttachOrigin::Agent,
+            session: None,
             show: true,
         })
         .unwrap();
@@ -981,6 +993,7 @@ fn agents_get_the_default_order() {
         device: None,
         platform: None,
         origin: AttachOrigin::Agent,
+        session: None,
         show: false,
     });
     match any.unwrap() {
@@ -992,6 +1005,7 @@ fn agents_get_the_default_order() {
         device: None,
         platform: Some(Platform::Android),
         origin: AttachOrigin::Agent,
+        session: None,
         show: false,
     });
     match android.unwrap() {
@@ -1009,6 +1023,7 @@ fn agents_get_the_default_order() {
             device: Some("iPhone".into()),
             platform: Some(Platform::Android),
             origin: AttachOrigin::Agent,
+            session: None,
             show: false,
         })
         .unwrap_err();
@@ -1212,6 +1227,7 @@ fn user_control_through_the_tracker() {
         device: Some(FAKE_IPHONE_UDID.into()),
         platform: None,
         origin: AttachOrigin::Agent,
+        session: None,
         show: false,
     })
     .unwrap();
@@ -1245,6 +1261,7 @@ fn an_attach_for_the_other_platform_does_not_keep_the_live_device() {
             device: None,
             platform: Some(Platform::Ios),
             origin: AttachOrigin::Agent,
+            session: None,
             show: false,
         })
         .unwrap();
@@ -1259,6 +1276,7 @@ fn an_attach_for_the_other_platform_does_not_keep_the_live_device() {
             device: None,
             platform: Some(Platform::Android),
             origin: AttachOrigin::Agent,
+            session: None,
             show: false,
         })
         .unwrap();

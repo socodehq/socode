@@ -1508,6 +1508,7 @@ impl EmulatorHub {
             events.push(HubEvent::OpenTab {
                 worktree: worktree.to_path_buf(),
                 device: device.clone(),
+                session: request.session,
                 show: request.show,
             });
         }
@@ -1543,6 +1544,7 @@ impl EmulatorHub {
             events.push(HubEvent::OpenTab {
                 worktree: request.worktree.clone(),
                 device: device.clone(),
+                session: request.session,
                 show: request.show,
             });
         }
