@@ -439,6 +439,7 @@ impl SearchView {
                             regex: false,
                             include: None,
                             exclude: None,
+                            languages: Vec::new(),
                             search_id: String::new(),
                             include_ignored,
                         },

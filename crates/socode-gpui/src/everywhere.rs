@@ -8,6 +8,9 @@
 use crate::{
     code_shell::commands::{self as features, Action},
     input::{self, Input},
+    popover::{
+        Align, Anchor, AnchorSlot, Menu, MenuAction, MenuEvent, MenuItem, MenuStyle, menu_popover,
+    },
     runtime::{Database, locked},
     theme::*,
 };
@@ -20,6 +23,7 @@ use socode_core::{
     search::{
         self as core_search, Hit, Target,
         fast::{self, FileIndex},
+        languages::{self, Language},
         project::{SearchMatch, SearchOptions},
     },
     store::Session,
@@ -328,6 +332,14 @@ pub(crate) struct Everywhere {
 
     tab: Tab,
     flags: ContentFlags,
+    /// Selected language ids in `languages::LANGUAGES` order; empty means all.
+    languages: Vec<String>,
+    /// Languages present in the searched projects, most files first.
+    language_counts: Vec<(&'static Language, usize)>,
+    language_anchor: AnchorSlot,
+    /// Surface bounds of the open language menu, shared with the modal's ignore list.
+    language_menu_surface: AnchorSlot,
+    language_menu: Option<(Entity<Menu>, Subscription)>,
     index: Option<Arc<FileIndex>>,
     index_loading: bool,
     /// Files and contents are searched in every project open in the rail.
@@ -448,6 +460,9 @@ impl Everywhere {
                 }
             }),
             cx.subscribe(&input, |this, _, _: &input::Changed, cx| {
+                if this.effective(cx).0 != Tab::Content {
+                    this.close_language_menu(cx);
+                }
                 this.active = 0;
                 this.refresh(cx);
             }),
@@ -472,6 +487,11 @@ impl Everywhere {
             include_ignored: sources.include_ignored,
             tab,
             flags: ContentFlags::default(),
+            languages: Vec::new(),
+            language_counts: Vec::new(),
+            language_anchor: AnchorSlot::default(),
+            language_menu_surface: AnchorSlot::default(),
+            language_menu: None,
             index,
             index_loading: false,
             all_projects: false,
@@ -499,10 +519,145 @@ impl Everywhere {
             tasks: vec![],
             _subscriptions: subscriptions,
         };
+        this.recount_languages(cx);
         this.load_index(cx);
         this.warm_content(cx);
         this.refresh(cx);
         this
+    }
+
+    /// Surface region of the open language menu, so the modal's outside-click
+    /// handler treats presses on the list as inside.
+    pub(crate) fn language_menu_region(&self) -> AnchorSlot {
+        self.language_menu_surface.clone()
+    }
+
+    fn recount_languages(&mut self, cx: &mut Context<Self>) {
+        let mut names: Vec<&str> = Vec::new();
+        if let Some(index) = &self.index {
+            names.extend(index.files().iter().map(|file| file.name.as_str()));
+        }
+        if self.all_projects {
+            for (_, other) in &self.other_indexes {
+                names.extend(other.files().iter().map(|file| file.name.as_str()));
+            }
+        }
+        self.language_counts = languages::count_files(names);
+        self.sync_language_menu(cx);
+    }
+
+    fn language_menu_items(&self) -> Vec<MenuItem> {
+        let mut items = vec![
+            MenuAction::new("all", "All languages")
+                .checked(self.languages.is_empty())
+                .keep_open()
+                .into(),
+        ];
+        // Found languages first (most files first), then any ticked language
+        // with no files in the currently searched projects (count 0).
+        let mut rows: Vec<(&'static Language, usize)> = self.language_counts.clone();
+        for id in &self.languages {
+            if let Some(language) = languages::by_id(id)
+                && !rows.iter().any(|(existing, _)| existing.id == language.id)
+            {
+                rows.push((language, 0));
+            }
+        }
+        if !rows.is_empty() {
+            items.push(MenuItem::Separator);
+            for (language, count) in rows {
+                items.push(
+                    MenuAction::new(language.id, language.label)
+                        .file_icon(language.sample_file)
+                        .value(count.to_string())
+                        .checked(self.languages.iter().any(|id| id == language.id))
+                        .keep_open()
+                        .into(),
+                );
+            }
+        } else if self.index_loading || (self.all_projects && self.others_loading) {
+            items.push(MenuItem::Note("Indexing project files…".into()));
+        }
+        items
+    }
+
+    fn sync_language_menu(&self, cx: &mut Context<Self>) {
+        if let Some((menu, _)) = &self.language_menu {
+            let items = self.language_menu_items();
+            menu.update(cx, |menu, cx| menu.replace_items(items, cx));
+        }
+    }
+
+    /// Closes the language list without touching focus (used when the shell
+    /// re-focuses the search field via a shortcut such as Cmd+Shift+F).
+    pub(crate) fn dismiss_language_menu(&mut self, cx: &mut Context<Self>) {
+        self.close_language_menu(cx);
+    }
+
+    fn close_language_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        self.language_menu_surface.set(None);
+        if self.language_menu.take().is_some() {
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn toggle_language_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((menu, _)) = &self.language_menu {
+            let menu = menu.clone();
+            menu.update(cx, |menu, cx| {
+                menu.finish(MenuEvent::Dismissed, window, cx);
+            });
+            return;
+        }
+        let items = self.language_menu_items();
+        let menu = cx.new(|cx| Menu::new("Languages", items, window, cx).style(MenuStyle::Filter));
+        let sub = cx.subscribe_in(
+            &menu,
+            window,
+            |this, _, event: &MenuEvent, _, cx| match event {
+                MenuEvent::Picked(id, _) => this.pick_language(id.as_ref(), cx),
+                MenuEvent::Dismissed => {
+                    this.close_language_menu(cx);
+                }
+            },
+        );
+        self.language_menu = Some((menu, sub));
+        cx.notify();
+    }
+
+    fn pick_language(&mut self, id: &str, cx: &mut Context<Self>) {
+        if id == "all" {
+            if self.languages.is_empty() {
+                return;
+            }
+            self.languages.clear();
+        } else if languages::by_id(id).is_some() {
+            if self.languages.iter().any(|known| known == id) {
+                self.languages.retain(|known| known != id);
+            } else {
+                self.languages = languages::ordered_ids(
+                    self.languages
+                        .iter()
+                        .map(String::as_str)
+                        .chain(std::iter::once(id)),
+                );
+            }
+        } else {
+            return;
+        }
+        self.sync_language_menu(cx);
+        self.refresh(cx);
+    }
+
+    fn language_tooltip_text(&self) -> String {
+        if self.languages.is_empty() {
+            "Filter by language".to_owned()
+        } else {
+            languages::patterns_for_ids(&self.languages)
+        }
     }
 
     /// Reads the project's files into memory while the query is typed, so
@@ -545,6 +700,7 @@ impl Everywhere {
                 this.index_loading = false;
                 if let Ok(index) = result {
                     this.index = Some(index);
+                    this.recount_languages(cx);
                     this.search_files(cx);
                 }
                 cx.notify();
@@ -569,6 +725,7 @@ impl Everywhere {
         if on {
             self.load_other_indexes(cx);
         }
+        self.recount_languages(cx);
         self.refresh(cx);
     }
 
@@ -600,6 +757,7 @@ impl Everywhere {
                 this.others_loading = false;
                 this.other_indexes = indexes;
                 if this.all_projects {
+                    this.recount_languages(cx);
                     this.refresh(cx);
                 }
             });
@@ -628,7 +786,8 @@ impl Everywhere {
         self.tab
     }
 
-    pub(crate) fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    pub(crate) fn select_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let was_effective = self.effective(cx).0;
         // A prefix typed on All gives way to the tab it stood for.
         let text = self.input.read(cx).content.to_string();
         if self.tab == Tab::All
@@ -640,8 +799,11 @@ impl Everywhere {
                 .to_owned();
             self.input.update(cx, |input, cx| input.set_text(rest, cx));
         }
-        if self.tab == tab {
+        if self.tab == tab && self.effective(cx).0 == was_effective {
             return;
+        }
+        if self.close_language_menu(cx) || self.include.focus_handle(cx).is_focused(window) {
+            window.focus(&self.input.focus_handle(cx), cx);
         }
         self.tab = tab;
         self.active = 0;
@@ -652,10 +814,10 @@ impl Everywhere {
         self.refresh(cx);
     }
 
-    fn cycle_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn cycle_tab(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.effective(cx).0.index() as isize;
         let next = (current + delta).rem_euclid(Tab::ALL.len() as isize) as usize;
-        self.select_tab(Tab::ALL[next], cx);
+        self.select_tab(Tab::ALL[next], window, cx);
     }
 
     /// The query and tab, to open on again next time.
@@ -809,7 +971,7 @@ impl Everywhere {
         }));
     }
 
-    fn content_options(&self, query: &str, cx: &App) -> SearchOptions {
+    fn content_options(&self, tab: Tab, query: &str, cx: &App) -> SearchOptions {
         let include = self.include.read(cx).content.trim().to_owned();
         SearchOptions {
             cwd: self.cwd.clone(),
@@ -819,6 +981,11 @@ impl Everywhere {
             regex: self.flags.regex,
             include: (!include.is_empty()).then_some(include),
             exclude: None,
+            languages: if tab == Tab::Content {
+                self.languages.clone()
+            } else {
+                Vec::new()
+            },
             search_id: String::new(),
             include_ignored: self.include_ignored,
         }
@@ -835,7 +1002,7 @@ impl Everywhere {
         }
         let generation = self.generation;
         let cancel = self.cancel.clone();
-        let options = self.content_options(&query, cx);
+        let options = self.content_options(tab, &query, cx);
         let flags = self.flags;
         let root = self.cwd.clone();
         let others = if self.all_projects {
@@ -1442,6 +1609,34 @@ impl Everywhere {
     pub(crate) fn pick_row(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.pick(ix, cx)
     }
+    #[cfg(test)]
+    pub(crate) fn selected_languages(&self) -> &[String] {
+        &self.languages
+    }
+    #[cfg(test)]
+    pub(crate) fn language_button_label(&self) -> String {
+        languages::summary_label(&self.languages)
+    }
+    #[cfg(test)]
+    pub(crate) fn language_tooltip(&self) -> String {
+        self.language_tooltip_text()
+    }
+    #[cfg(test)]
+    pub(crate) fn language_menu(&self) -> Option<&Entity<Menu>> {
+        self.language_menu.as_ref().map(|(menu, _)| menu)
+    }
+    #[cfg(test)]
+    pub(crate) fn language_counts(&self) -> Vec<(&'static str, usize)> {
+        self.language_counts
+            .iter()
+            .map(|(language, count)| (language.id, *count))
+            .collect()
+    }
+    #[cfg(test)]
+    pub(crate) fn empty_message_text(&self, cx: &App) -> String {
+        let (tab, query) = self.effective(cx);
+        self.empty_text(tab, &query)
+    }
 }
 
 fn content_row(m: core_search::project::SearchMatch, query: &str, flags: ContentFlags) -> Row {
@@ -1815,7 +2010,9 @@ impl Everywhere {
                             target.index() + 1
                         )))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| this.select_tab(target, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_tab(target, window, cx)
+                        })),
                 )
             })
             .into_any_element()
@@ -1839,12 +2036,22 @@ impl Everywhere {
                 Tab::All => "Type to search files, code, agents, projects and actions".into(),
                 Tab::Files if self.index.is_none() => "Indexing project files…".into(),
                 Tab::Files => "No recent files — type to search by name".into(),
+                Tab::Content if !self.languages.is_empty() => format!(
+                    "Type to search in {}",
+                    languages::names_list(&self.languages)
+                ),
                 Tab::Content => "Type to search inside the files".into(),
                 Tab::Symbols => "Type to search symbols".into(),
                 Tab::Agents => "No conversations yet".into(),
                 Tab::Projects => "No projects yet".into(),
                 Tab::Actions => "No actions".into(),
             };
+        }
+        if tab == Tab::Content && !self.languages.is_empty() {
+            return format!(
+                "No results for “{query}” in {}",
+                languages::names_list(&self.languages)
+            );
         }
         format!("No results for “{query}”")
     }
@@ -1912,7 +2119,9 @@ impl Everywhere {
                                 n.to_string()
                             })
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_tab(target, cx)))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.select_tab(target, window, cx)),
+                    )
             }))
             .child(
                 div()
@@ -1957,6 +2166,7 @@ impl Everywhere {
                 .aria_label(label)
                 .aria_selected(on)
                 .cursor_pointer()
+                .flex_shrink_0()
                 .size(px(24.))
                 .flex()
                 .items_center()
@@ -2026,7 +2236,79 @@ impl Everywhere {
                     .child(icon("folder", 12.).text_color(content(0.4)))
                     .child(div().flex_1().min_w_0().child(self.include.clone())),
             )
+            .child(self.language_button(cx))
             .into_any_element()
+    }
+
+    fn language_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let filtering = !self.languages.is_empty();
+        let open = self.language_menu.is_some();
+        let label = languages::summary_label(&self.languages);
+        let tooltip_text = self.language_tooltip_text();
+        div()
+            .id("everywhere-languages")
+            .debug_selector(|| "everywhere-languages".into())
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_expanded(open)
+            .relative()
+            .ml(px(2.))
+            .flex_shrink_0()
+            .cursor_pointer()
+            .h(px(26.))
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(if filtering {
+                accent_color().opacity(0.45)
+            } else {
+                content(0.07)
+            })
+            .bg(if filtering {
+                accent_color().opacity(0.14)
+            } else {
+                content(0.04)
+            })
+            .hover(|s| {
+                s.bg(if filtering {
+                    accent_color().opacity(0.2)
+                } else {
+                    content(0.07)
+                })
+            })
+            .text_size(px(12.))
+            .text_color(if filtering {
+                accent_color()
+            } else {
+                content(0.65)
+            })
+            .whitespace_nowrap()
+            .tooltip(tip(tooltip_text))
+            .child(self.language_anchor.probe())
+            .child(label)
+            .child(icon("chevron-down", 12.).text_color(if filtering {
+                accent_color()
+            } else {
+                content(0.45)
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_language_menu(window, cx)))
+            .into_any_element()
+    }
+
+    fn language_menu_popover(&self, cx: &App) -> Option<AnyElement> {
+        let (menu, _) = self.language_menu.as_ref()?;
+        Some(
+            menu_popover(menu, Anchor::Slot(self.language_anchor.clone()), cx)
+                .align(Align::End)
+                .max_height(360.)
+                .priority(90)
+                .track(self.language_menu_surface.clone())
+                .into_any_element(),
+        )
     }
 
     fn preview_element(&self) -> Option<AnyElement> {
@@ -2181,7 +2463,7 @@ impl Render for Everywhere {
                 this.pick(this.active, cx);
                 cx.stop_propagation();
             }))
-            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let k = &event.keystroke;
                 let m = &k.modifiers;
                 let platform = if cfg!(target_os = "macos") {
@@ -2190,14 +2472,14 @@ impl Render for Everywhere {
                     m.control
                 };
                 if k.key == "tab" && !m.platform && !m.control && !m.alt {
-                    this.cycle_tab(if m.shift { -1 } else { 1 }, cx);
+                    this.cycle_tab(if m.shift { -1 } else { 1 }, window, cx);
                     cx.stop_propagation();
                 } else if platform
                     && !m.shift
                     && !m.alt
                     && let Some(n) = k.key.parse::<usize>().ok().filter(|n| (1..=7).contains(n))
                 {
-                    this.select_tab(Tab::ALL[n - 1], cx);
+                    this.select_tab(Tab::ALL[n - 1], window, cx);
                     cx.stop_propagation();
                 } else if platform && k.key == "/" {
                     this.toggle_preview(cx);
@@ -2218,7 +2500,8 @@ impl Render for Everywhere {
                         this.toggle_flag(flag, cx);
                         cx.stop_propagation();
                     }
-                } else if k.key == "pagedown" || k.key == "pageup" {
+                } else if this.language_menu.is_none() && (k.key == "pagedown" || k.key == "pageup")
+                {
                     this.step(if k.key == "pagedown" { 8 } else { -8 }, cx);
                     cx.stop_propagation();
                 }
@@ -2230,20 +2513,27 @@ impl Render for Everywhere {
                 cx.stop_propagation();
             }))
             // Tab is the shell's focus-next action; here it flips the tab.
-            .on_action(cx.listener(|this, _: &crate::shell::FocusNext, _, cx| {
-                this.cycle_tab(1, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &crate::shell::FocusPrevious, _, cx| {
-                this.cycle_tab(-1, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, tab: &crate::shell::ActivateTab, _, cx| {
-                if let Some(target) = usize::try_from(tab.0).ok().and_then(|n| Tab::ALL.get(n)) {
-                    this.select_tab(*target, cx);
-                }
-                cx.stop_propagation();
-            }))
+            .on_action(
+                cx.listener(|this, _: &crate::shell::FocusNext, window, cx| {
+                    this.cycle_tab(1, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::shell::FocusPrevious, window, cx| {
+                    this.cycle_tab(-1, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_action(
+                cx.listener(|this, tab: &crate::shell::ActivateTab, window, cx| {
+                    if let Some(target) = usize::try_from(tab.0).ok().and_then(|n| Tab::ALL.get(n))
+                    {
+                        this.select_tab(*target, window, cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .child(
                 div()
                     .id("everywhere-header")
@@ -2365,6 +2655,9 @@ impl Render for Everywhere {
                         ))
                     }),
             )
+            .when(tab == Tab::Content, |d| {
+                d.children(self.language_menu_popover(cx))
+            })
     }
 }
 
