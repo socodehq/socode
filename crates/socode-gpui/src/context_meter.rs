@@ -1,45 +1,33 @@
 use crate::theme::*;
-use gpui::{
-    AnyElement, BoxShadow, Hsla, div, hsla, linear_color_stop, linear_gradient, point, prelude::*,
-    px,
-};
+use gpui::{AnyElement, BoxShadow, Hsla, div, hsla, point, prelude::*, px};
 
-/// Past this the bar starts blushing toward red.
+/// Past this the bar turns orange.
 pub(crate) const WARM: f32 = 0.5;
 /// Past this the thread is close to full: the bar glows.
 pub(crate) const CRITICAL: f32 = 0.8;
 
 const TRACK_WIDTH: f32 = 64.;
 const TRACK_HEIGHT: f32 = 6.;
+const ORANGE_HUE: f32 = 30. / 360.;
 
-fn red(alpha: f32) -> Hsla {
-    hsla(0., 0.84, 0.6, alpha)
-}
-
-/// The meter's ink: quiet grey up to `WARM`, then a steady blend into red
-/// that is fully red when the window is full.
+/// The meter's ink: quiet grey up to `WARM`, then orange that turns steadily
+/// into red, fully red when the window is full.
 pub(crate) fn tint(ratio: f32) -> Hsla {
-    let base = content(0.55);
-    let t = ((ratio - WARM) / (1. - WARM)).clamp(0., 1.).powf(0.8);
-    if t == 0. {
-        return base;
+    if ratio <= WARM {
+        return content(0.55);
     }
-    let to = red(1.);
-    hsla(
-        to.h,
-        base.s + (to.s - base.s) * t,
-        base.l + (to.l - base.l) * t,
-        base.a + (to.a - base.a) * t,
-    )
+    let t = ((ratio - WARM) / (1. - WARM)).min(1.);
+    let lightness = if is_light() { 0.42 } else { 0.6 };
+    hsla(ORANGE_HUE * (1. - t), 0.84, lightness, 1.)
 }
 
 /// A pill holding a slim progress bar and the percentage. Notches mark 50%
-/// and 80%; past 80% the fill glows and the pill turns red.
+/// and 80%; past 80% the fill glows and the pill takes its colour.
 pub(crate) fn bar(ratio: f32) -> AnyElement {
     let fill = ratio.clamp(0., 1.);
     let ink = tint(ratio);
     let critical = ratio >= CRITICAL;
-    let warm = ratio >= WARM;
+    let warm = ratio > WARM;
     let notch = |at: f32| {
         div()
             .absolute()
@@ -59,7 +47,6 @@ pub(crate) fn bar(ratio: f32) -> AnyElement {
         .child(notch(WARM))
         .child(notch(CRITICAL))
         .when(fill > 0., |d| {
-            let start = if warm { tint(WARM) } else { content(0.4) };
             d.child(
                 div()
                     .absolute()
@@ -68,15 +55,12 @@ pub(crate) fn bar(ratio: f32) -> AnyElement {
                     .h_full()
                     .w(px((TRACK_WIDTH * fill).max(TRACK_HEIGHT)))
                     .rounded_full()
-                    .bg(linear_gradient(
-                        90.,
-                        linear_color_stop(start, 0.),
-                        linear_color_stop(ink, 1.),
-                    ))
+                    .bg(ink)
                     .when(warm, |d| {
                         let glow = if critical { 0.55 } else { 0.3 };
                         d.shadow(vec![BoxShadow {
-                            color: red(glow * ((ratio - WARM) / (1. - WARM)).clamp(0.3, 1.)),
+                            color: ink
+                                .opacity(glow * ((ratio - WARM) / (1. - WARM)).clamp(0.3, 1.)),
                             offset: point(px(0.), px(0.)),
                             blur_radius: px(if critical { 8. } else { 5. }),
                             spread_radius: px(0.),
@@ -94,8 +78,16 @@ pub(crate) fn bar(ratio: f32) -> AnyElement {
         .gap(px(6.))
         .rounded_full()
         .border_1()
-        .border_color(if critical { red(0.35) } else { content(0.08) })
-        .bg(if critical { red(0.1) } else { content(0.03) })
+        .border_color(if critical {
+            ink.opacity(0.35)
+        } else {
+            content(0.08)
+        })
+        .bg(if critical {
+            ink.opacity(0.1)
+        } else {
+            content(0.03)
+        })
         .child(track)
         .child(
             div()
@@ -130,10 +122,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tint_stays_grey_until_half_then_reddens() {
+    fn tint_stays_grey_until_half_then_goes_from_orange_to_red() {
         assert_eq!(tint(0.2), tint(0.5));
-        assert!(tint(0.7).s > tint(0.5).s);
-        assert!(tint(0.9).s > tint(0.7).s);
-        assert_eq!(tint(1.), red(1.));
+        assert!(tint(0.51).h > tint(0.7).h);
+        assert!(tint(0.7).h > tint(0.9).h);
+        assert_eq!(tint(1.).h, 0.);
+        assert_eq!(tint(1.2), tint(1.));
     }
 }
