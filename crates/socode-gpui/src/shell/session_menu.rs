@@ -777,6 +777,17 @@ impl Shell {
                 self.project_label(&cwd),
             )
             .tooltip(row_tip("Local session", computer_name()))
+            .child(
+                icon_button(
+                    "session-menu-edit-environment",
+                    "Edit Environment",
+                    "settings",
+                )
+                .debug_selector(move || format!("session-menu-edit-environment-{host}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_edit_environment(host, window, cx)
+                })),
+            )
             .into_any_element(),
             self.row_with_menu(
                 row,

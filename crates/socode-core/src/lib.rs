@@ -27,6 +27,7 @@ pub mod git;
 pub mod github_auth;
 pub mod harness_updates;
 pub mod inbox;
+pub mod instruction_files;
 pub mod integrations;
 pub mod kanban;
 pub mod memory;

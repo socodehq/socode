@@ -293,6 +293,7 @@ Its sections show only what there is:
 
   They act on the chat's own folder, the worktree in a worktree chat. The
   terminal opens where new terminals do (a tab or the dock).
+  The gear in the project's row opens Edit environment (below).
   In a Claude Code chat two more rows follow (`shell/session_agent_rows.rs`):
   - **Agent memory** is what the agent keeps for the project, not the footer's RAM
     meter: Claude Code's `projects/<project>/memory` folder under the chat's
@@ -340,6 +341,29 @@ For pictures, a `--features selftest` build started with
 `SOCODE_MENU_FIXTURE` set shows made-up totals and pull requests instead of
 asking `git` and `gh` (`=create`: a branch with no pull request yet), and
 refuses to merge (`shell/session_changes_fixture.rs`).
+
+### Edit environment (`shell/edit_environment.rs`)
+
+The gear of the side menu's project row edits the chat's project. Everything is
+a draft until Save; Cancel, Escape and a press outside ask first when there are
+edits.
+
+- **Name** and icon: the project appearance, as in the project menu.
+- **Folder**: the Worktree box makes new chats of the project start in a new
+  worktree ([worktrees.md](worktrees.md)); it is not offered outside a Git
+  repository. The instruction files agents read for the folder
+  (`instruction_files::list`: the user's own, then `CLAUDE.md`, `AGENTS.md` and
+  their variants from the outermost folder in) drop down as a menu, and one
+  opens in the chat's panel. They are found by name and never written.
+- **Agent memory**: how many notes there are; opens what the menu's row opens.
+- **Environment variables**: the `environment` of the project's terminal setup
+  (`TerminalSetup`), as rows. Lines that were not touched, comments and the rest
+  of the setup stay as they were. Values are masked until a row's eye is
+  pressed, and are kept in the app's own data as plain text, never in the
+  repository. `terminal_setup::refused_name` refuses names that are malformed
+  or that the app needs (`PATH`, `HOME`, `SOCODE_*`, the agents' own folders).
+  "Also pass to agents" is `TerminalSetup::agents`; it starts off for a project
+  without a setup.
 
 ## Closing and keys
 

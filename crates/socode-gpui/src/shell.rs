@@ -51,6 +51,7 @@ pub(crate) use detached_window::DetachedRoot;
 mod detached_window_tests;
 mod empty_workspace;
 // The mobile emulator's hub and tool jobs (P2), and its panes (P5).
+mod edit_environment;
 pub(crate) mod emulator_agent;
 mod emulator_panes;
 #[cfg(feature = "selftest")]
@@ -9561,7 +9562,7 @@ impl Render for Shell {
                 // setup) close on Escape from whatever field has focus; the
                 // key reaches this action before their own handler.
                 if this.background_dialog.is_some() {
-                    this.close_project_dialog(window, cx);
+                    this.dismiss_project_dialog(window, cx);
                     return;
                 }
                 if let Some(settings) = this.settings.clone() {

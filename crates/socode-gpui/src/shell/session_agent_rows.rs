@@ -21,7 +21,7 @@ const MEMORY_LABEL: &str = "Claude Code's memory for this project";
 #[cfg(test)]
 thread_local! {
     /// Stands in for the default account's `~/.claude`, which tests never read.
-    static CLAUDE_HOME: std::cell::RefCell<Option<PathBuf>> =
+    pub(super) static CLAUDE_HOME: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -31,21 +31,21 @@ pub(super) struct AgentMemory {
     /// The Claude home and project roots it was looked for under.
     inputs: (PathBuf, Vec<String>),
     asked: Instant,
-    found: Option<Memory>,
+    pub(super) found: Option<Memory>,
     /// Dropped, and so given up, when a newer lookup replaces it.
     _lookup: Task<()>,
 }
 
-fn claude_home(account: &Profile, cx: &App) -> Option<PathBuf> {
+pub(super) fn agent_home(kind: Kind, account: &Profile, cx: &App) -> Option<PathBuf> {
     #[cfg(test)]
     if account.id == socode_core::accounts::DEFAULT {
-        return CLAUDE_HOME.with_borrow(|home| home.clone());
+        return CLAUDE_HOME.with_borrow(|home| home.clone().filter(|_| kind == Kind::Claude));
     }
     let profile = match crate::accounts::get(cx) {
         Some(center) => Profile::new(&account.id, &center.read(cx).root),
         None => account.clone(),
     };
-    profile.home(Kind::Claude).ok()
+    profile.home(kind).ok()
 }
 
 /// Claude Code keeps one memory for a repository and its worktrees, under
@@ -57,7 +57,7 @@ fn memory_roots(snapshot: Option<&Snapshot>, cwd: &str) -> Vec<String> {
         .collect()
 }
 
-fn notes_text(notes: usize) -> String {
+pub(super) fn notes_text(notes: usize) -> String {
     match notes {
         0 => "Index only".into(),
         1 => "1 note".into(),
@@ -88,7 +88,7 @@ impl Shell {
         if Kind::from_id(&summary.provider) != Kind::Claude {
             return None;
         }
-        let home = claude_home(&conversation.settings.account, cx)?;
+        let home = agent_home(Kind::Claude, &conversation.settings.account, cx)?;
         let snapshot = crate::git_cache::get(self.session_working_copy(host, cx));
         Some((home, memory_roots(snapshot.as_ref(), &summary.cwd)))
     }
@@ -167,9 +167,12 @@ impl Shell {
         Some(row.into_any_element())
     }
 
+    pub(super) fn agent_memory_found(&self, host: i64) -> Option<&Memory> {
+        self.agent_memory.get(&host)?.found.as_ref()
+    }
+
     fn agent_notes(&self, host: i64) -> &[PathBuf] {
-        (self.agent_memory.get(&host))
-            .and_then(|memory| memory.found.as_ref())
+        self.agent_memory_found(host)
             .map(|memory| memory.notes.as_slice())
             .unwrap_or_default()
     }
