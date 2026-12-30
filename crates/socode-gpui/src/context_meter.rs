@@ -1,13 +1,12 @@
 use crate::theme::*;
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Hsla, div, hsla, linear_color_stop,
-    linear_gradient, point, prelude::*, px,
+    AnyElement, BoxShadow, Hsla, div, hsla, linear_color_stop, linear_gradient, point, prelude::*,
+    px,
 };
-use std::time::Duration;
 
 /// Past this the bar starts blushing toward red.
 pub(crate) const WARM: f32 = 0.5;
-/// Past this the thread is close to full: the bar glows and a skull shows.
+/// Past this the thread is close to full: the bar glows.
 pub(crate) const CRITICAL: f32 = 0.8;
 
 const TRACK_WIDTH: f32 = 64.;
@@ -35,8 +34,8 @@ pub(crate) fn tint(ratio: f32) -> Hsla {
 }
 
 /// A pill holding a slim progress bar and the percentage. Notches mark 50%
-/// and 80%; past 80% the fill glows and a pulsing skull leads the pill.
-pub(crate) fn bar(id: &'static str, ratio: f32) -> AnyElement {
+/// and 80%; past 80% the fill glows and the pill turns red.
+pub(crate) fn bar(ratio: f32) -> AnyElement {
     let fill = ratio.clamp(0., 1.);
     let ink = tint(ratio);
     let critical = ratio >= CRITICAL;
@@ -97,21 +96,6 @@ pub(crate) fn bar(id: &'static str, ratio: f32) -> AnyElement {
         .border_1()
         .border_color(if critical { red(0.35) } else { content(0.08) })
         .bg(if critical { red(0.1) } else { content(0.03) })
-        .when(critical, |d| {
-            d.child(
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(14.))
-                    .child("💀")
-                    .with_animation(
-                        id,
-                        Animation::new(Duration::from_millis(1600))
-                            .repeat()
-                            .with_easing(gpui::pulsating_between(0.45, 1.)),
-                        |el, t| el.opacity(t),
-                    ),
-            )
-        })
         .child(track)
         .child(
             div()

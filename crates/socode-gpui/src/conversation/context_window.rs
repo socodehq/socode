@@ -411,7 +411,7 @@ impl Conversation {
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_context_window(window, cx)))
-            .child(context_meter::bar(id, ratio.unwrap_or(0.)))
+            .child(context_meter::bar(ratio.unwrap_or(0.)))
             .when(self.context_window.hovered && !open, |d| {
                 d.child(
                     popover("context-tooltip", Anchor::Slot(self.context_anchor.clone()))
