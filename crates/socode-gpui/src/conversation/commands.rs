@@ -245,6 +245,9 @@ impl Conversation {
                 if source_selected {
                     this.context = Some(context);
                 }
+                // The breakdown from before no longer says anything.
+                this.context_window.report = None;
+                this.refresh_context(this.context_window.open, cx);
                 this.status = match result {
                     Ok(()) => {
                         if clear_command && this.input.read(cx).content == compact_draft {

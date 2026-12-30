@@ -9,6 +9,7 @@ mod commands;
 pub(crate) mod composer_features;
 mod composer_shelf;
 mod connect;
+mod context_window;
 pub(crate) mod copilot_hero;
 mod edit_last_turn;
 mod follow_up;
@@ -243,7 +244,7 @@ pub(crate) struct Conversation {
     /// above the composer until dismissed.
     pub(crate) worktree_notice: Option<String>,
     context: Option<socode_core::context::Usage>,
-    context_hovered: bool,
+    context_window: context_window::State,
     /// The submit button's morph between square and labelled pill.
     send_morph: std::cell::RefCell<crate::send_morph::Morph>,
     /// ⌘ (Ctrl elsewhere) as last seen, which flips Queue and Steer.
@@ -729,7 +730,7 @@ impl Conversation {
             preparing_worktree: false,
             worktree_notice: None,
             context: None,
-            context_hovered: false,
+            context_window: Default::default(),
             send_morph: Default::default(),
             send_alternate: false,
             menu: None,
@@ -909,6 +910,7 @@ impl Conversation {
                 }
                 this.load_git(cx);
                 this.mono_flush_external(cx);
+                this.read_context_settings(cx);
                 cx.emit(SessionChanged);
                 cx.notify();
             });
@@ -1147,7 +1149,17 @@ impl Conversation {
         if self
             .prewarmed_at
             .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(30))
-            || self.summary.provider != Kind::Claude.id()
+        {
+            return;
+        }
+        if let Some(task) = self.prewarm_process(cx) {
+            self.prewarmed_at = Some(std::time::Instant::now());
+            task.detach();
+        }
+    }
+    /// Start that process now, when what it would be is known.
+    fn prewarm_process(&mut self, cx: &mut Context<Self>) -> Option<gpui::Task<()>> {
+        if self.summary.provider != Kind::Claude.id()
             || self.sends_as_follow_up()
             || !self.history_ready()
             || self.account_switching
@@ -1157,9 +1169,8 @@ impl Conversation {
                 .try_global::<crate::settings::Preferences>()
                 .is_some_and(|p| p.idle_agents == 0)
         {
-            return;
+            return None;
         }
-        self.prewarmed_at = Some(std::time::Instant::now());
         // As `launch_prompt` prepares a turn from the composer.
         self.attach_account(cx);
         let mut settings = self.turn_settings(cx);
@@ -1171,15 +1182,13 @@ impl Conversation {
         }
         let summary = self.summary.clone();
         let store = self.store.clone();
-        cx.background_executor()
-            .spawn(async move {
-                // The first turn of a fork opens its session itself.
-                let forks = locked(&store).and_then(|store| store.pending_fork(summary.id));
-                if matches!(forks, Ok(None)) {
-                    crate::runtime::prewarm(summary, settings)
-                }
-            })
-            .detach();
+        Some(cx.background_executor().spawn(async move {
+            // The first turn of a fork opens its session itself.
+            let forks = locked(&store).and_then(|store| store.pending_fork(summary.id));
+            if matches!(forks, Ok(None)) {
+                crate::runtime::prewarm(summary, settings)
+            }
+        }))
     }
     /// Starts a turn with `prompt`, first through plugins'
     /// `agent.prompt.before` when one listens: a deny keeps the message
@@ -1726,6 +1735,7 @@ impl Conversation {
                             // A turn that replaced the process, or ran while
                             // Remote Control was switched, leaves it to ask.
                             this.remote_control_ensure(cx);
+                            this.refresh_context(this.context_window.open, cx);
                         }
                         cx.notify();
                     })
@@ -2706,6 +2716,7 @@ impl Conversation {
         }
         self.refresh_catalog(cx);
         self.save_settings(cx);
+        self.read_context_settings(cx);
         cx.emit(SessionChanged);
         true
     }
@@ -2734,6 +2745,7 @@ impl Conversation {
         cx.notify();
     }
     fn toggle_menu(&mut self, kind: ComposerMenu, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_window.open = false;
         if kind == ComposerMenu::Model
             && cx
                 .try_global::<crate::settings::Preferences>()
@@ -3121,6 +3133,11 @@ impl Conversation {
     /// Stop pressed by the person (the button or Escape). A turn stopped
     /// within [`QUICK_STOP`] of its Send gives its prompt back to the composer.
     pub(crate) fn stop_by_user(&mut self, cx: &mut Context<Self>) {
+        // Escape closes the Context window before it stops a turn.
+        if std::mem::take(&mut self.context_window.open) {
+            cx.notify();
+            return;
+        }
         if self.cancel_edit_last_turn(cx) || !self.busy {
             return;
         }
@@ -3580,18 +3597,7 @@ impl Conversation {
         } else {
             self.branch.clone()
         };
-        let ratio = self.context.and_then(|usage| usage.ratio());
-        let show_context = ratio.is_some() || draft;
-        let headline = ratio
-            .map(|r| format!("{:.0}% context used", r * 100.))
-            .unwrap_or_else(|| "No context used yet".into());
-        let detail = self.context.map(|usage| {
-            format!(
-                "{} / {} tokens",
-                socode_core::context::format_tokens(usage.used),
-                socode_core::context::format_tokens(usage.window.unwrap_or(0))
-            )
-        });
+        let show_context = draft || self.context_level().ratio.is_some();
         div()
             .min_w_0()
             .flex()
@@ -3670,72 +3676,7 @@ impl Conversation {
                         },
                     )
                     .when(show_context, |d| {
-                        d.child(
-                            div()
-                                .id("context-meter")
-                                .role(Role::Image)
-                                .aria_label(format!(
-                                    "{headline}{}",
-                                    detail
-                                        .as_ref()
-                                        .map(|s| format!(", {s}"))
-                                        .unwrap_or_default()
-                                ))
-                                .child(self.context_anchor.probe())
-                                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                    this.context_hovered = *hovered;
-                                    cx.notify();
-                                }))
-                                .child(crate::context_meter::bar(
-                                    "context-skull",
-                                    ratio.unwrap_or(0.),
-                                ))
-                                .when(self.context_hovered, |d| {
-                                    d.child(
-                                        popover(
-                                            "context-tooltip",
-                                            Anchor::Slot(self.context_anchor.clone()),
-                                        )
-                                        .side(Side::Top)
-                                        .align(Align::End)
-                                        .max_width(240.)
-                                        .padding(10.)
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .text_size(px(12.))
-                                                .line_height(px(16.))
-                                                .text_color(content(1.))
-                                                .child(headline)
-                                                .when_some(detail, |d, detail| {
-                                                    d.child(
-                                                        div()
-                                                            .text_size(px(11.))
-                                                            .text_color(content(0.5))
-                                                            .child(detail),
-                                                    )
-                                                })
-                                                .when_some(
-                                                    ratio.and_then(crate::context_meter::advice),
-                                                    |d, advice| {
-                                                        d.child(
-                                                            div()
-                                                                .pt(px(4.))
-                                                                .text_size(px(11.))
-                                                                .text_color(
-                                                                    crate::context_meter::tint(
-                                                                        ratio.unwrap_or(0.),
-                                                                    ),
-                                                                )
-                                                                .child(advice),
-                                                        )
-                                                    },
-                                                ),
-                                        ),
-                                    )
-                                }),
-                        )
+                        d.child(self.context_gauge("context-meter", cx))
                     }),
             )
     }

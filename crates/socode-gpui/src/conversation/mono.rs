@@ -565,6 +565,7 @@ impl Conversation {
         self.resolved_model = None;
         self.refresh_catalog(cx);
         self.save_settings(cx);
+        self.read_context_settings(cx);
         cx.emit(SessionChanged);
         cx.notify();
         Ok(())
@@ -737,6 +738,7 @@ impl Conversation {
     }
     /// `ModelPicker` with `hideSettings`: its trigger opens the model list.
     pub(super) fn toggle_mono_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_window.open = false;
         if self.mono_ui.models.is_some() {
             self.close_mono_models(window, cx);
             return;
@@ -1166,17 +1168,6 @@ impl Conversation {
                 .justify_center()
                 .hover(|s| s.bg(content(0.08)))
         };
-        let ratio = self.context.and_then(|usage| usage.ratio());
-        let headline = ratio
-            .map(|r| format!("{:.0}% context used", r * 100.))
-            .unwrap_or_else(|| "No context used yet".into());
-        let detail = self.context.map(|usage| {
-            format!(
-                "{} / {} tokens",
-                socode_core::context::format_tokens(usage.used),
-                socode_core::context::format_tokens(usage.window.unwrap_or(0))
-            )
-        });
         div()
             .min_w_0()
             .flex()
@@ -1246,75 +1237,9 @@ impl Conversation {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(
-                        // A Mono is one long conversation; this is how full its
-                        // current thread is. It rotates threads itself.
-                        div()
-                            .id("mono-context-meter")
-                            .debug_selector(|| "mono-context-meter".into())
-                            .role(Role::Image)
-                            .aria_label(format!(
-                                "{headline}{}",
-                                detail
-                                    .as_ref()
-                                    .map(|s| format!(", {s}"))
-                                    .unwrap_or_default()
-                            ))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .child(self.context_anchor.probe())
-                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                this.context_hovered = *hovered;
-                                cx.notify();
-                            }))
-                            .child(crate::context_meter::bar(
-                                "mono-context-skull",
-                                ratio.unwrap_or(0.),
-                            ))
-                            .when(self.context_hovered, |d| {
-                                d.child(
-                                    popover(
-                                        "mono-context-tooltip",
-                                        Anchor::Slot(self.context_anchor.clone()),
-                                    )
-                                    .side(Side::Top)
-                                    .align(Align::End)
-                                    .max_width(240.)
-                                    .padding(10.)
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .text_size(px(12.))
-                                            .line_height(px(16.))
-                                            .text_color(content(1.))
-                                            .child(headline)
-                                            .when_some(detail, |d, detail| {
-                                                d.child(
-                                                    div()
-                                                        .text_size(px(11.))
-                                                        .text_color(content(0.5))
-                                                        .child(detail),
-                                                )
-                                            })
-                                            .when_some(
-                                                ratio.and_then(crate::context_meter::advice),
-                                                |d, advice| {
-                                                    d.child(
-                                                        div()
-                                                            .pt(px(4.))
-                                                            .text_size(px(11.))
-                                                            .text_color(crate::context_meter::tint(
-                                                                ratio.unwrap_or(0.),
-                                                            ))
-                                                            .child(advice),
-                                                    )
-                                                },
-                                            ),
-                                    ),
-                                )
-                            }),
-                    ),
+                    // A Mono is one long conversation; this is how full its
+                    // current thread is. It rotates threads itself.
+                    .child(self.context_gauge("mono-context-meter", cx)),
             )
             .into_any_element()
     }
