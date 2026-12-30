@@ -2141,6 +2141,14 @@ impl Element for InputElement {
         } else {
             i.scroll_x
         };
+        let scroll_x = if !i.single_line || placeholder {
+            px(0.)
+        } else {
+            let content_width = lines
+                .first()
+                .map_or(px(0.), |line| line.size(line_height).width);
+            scroll_x.min((content_width + px(2.) - bounds.size.width).max(px(0.)))
+        };
         let pending = i.reveal_pending;
         let reveal = pending && i.focus.is_focused(w);
         if reveal {
@@ -3277,6 +3285,51 @@ mod native_input_tests {
                 (px(0.), px(0.))
             );
         }
+
+        // Replacing a long scrolled text with a short one typed character by
+        // character resets scroll_x to 0 instead of leaving the leading chars clipped.
+        replace(window, &"*.javascript, *.typescript, ".repeat(10), cx);
+        assert!(input.read_with(cx, |i, _| i.scroll_x) > px(0.));
+        cx.simulate_keystrokes(
+            window.into(),
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+        );
+        for ch in "*.zig".chars() {
+            cx.simulate_input(window.into(), &ch.to_string());
+            cx.refresh().unwrap();
+        }
+        input.read_with(cx, |i, _| {
+            assert_eq!(i.content.as_ref(), "*.zig");
+            assert_eq!(i.scroll_x, px(0.));
+        });
+
+        // Deleting from the end of a long scrolled text pulls scroll_x back so
+        // no empty room is left on the right.
+        replace(window, &"abcdefghij ".repeat(12), cx);
+        let initial_scroll = input.read_with(cx, |i, _| i.scroll_x);
+        assert!(initial_scroll > px(0.));
+        for _ in 0..30 {
+            cx.simulate_keystrokes(window.into(), "backspace");
+            cx.refresh().unwrap();
+            input.read_with(cx, |i, _| {
+                let width = i
+                    .lines
+                    .first()
+                    .map_or(px(0.), |line| line.size(i.line_height()).width);
+                let max_scroll = (width + px(2.) - bounds.size.width).max(px(0.));
+                assert!(
+                    i.scroll_x <= max_scroll,
+                    "scroll_x {:?} exceeded max_scroll {:?}",
+                    i.scroll_x,
+                    max_scroll
+                );
+            });
+        }
+        assert!(input.read_with(cx, |i, _| i.scroll_x) < initial_scroll);
     }
     #[gpui::test]
     fn secret_fields_preserve_unicode_value_and_mask_drawing_ime_and_clipboard(
