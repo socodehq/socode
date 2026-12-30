@@ -1,4 +1,5 @@
 //! The side menu lists only what belongs to its own session.
+use super::super::session_changes::tests::tipped;
 use super::*;
 use crate::shell::tests::window;
 use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle, size};
@@ -317,6 +318,22 @@ fn the_folder_row_opens_its_menu(cx: &mut TestAppContext) {
             );
         })
         .unwrap();
+}
+
+#[gpui::test]
+fn a_rows_tooltip_hides_while_its_menu_is_open(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    click(cx, format!("session-menu-toggle-{chat}"));
+    let folder = || format!("session-menu-folder-{chat}");
+    assert!(tipped(cx, folder()));
+    click(cx, folder());
+    assert!(!tipped(cx, folder()));
+    window
+        .update(cx, |shell, _, cx| shell.close_menu(cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(tipped(cx, folder()));
 }
 
 #[gpui::test]

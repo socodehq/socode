@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     inbox::state_color,
     right_panel::{DIFF_ADD, DIFF_DEL, format_integer, tabular},
-    theme::{content, icon, icon_button, tip},
+    theme::{content, icon, icon_button_menu, tip},
 };
 use gpui::Task;
 use socode_core::{
@@ -351,10 +351,13 @@ impl Shell {
             icon("file-diff", 16.),
             name.to_owned(),
         );
+        let menu_open = self.menu_open(&MenuTarget::SessionCreatePr(host));
         pressable(row, format!("Open the changes in {name}"), false)
             .child(line_counts(totals.additions, totals.deletions))
             .children(create)
-            .tooltip(tip(totals_tip(totals.base.as_deref())))
+            .when(!menu_open, |d| {
+                d.tooltip(tip(totals_tip(totals.base.as_deref())))
+            })
             .on_click(
                 cx.listener(move |this, _, window, cx| this.open_menu_changes(host, window, cx)),
             )
@@ -375,16 +378,22 @@ impl Shell {
             _ => ("git-pull-request", "Open"),
         };
         let target = MenuTarget::SessionPull(host, at);
+        let menu_open = self.menu_open(&target);
         let anchor = AnchorSlot::default();
-        let more = icon_button("session-menu-pull-more", "More", "more-horizontal")
-            .debug_selector(move || format!("session-menu-pull-more-{host}-{at}"))
-            .relative()
-            .when(self.menu_open(&target), |d| d.bg(content(0.07)))
-            .child(anchor.probe())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.toggle_menu_under(&target, &anchor, window, cx)
-            }));
+        let more = icon_button_menu(
+            "session-menu-pull-more",
+            "More",
+            "more-horizontal",
+            menu_open,
+        )
+        .debug_selector(move || format!("session-menu-pull-more-{host}-{at}"))
+        .relative()
+        .when(menu_open, |d| d.bg(content(0.07)))
+        .child(anchor.probe())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.toggle_menu_under(&target, &anchor, window, cx)
+        }));
         let row = menu_row(
             "session-menu-pull-title",
             format!("session-menu-pull-title-{host}-{at}"),
@@ -394,7 +403,7 @@ impl Shell {
         let url = pull.url.clone();
         let title = pressable(row, format!("{state} pull request: {}", pull.title), false)
             .child(more)
-            .tooltip(tip(pull.title.clone()))
+            .when(!menu_open, |d| d.tooltip(tip(pull.title.clone())))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_menu_url(host, url.clone(), window, cx)
             }));

@@ -3,7 +3,7 @@
 use super::session_changes::{ChangesHost, Reading, unless_testing};
 use super::*;
 use crate::{
-    changes::{Changes, split_button},
+    changes::{Changes, PullCreated, split_button},
     pr_dialog::small_button,
     right_panel::spinner,
     theme::{content, tip},
@@ -55,6 +55,22 @@ pub(super) fn default_host() -> Arc<dyn MergeHost> {
 // ---- Create PR ----
 
 impl Shell {
+    /// A checkout that just got a pull request no longer offers one, and its
+    /// list is read again.
+    pub(super) fn observe_created_pulls(&mut self, cx: &mut Context<Self>) {
+        let observer = cx.observe_global::<PullCreated>(|this, cx| {
+            let checkout = path_key(&cx.global::<PullCreated>().0);
+            for changes in this.session_changes.values_mut() {
+                if path_key(&changes.shown.folder) == checkout {
+                    changes.shown.branch_open = true;
+                    changes.stale = true;
+                }
+            }
+            cx.notify();
+        });
+        self.observations.push(observer);
+    }
+
     /// Offered for a branch with something to propose and no open pull
     /// request, once the host has answered.
     pub(super) fn create_pr_button(
@@ -72,13 +88,14 @@ impl Shell {
             return None;
         }
         let target = MenuTarget::SessionCreatePr(host);
+        let open = self.menu_open(&target);
         let anchor = AnchorSlot::default();
         let (create, options) = split_button(
             "session-menu-create-pr",
             "session-menu-create-pr-options",
             22.,
             content(1.),
-            self.menu_open(&target),
+            open,
         );
         let split = div()
             .relative()
@@ -103,7 +120,7 @@ impl Shell {
                 options
                     .debug_selector(move || format!("session-menu-create-pr-options-{host}"))
                     .aria_label("More Git actions")
-                    .tooltip(tip("More Git actions"))
+                    .when(!open, |d| d.tooltip(tip("More Git actions")))
                     .cursor_pointer()
                     .hover(|s| s.bg(content(0.8)))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -224,13 +241,15 @@ async fn ask_and_merge(
     let detail = merge_question(&pull, &now, &setup)?;
     let answers = merge_answers(&setup);
     let prompt = shell.update_in(cx, |_, window, cx| {
-        window.prompt(
-            gpui::PromptLevel::Warning,
-            &format!("Merge pull request #{number}?"),
-            Some(&detail),
-            &answers,
-            cx,
-        )
+        crate::modal::without_default(|| {
+            window.prompt(
+                gpui::PromptLevel::Warning,
+                &format!("Merge pull request #{number}?"),
+                Some(&detail),
+                &answers,
+                cx,
+            )
+        })
     });
     let Ok(prompt) = prompt else {
         return Ok(());

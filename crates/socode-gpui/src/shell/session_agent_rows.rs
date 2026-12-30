@@ -129,17 +129,20 @@ impl Shell {
             "Memory",
         );
         let row = match index {
-            Some(path) => pressable(row, MEMORY_LABEL.to_owned(), false).on_click(cx.listener(
-                move |this, _, window, cx| this.open_menu_file(host, path.clone(), window, cx),
-            )),
+            Some(path) => pressable(row, MEMORY_LABEL.to_owned(), false)
+                .tooltip(tip(MEMORY_LABEL))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_menu_file(host, path.clone(), window, cx)
+                })),
             None => self.row_with_menu(
                 row,
                 MEMORY_LABEL.to_owned(),
+                MEMORY_LABEL,
                 MenuTarget::SessionMemory(host),
                 cx,
             ),
         };
-        Some(row.tooltip(tip(MEMORY_LABEL)).into_any_element())
+        Some(row.into_any_element())
     }
 
     fn agent_notes(&self, host: i64) -> &[PathBuf] {
@@ -226,13 +229,13 @@ impl Shell {
             "Remote Control",
         );
         let row = if linked {
-            self.row_with_menu(row, label.to_string(), MenuTarget::SessionRemote(host), cx)
+            let target = MenuTarget::SessionRemote(host);
+            self.row_with_menu(row, label.to_string(), label, target, cx)
         } else {
-            row
+            row.tooltip(tip(label))
         };
         Some(
-            row.tooltip(tip(label))
-                .children(mark)
+            row.children(mark)
                 .child(
                     div()
                         .flex_shrink_0()

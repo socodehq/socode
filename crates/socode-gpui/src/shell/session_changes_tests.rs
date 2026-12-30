@@ -123,6 +123,16 @@ pub(crate) fn click(cx: &mut VisualTestContext, name: String) {
     cx.run_until_parked();
 }
 
+/// Rests the pointer on `name`: whether a tooltip is up then.
+pub(crate) fn tipped(cx: &mut VisualTestContext, name: String) -> bool {
+    let at = bounds(cx, name.clone()).unwrap_or_else(|| panic!("{name} is drawn"));
+    cx.simulate_mouse_move(at.center(), None, Modifiers::default());
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    cx.debug_bounds("theme-tip").is_some()
+}
+
 /// The ids and labels of a menu's actions.
 pub(crate) fn offered(items: Vec<MenuItem>) -> Vec<(String, String)> {
     (items.into_iter())
@@ -369,6 +379,25 @@ fn the_more_menu_copies_the_link_and_the_number(cx: &mut TestAppContext) {
             }
         })
         .unwrap();
+}
+
+#[gpui::test]
+fn an_open_menu_hides_the_tooltips_of_its_button_and_row(cx: &mut TestAppContext) {
+    let fake = Fake::new(Some(totals(Some("main"))), Some(Vec::new()));
+    let (window, chat) = shown(cx, &fake);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let options = || format!("session-menu-create-pr-options-{chat}");
+    assert!(tipped(visual, options()));
+    click(visual, options());
+    assert!(!tipped(visual, options()));
+
+    let fake = Fake::new(None, Some(vec![pull(7)]));
+    let (window, chat) = shown(cx, &fake);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let more = || format!("session-menu-pull-more-{chat}-0");
+    assert!(tipped(visual, more()));
+    click(visual, more());
+    assert!(!tipped(visual, more()));
 }
 
 #[gpui::test]

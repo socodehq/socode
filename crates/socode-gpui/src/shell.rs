@@ -1577,6 +1577,7 @@ impl Shell {
         this.observe_accounts(cx);
         this.load_note_count(cx);
         this.observe_picker_preferences(cx);
+        this.observe_created_pulls(cx);
         let mono_owner = cx.weak_entity();
         let monos = cx.new(|cx| {
             crate::monos::Monos::new(

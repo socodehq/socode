@@ -613,16 +613,21 @@ impl Shell {
             .is_some_and(|panel| panel.folded.iter().any(|folded| folded == name))
     }
 
-    /// A row that drops `target`'s menu under itself.
+    /// A row that drops `target`'s menu under itself. Its tooltip, `hint`, is
+    /// away while the menu is open.
     pub(super) fn row_with_menu(
         &self,
         row: gpui::Stateful<gpui::Div>,
         label: String,
+        hint: impl Into<SharedString>,
         target: MenuTarget,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let anchor = AnchorSlot::default();
-        pressable(row, label, self.menu_open(&target))
+        let open = self.menu_open(&target);
+        let hint: SharedString = hint.into();
+        pressable(row, label, open)
+            .when(!open, |d| d.tooltip(tip(hint)))
             .relative()
             .child(anchor.probe())
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -679,8 +684,7 @@ impl Shell {
                 self.project_label(&cwd),
             )
             .into_any_element(),
-            self.row_with_menu(row, label, MenuTarget::SessionFolder(host), cx)
-                .tooltip(tip(folder))
+            self.row_with_menu(row, label, folder, MenuTarget::SessionFolder(host), cx)
                 .into_any_element(),
         ];
         if let Some((_, full, shown)) = self.menu_branch_copy(host, cx) {
@@ -691,8 +695,7 @@ impl Shell {
                 shown.clone(),
             );
             rows.push(
-                self.row_with_menu(row, shown, MenuTarget::SessionBranch(host), cx)
-                    .tooltip(tip(full))
+                self.row_with_menu(row, shown, full, MenuTarget::SessionBranch(host), cx)
                     .into_any_element(),
             );
         }

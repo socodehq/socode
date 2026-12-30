@@ -166,6 +166,55 @@ fn create_pr_opens_the_apps_dialog_for_the_chats_worktree(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_pull_request_made_in_the_dialog_takes_create_pr_away(cx: &mut TestAppContext) {
+    let fake = Fake::new(Some(totals(Some("main"))), Some(Vec::new()));
+    let (window, chat) = shown(cx, &fake);
+    let mut backend = PrFake::new();
+    // Nothing for the Inbox or a browser to open.
+    backend.url = "";
+    let backend = Arc::new(backend);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.ensure_right_panel(w, cx);
+            let changes = shell.right_panel.as_ref().unwrap().read(cx).changes.clone();
+            changes.update(cx, |changes, _| changes.pr_backend = backend.clone());
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let button = || format!("session-menu-create-pr-{chat}");
+    click(visual, button());
+    let reads = fake.reads.lock().unwrap().len();
+    *fake.pulls.lock().unwrap() = Some(vec![pull(7)]);
+    click(visual, "pr-create".into());
+    assert_eq!(backend.opens.load(Ordering::SeqCst), 1);
+    assert!(bounds(visual, "pr-create".into()).is_none());
+    assert!(bounds(visual, button()).is_none());
+    assert_eq!(fake.reads.lock().unwrap().len(), reads + 1);
+    assert_eq!(listed(window, chat, visual).number, 7);
+}
+
+#[gpui::test]
+fn only_the_checkout_that_got_a_pull_request_is_read_again(cx: &mut TestAppContext) {
+    let fake = Fake::new(Some(totals(Some("main"))), Some(Vec::new()));
+    let (window, chat) = shown(cx, &fake);
+    let folder = window
+        .update(cx, |shell, _, _| {
+            shell.session_changes[&chat].shown.folder.clone()
+        })
+        .unwrap();
+    *fake.pulls.lock().unwrap() = Some(vec![pull(7)]);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    for (checkout, left) in [("/work/elsewhere".to_owned(), true), (folder, false)] {
+        visual.update(|_, cx| cx.set_global(PullCreated(checkout)));
+        visual.run_until_parked();
+        let button = bounds(visual, format!("session-menu-create-pr-{chat}"));
+        assert_eq!(button.is_some(), left);
+        let reads = fake.reads.lock().unwrap().len();
+        assert_eq!(reads, if left { 1 } else { 2 });
+    }
+}
+
+#[gpui::test]
 fn merge_is_offered_only_when_the_host_would_merge(cx: &mut TestAppContext) {
     let with = |number, state: &str, draft, mergeable| PullOverview {
         state: state.into(),
@@ -224,6 +273,25 @@ fn a_merge_is_confirmed_first_and_cancel_merges_nothing(cx: &mut TestAppContext)
     // It can be asked again.
     click(visual, button());
     assert!(visual.has_pending_prompt());
+}
+
+#[gpui::test]
+fn return_does_not_merge_and_escape_cancels(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_prompt_builder(crate::modal::prompt_builder));
+    let merges = Merges::new(None);
+    let (window, chat, _) = with_pull(cx, &merges);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    click(visual, format!("session-menu-merge-{chat}-0"));
+    assert!(visual.update(|window, _| window.has_active_prompt()));
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert!(visual.update(|window, _| window.has_active_prompt()));
+    assert!(merges.merged.lock().unwrap().is_empty());
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(!visual.update(|window, _| window.has_active_prompt()));
+    assert!(merges.merged.lock().unwrap().is_empty());
+    assert_eq!(error(window, visual), None);
 }
 
 #[gpui::test]

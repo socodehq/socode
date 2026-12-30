@@ -636,7 +636,26 @@ pub(crate) fn icon_button_tinted(
 ) -> Stateful<Div> {
     chrome_button(id, label, path, enabled, 0.1, Some(run_tint(tint)))
 }
+/// [`icon_button`] for one that opens a menu: no tooltip while it is `open`.
+pub(crate) fn icon_button_menu(
+    id: &'static str,
+    label: &'static str,
+    path: &'static str,
+    open: bool,
+) -> Stateful<Div> {
+    untipped_button(id, label, path, true, 0.1, None).when(!open, |d| d.tooltip(tip(label)))
+}
 fn chrome_button(
+    id: &'static str,
+    label: &'static str,
+    path: &'static str,
+    enabled: bool,
+    hover_alpha: f32,
+    tint: Option<Hsla>,
+) -> Stateful<Div> {
+    untipped_button(id, label, path, enabled, hover_alpha, tint).tooltip(tip(label))
+}
+fn untipped_button(
     id: &'static str,
     label: &'static str,
     path: &'static str,
@@ -654,7 +673,6 @@ fn chrome_button(
         .id(id)
         .role(Role::Button)
         .aria_label(label)
-        .tooltip(tip(label))
         .group("chrome-button")
         .cursor_pointer()
         .flex()

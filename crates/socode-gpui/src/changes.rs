@@ -66,6 +66,11 @@ pub(crate) enum ChangesEvent {
     Reveal,
 }
 
+/// The checkout whose pull request the New Pull Request dialog last created,
+/// for views that list pull requests themselves.
+pub(crate) struct PullCreated(pub(crate) String);
+impl gpui::Global for PullCreated {}
+
 /// Where the branch switcher opens.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum BranchPlace {
@@ -1229,8 +1234,9 @@ impl Changes {
             .filter(|d| Some(&d.head_branch) == branch.as_ref());
         let harness = self.form.read(cx).text_harness(cx);
         let (cwd, backend) = (self.cwd.clone(), self.pr_backend.clone());
+        let checkout = cwd.clone();
         let dialog = cx.new(|cx| PrDialog::new(cwd, backend, draft, harness, window, cx));
-        let subscription = cx.subscribe(&dialog, |this, dialog, event: &PrDialogEvent, cx| {
+        let subscription = cx.subscribe(&dialog, move |this, dialog, event: &PrDialogEvent, cx| {
             match event {
                 PrDialogEvent::Close(draft) => {
                     this.pr_dialog = None;
@@ -1240,6 +1246,7 @@ impl Changes {
                     let title = dialog.read(cx).title.read(cx).content.to_string();
                     this.pr_dialog = None;
                     this.pr_draft = None;
+                    cx.set_global(PullCreated(checkout.clone()));
                     this.mutated(cx);
                     this.load_pr(cx);
                     this.set_status(&format!("Created pull request #{}", pr.number), cx);
