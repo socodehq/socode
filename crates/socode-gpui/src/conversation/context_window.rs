@@ -1010,6 +1010,31 @@ mod tests {
         assert_eq!(level.limit, Some(500_000));
     }
 
+    #[test]
+    fn the_newest_finished_compaction_is_dated() {
+        let row = |at: u64, state: ToolState| {
+            let mut tool = ToolCall::new(&format!("native-compaction-{at}-1"), "contextCompaction");
+            tool.state = state;
+            socode_core::transcript::Row {
+                role: "tool".into(),
+                text: serde_json::to_string(&tool).unwrap(),
+                first: true,
+                sent_at: None,
+            }
+        };
+        let mut rows = vec![
+            row(1_000, ToolState::Completed),
+            row(2_000, ToolState::Completed),
+            row(3_000, ToolState::Failed),
+        ];
+        assert_eq!(compacted_at(&rows), Some(2_000));
+        rows[1].sent_at = Some(2_500);
+        assert_eq!(compacted_at(&rows), Some(2_500));
+        assert_eq!(compacted_at(&rows[2..]), None);
+        assert_eq!(compacted_label(1_000, 1_000), "Compacted just now");
+        assert_eq!(compacted_label(1_000, 301_000), "Compacted 5m ago");
+    }
+
     fn open(
         provider: &str,
         cx: &mut TestAppContext,
