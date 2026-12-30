@@ -199,11 +199,7 @@ fn a_detached_checkout_offers_its_commit() {
     };
     assert_eq!(
         branch_copy("abc1234", Some(&snapshot), "/work/tree"),
-        (
-            "Copy Commit Hash",
-            "abc1234def5678".into(),
-            "Detached abc1234".into()
-        )
+        (true, "abc1234def5678".into(), "Detached abc1234".into())
     );
     // Without the checkout's own entry, only the short hash is known.
     assert_eq!(
@@ -212,8 +208,50 @@ fn a_detached_checkout_offers_its_commit() {
     );
     assert_eq!(
         branch_copy("topic", None, "/work/tree"),
-        ("Copy Branch Name", "topic".into(), "topic".into())
+        (false, "topic".into(), "topic".into())
     );
+}
+
+#[test]
+fn a_tooltip_keeps_no_user_info_of_an_address() {
+    for (text, clean) in [
+        ("/work/monocode", "/work/monocode"),
+        ("https://acme.dev/a@b", "https://acme.dev/a@b"),
+        (
+            "See https://someone:secret-token@acme.dev/page now",
+            "See https://acme.dev/page now",
+        ),
+        (
+            "ssh://git@acme.dev, https://t@acme.dev?x",
+            "ssh://acme.dev, https://acme.dev?x",
+        ),
+        ("mail someone@acme.dev", "mail someone@acme.dev"),
+    ] {
+        assert_eq!(without_user_info(text), clean);
+    }
+}
+
+#[gpui::test]
+fn a_rows_tooltip_has_two_lines_and_a_buttons_has_one(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.session_details.entry(chat).or_default().branch = Some("topic".into());
+            finish_turn(shell, chat, vec![publish_row("/work/plan.html", PAGE)], cx);
+            shell.toggle_session_menu(chat, w, cx);
+        })
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    let two_lines = |cx: &mut VisualTestContext, name: String| {
+        assert!(tipped(cx, name));
+        cx.debug_bounds("theme-tip-detail").is_some()
+    };
+    for row in ["project", "folder", "branch"] {
+        assert!(two_lines(cx, format!("session-menu-{row}-{chat}")), "{row}");
+    }
+    assert!(two_lines(cx, "session-menu-output-0".into()));
+    assert!(!two_lines(cx, format!("session-menu-toggle-{chat}")));
 }
 
 #[gpui::test]

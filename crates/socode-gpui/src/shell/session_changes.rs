@@ -1,7 +1,7 @@
 //! The side menu's Changes: how much a chat's checkout differs from the
 //! default branch, and the pull requests linked to the chat or its branch.
 //! Read off the UI thread, and only while the menu is drawn.
-use super::session_menu::{menu_row, pressable};
+use super::session_menu::{menu_row, pressable, row_tip};
 use super::*;
 use crate::{
     inbox::state_color,
@@ -137,6 +137,25 @@ fn totals_tip(base: Option<&str>) -> String {
             format!("Compared with {base}: this branch's commits and uncommitted changes")
         }
         None => "Uncommitted changes, compared with the last commit".into(),
+    }
+}
+
+fn totals_text(totals: &BranchTotals) -> String {
+    let files = match totals.files {
+        1 => "1 file".to_owned(),
+        files => format!("{} files", format_integer(files)),
+    };
+    format!(
+        "{files} changed, +{} -{}",
+        format_integer(totals.additions),
+        format_integer(totals.deletions)
+    )
+}
+
+fn pull_text(state: &str, checks: &Checks) -> String {
+    match checks_text(checks) {
+        Some(checks) => format!("{state} \u{b7} {checks}"),
+        None => state.to_owned(),
     }
 }
 
@@ -355,7 +374,10 @@ impl Shell {
             .child(line_counts(totals.additions, totals.deletions))
             .children(create)
             .when(!menu_open, |d| {
-                d.tooltip(tip(totals_tip(totals.base.as_deref())))
+                d.tooltip(row_tip(
+                    &totals_text(totals),
+                    &totals_tip(totals.base.as_deref()),
+                ))
             })
             .on_click(
                 cx.listener(move |this, _, window, cx| this.open_menu_changes(host, window, cx)),
@@ -402,7 +424,9 @@ impl Shell {
         let url = pull.url.clone();
         let title = pressable(row, format!("{state} pull request: {}", pull.title), false)
             .child(more)
-            .when(!menu_open, |d| d.tooltip(tip(pull.title.clone())))
+            .when(!menu_open, |d| {
+                d.tooltip(row_tip(&pull.title, &pull_text(state, &pull.checks)))
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_menu_url(host, url.clone(), window, cx)
             }));

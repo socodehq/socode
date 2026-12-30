@@ -4,7 +4,7 @@ use crate::{
     explorer::{ENTRY_FONT_SIZE, ROW},
     review::ReviewTab,
     right_panel::{selection, stroke},
-    theme::{content, icon, icon_button, section_label, tip},
+    theme::{content, icon, icon_button, section_label, tip_with},
 };
 use socode_core::{
     files::path_key,
@@ -13,7 +13,7 @@ use socode_core::{
     tool::{ToolCall, ToolState},
     visual::VisualDocument,
 };
-use std::{path::Path, time::Instant};
+use std::{path::Path, sync::LazyLock, time::Instant};
 
 pub(super) const MENU_WIDTH: f32 = 264.;
 
@@ -182,26 +182,72 @@ pub(super) fn row_detail(text: String) -> gpui::Div {
         .child(text)
 }
 
-/// For `branch` of the checkout at `folder`: what copying it is called, what
-/// is copied and what its row reads. A detached checkout offers its commit.
-fn branch_copy(
-    branch: &str,
-    snapshot: Option<&Snapshot>,
-    folder: &str,
-) -> (&'static str, String, String) {
+/// For `branch` of the checkout at `folder`: whether it is a detached commit,
+/// what copying it gives and what its row reads.
+fn branch_copy(branch: &str, snapshot: Option<&Snapshot>, folder: &str) -> (bool, String, String) {
     let Some(snapshot) = snapshot.filter(|snapshot| snapshot.detached) else {
-        return ("Copy Branch Name", branch.to_owned(), branch.to_owned());
+        return (false, branch.to_owned(), branch.to_owned());
     };
     let head = (snapshot.worktrees.iter())
         .find(|tree| path_key(&tree.path) == path_key(folder) && !tree.head.is_empty())
         .map(|tree| tree.head.as_str());
     let hash = head.or(snapshot.current.as_deref()).unwrap_or(branch);
     let short: String = hash.chars().take(7).collect();
-    (
-        "Copy Commit Hash",
-        hash.to_owned(),
-        format!("Detached {short}"),
-    )
+    (true, hash.to_owned(), format!("Detached {short}"))
+}
+
+fn computer_name() -> &'static str {
+    static NAME: LazyLock<String> = LazyLock::new(|| {
+        if cfg!(test) {
+            return "sample-computer".into();
+        }
+        let name = host_name().unwrap_or_default();
+        let name = name.strip_suffix(".local").unwrap_or(&name);
+        if name.is_empty() {
+            "This computer".into()
+        } else {
+            name.to_owned()
+        }
+    });
+    &NAME
+}
+
+#[cfg(unix)]
+fn host_name() -> Option<String> {
+    let mut name = [0u8; 256];
+    // SAFETY: gethostname writes no more than the length it is given.
+    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
+        return None;
+    }
+    let name = std::ffi::CStr::from_bytes_until_nul(&name).ok()?;
+    Some(name.to_string_lossy().into_owned())
+}
+#[cfg(not(unix))]
+fn host_name() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok()
+}
+
+/// `text` with the `user:token@` of the addresses in it taken out.
+fn without_user_info(text: &str) -> String {
+    let mut parts = text.split("://");
+    let mut clean = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let end = part
+            .find(|c: char| c.is_whitespace() || "/?#".contains(c))
+            .unwrap_or(part.len());
+        let host = part[..end].rfind('@').map_or(0, |at| at + 1);
+        clean.push_str("://");
+        clean.push_str(&part[host..]);
+    }
+    clean
+}
+
+/// A row's tooltip: what it is, and the rest of it below.
+pub(super) fn row_tip(
+    title: &str,
+    detail: &str,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + use<> {
+    tip_with(without_user_info(title), without_user_info(detail))
 }
 
 fn terminal_item() -> MenuItem {
@@ -228,7 +274,7 @@ impl Shell {
             .or_else(|| crate::git_cache::get(folder)?.current)
     }
 
-    fn menu_branch_copy(&self, host: i64, cx: &App) -> Option<(&'static str, String, String)> {
+    fn menu_branch_copy(&self, host: i64, cx: &App) -> Option<(bool, String, String)> {
         let branch = self.menu_branch(host, cx)?;
         let folder = self.session_working_copy(host, cx);
         let snapshot = crate::git_cache::get(folder);
@@ -509,7 +555,12 @@ impl Shell {
         cx: &App,
     ) -> (SharedString, Vec<MenuItem>, f32, MenuStyle) {
         let mut items = Vec::new();
-        if let Some((label, ..)) = self.menu_branch_copy(host, cx) {
+        if let Some((detached, ..)) = self.menu_branch_copy(host, cx) {
+            let label = if detached {
+                "Copy Commit Hash"
+            } else {
+                "Copy Branch Name"
+            };
             items.push(MenuAction::new("copy-branch", label).into());
             items.push(MenuItem::Separator);
         }
@@ -656,21 +707,20 @@ impl Shell {
             .is_some_and(|panel| panel.folded.iter().any(|folded| folded == name))
     }
 
-    /// A row that drops `target`'s menu under itself. Its tooltip, `hint`, is
-    /// away while the menu is open.
+    /// A row that drops `target`'s menu under itself. Its tooltip, `hint`'s
+    /// two lines, is away while the menu is open.
     pub(super) fn row_with_menu(
         &self,
         row: gpui::Stateful<gpui::Div>,
         label: String,
-        hint: impl Into<SharedString>,
+        hint: (&str, &str),
         target: MenuTarget,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let anchor = AnchorSlot::default();
         let open = self.menu_open(&target);
-        let hint: SharedString = hint.into();
         pressable(row, label, open)
-            .when(!open, |d| d.tooltip(tip(hint)))
+            .when(!open, |d| d.tooltip(row_tip(hint.0, hint.1)))
             .relative()
             .child(anchor.probe())
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -707,10 +757,10 @@ impl Shell {
                     .text_color(content(0.45))
                     .child(parent)
             }));
-        let glyph = if path_key(&folder) != path_key(&cwd) {
-            "layers-01"
+        let (glyph, kind) = if path_key(&folder) != path_key(&cwd) {
+            ("layers-01", "Worktree")
         } else {
-            "folder"
+            ("folder", "Folder")
         };
         let row = menu_row(
             ("session-menu-folder", key),
@@ -726,19 +776,32 @@ impl Shell {
                 self.project_mark(&cwd, 16.),
                 self.project_label(&cwd),
             )
+            .tooltip(row_tip("Local session", computer_name()))
             .into_any_element(),
-            self.row_with_menu(row, label, folder, MenuTarget::SessionFolder(host), cx)
-                .into_any_element(),
+            self.row_with_menu(
+                row,
+                label,
+                (kind, &folder),
+                MenuTarget::SessionFolder(host),
+                cx,
+            )
+            .into_any_element(),
         ];
-        if let Some((_, full, shown)) = self.menu_branch_copy(host, cx) {
+        if let Some((detached, full, shown)) = self.menu_branch_copy(host, cx) {
             let row = menu_row(
                 ("session-menu-branch", key),
                 format!("session-menu-branch-{host}"),
                 icon("git-branch", 16.),
                 shown.clone(),
             );
+            let title = if detached {
+                "Detached commit"
+            } else {
+                "Branch"
+            };
+            let target = MenuTarget::SessionBranch(host);
             rows.push(
-                self.row_with_menu(row, shown, full, MenuTarget::SessionBranch(host), cx)
+                self.row_with_menu(row, shown, (title, &full), target, cx)
                     .into_any_element(),
             );
         }
@@ -769,7 +832,7 @@ impl Shell {
                         false,
                     )
                     .child(row_detail(kind.to_owned()))
-                    .tooltip(tip(relative))
+                    .tooltip(row_tip(&name, &relative))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_menu_file(host, path.clone(), window, cx)
                     }))
@@ -785,6 +848,7 @@ impl Shell {
                     false,
                 )
                 .child(row_detail("Visual".to_owned()))
+                .tooltip(row_tip(&title, "Visual in this chat"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.reveal_menu_visual(host, &visual, row, window, cx)
                 }))
@@ -799,7 +863,7 @@ impl Shell {
                     false,
                 )
                 .child(row_detail("Artifact".to_owned()))
-                .tooltip(tip(tooltip))
+                .tooltip(row_tip(&title, &tooltip))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_menu_url(host, url.clone(), window, cx)
                 }))

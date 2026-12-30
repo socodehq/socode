@@ -690,7 +690,7 @@ fn untipped_button(
         }))
 }
 /// A tooltip naming what a control does, drawn like the rest of the chrome's.
-pub(crate) struct Tip(SharedString);
+pub(crate) struct Tip(SharedString, Option<SharedString>);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -707,13 +707,28 @@ impl Render for Tip {
             .line_height(px(17.))
             .text_color(content(1.))
             .child(self.0.clone())
+            .children(self.1.clone().map(|detail| {
+                div()
+                    .debug_selector(|| "theme-tip-detail".into())
+                    .text_color(content(0.6))
+                    .child(detail)
+            }))
     }
 }
 
 /// A tooltip builder showing `text`, for `.tooltip(theme::tip(…))`.
 pub(crate) fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let text: SharedString = text.into();
-    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+    move |_, cx| cx.new(|_| Tip(text.clone(), None)).into()
+}
+
+/// [`tip`] with `detail` dimmed on a line of its own.
+pub(crate) fn tip_with(
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let (title, detail): (SharedString, SharedString) = (title.into(), detail.into());
+    move |_, cx| cx.new(|_| Tip(title.clone(), Some(detail.clone()))).into()
 }
 
 // `.primary-action` paints with literal white and black, not theme ink.

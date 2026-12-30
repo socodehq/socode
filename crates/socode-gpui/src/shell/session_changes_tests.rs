@@ -162,6 +162,26 @@ fn the_tooltip_says_what_the_totals_are_compared_with() {
 }
 
 #[test]
+fn the_tooltips_name_the_totals_and_a_pull_requests_state() {
+    let mut totals = BranchTotals {
+        base: None,
+        files: 7,
+        additions: 1412,
+        deletions: 96,
+    };
+    assert_eq!(totals_text(&totals), "7 files changed, +1,412 -96");
+    totals.files = 1;
+    assert_eq!(totals_text(&totals), "1 file changed, +1,412 -96");
+
+    let checks = Checks {
+        failed: 1,
+        ..Default::default()
+    };
+    assert_eq!(pull_text("Open", &checks), "Open \u{b7} 1 failing");
+    assert_eq!(pull_text("Merged", &Checks::default()), "Merged");
+}
+
+#[test]
 fn failing_checks_are_named_before_pending_and_passed_ones() {
     let text = |passed, failed, pending| {
         checks_text(&Checks {

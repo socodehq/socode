@@ -159,6 +159,26 @@ fn only_a_claude_chat_has_the_rows(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn the_tooltips_count_notes_and_say_why_remote_control_failed() {
+    assert_eq!(
+        [0, 1, 3].map(notes_text),
+        ["Index only", "1 note", "3 notes"]
+    );
+
+    let purpose = "Continue this chat from your phone or browser";
+    let tip = |state, error| remote_tip(state, "Remote Control is on", error);
+    let on = ("Remote Control is on".to_owned(), purpose.to_owned());
+    assert_eq!(tip(RemoteControlState::On, None), on);
+    assert_eq!(
+        tip(RemoteControlState::Failed, Some("It needs a sign-in")),
+        (
+            "Remote Control could not start".to_owned(),
+            "It needs a sign-in".to_owned()
+        )
+    );
+}
+
+#[test]
 fn the_main_checkouts_memory_comes_first() {
     let tree = |path: &str, main| Worktree {
         path: path.into(),

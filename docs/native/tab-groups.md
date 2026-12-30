@@ -273,7 +273,12 @@ opens a menu at the pane's right edge, per chat.
   this: `SessionPanel::menu` stays set and is saved that way. The Session Menu
   button closes the right panel and shows the menu; it is lit only while the
   menu shows. The two slide past each other. A dialog opened from the menu
-  (Create PR, Commit…, Push) does not open the panel and leaves the menu.
+  (Create PR, Commit…, Push) does not open the panel.
+
+A row's tooltip has two lines (`theme::tip_with`): what the row is, then the
+rest of it, such as the full path, the whole branch name or what the totals
+are compared with. It never shows a link's credentials or the Remote Control
+link, and is away while the row's menu is open. Icon buttons keep one line.
 
 Its sections show only what there is:
 
@@ -289,7 +294,7 @@ Its sections show only what there is:
   They act on the chat's own folder, the worktree in a worktree chat. The
   terminal opens where new terminals do (a tab or the dock).
   In a Claude Code chat two more rows follow (`shell/session_agent_rows.rs`):
-  - **Memory** is the agent's memory for the project, not the footer's RAM
+  - **Agent memory** is what the agent keeps for the project, not the footer's RAM
     meter: Claude Code's `projects/<project>/memory` folder under the chat's
     own Claude folder (a custom account's, `CLAUDE_CONFIG_DIR`, or
     `~/.claude`), keyed to the repository's main checkout, so a worktree chat

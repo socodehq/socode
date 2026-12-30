@@ -1,9 +1,9 @@
 //! The side menu's rows for what Claude Code keeps for a chat: its memory of
 //! the project, and Remote Control.
-use super::session_menu::{menu_row, pressable};
+use super::session_menu::{menu_row, pressable, row_tip};
 use super::*;
 use crate::conversation::remote_control::{AMBER, EMERALD, RemoteControlState};
-use crate::theme::{icon, tip};
+use crate::theme::icon;
 use gpui::Task;
 use socode_core::{
     accounts::Profile,
@@ -55,6 +55,26 @@ fn memory_roots(snapshot: Option<&Snapshot>, cwd: &str) -> Vec<String> {
     (main.map(|tree| tree.path.clone()).into_iter())
         .chain([cwd.to_owned()])
         .collect()
+}
+
+fn notes_text(notes: usize) -> String {
+    match notes {
+        0 => "Index only".into(),
+        1 => "1 note".into(),
+        _ => format!("{notes} notes"),
+    }
+}
+
+/// A Remote Control row's tooltip: its state, and what it is for or why it
+/// failed. Never the session's link.
+fn remote_tip(state: RemoteControlState, label: &str, error: Option<&str>) -> (String, String) {
+    match error.filter(|_| state == RemoteControlState::Failed) {
+        Some(error) => ("Remote Control could not start".into(), error.to_owned()),
+        None => (
+            label.to_owned(),
+            "Continue this chat from your phone or browser".into(),
+        ),
+    }
 }
 
 fn note_name(path: &std::path::Path) -> Option<String> {
@@ -126,18 +146,20 @@ impl Shell {
             ("session-menu-memory", host as usize),
             format!("session-menu-memory-{host}"),
             icon("brain", 16.),
-            "Memory",
+            "Agent memory",
         );
+        let notes = notes_text(self.agent_notes(host).len());
+        let hint = ("Agent memory", notes.as_str());
         let row = match index {
             Some(path) => pressable(row, MEMORY_LABEL.to_owned(), false)
-                .tooltip(tip(MEMORY_LABEL))
+                .tooltip(row_tip(hint.0, hint.1))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_menu_file(host, path.clone(), window, cx)
                 })),
             None => self.row_with_menu(
                 row,
                 MEMORY_LABEL.to_owned(),
-                MEMORY_LABEL,
+                hint,
                 MenuTarget::SessionMemory(host),
                 cx,
             ),
@@ -191,6 +213,7 @@ impl Shell {
         let state = conversation.remote_control_state()?;
         let on = conversation.remote_control_on();
         let label = conversation.remote_control_label();
+        let (title, detail) = remote_tip(state, &label, conversation.remote_control_error());
         let linked =
             state == RemoteControlState::On && conversation.remote_control_link().is_some();
         let dot = |color| {
@@ -230,9 +253,9 @@ impl Shell {
         );
         let row = if linked {
             let target = MenuTarget::SessionRemote(host);
-            self.row_with_menu(row, label.to_string(), label, target, cx)
+            self.row_with_menu(row, label.to_string(), (&title, &detail), target, cx)
         } else {
-            row.tooltip(tip(label))
+            row.tooltip(row_tip(&title, &detail))
         };
         Some(
             row.children(mark)
