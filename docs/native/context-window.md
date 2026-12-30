@@ -43,6 +43,11 @@ session starts without one. It is passed to the agent as `--autocompact` (Claude
 applies to that process only, so Claude Code's own settings files are never
 written. A chat without a choice follows them.
 
+An older Claude Code stops at an option it does not know, so SOCode leaves
+`--autocompact` out, and the window offers no size, when the version is in the
+CLI's path (`versions/2.1.200` of the native installer, Homebrew's folder). An
+npm installation's path does not tell: a chosen size needs 2.1.221 there.
+
 Claude Code reads the size only when it starts: it accepts
 `autoCompactWindow` over `apply_flag_settings` but goes on with the old limit
 (seen in 2.1.358). So a new size restarts the chat's idle agent, and a running

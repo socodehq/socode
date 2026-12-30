@@ -2003,7 +2003,10 @@ fn launch_command(
             if settings.claude_chrome && !settings.text_only {
                 command.arg("--chrome");
             }
-            if let Some(size) = settings.auto_compact.filter(|_| !settings.text_only) {
+            if let Some(size) = settings
+                .auto_compact
+                .filter(|_| !settings.text_only && crate::auto_compact::supported(&request.binary))
+            {
                 command.args(["--autocompact", &size.argument()]);
             }
             let mut config = json!({});
@@ -2683,10 +2686,10 @@ mod tests {
     #[test]
     fn claude_gets_an_auto_compact_size_only_when_the_chat_chose_one() {
         use crate::auto_compact::AutoCompact;
-        let args = |auto_compact, text_only| {
+        let args = |binary: &str, auto_compact, text_only| {
             let request = Request {
                 kind: Kind::Claude,
-                binary: "unused".into(),
+                binary: binary.into(),
                 cwd: "/tmp".into(),
                 prompt: "Hello".into(),
                 provider_id: None,
@@ -2708,13 +2711,18 @@ mod tests {
             (AutoCompact::Auto, "auto"),
             (AutoCompact::Tokens(300_000), "300000"),
         ] {
-            assert!(args(Some(size), false)
+            assert!(args("claude", Some(size), false)
                 .windows(2)
                 .any(|w| w == ["--autocompact", value]));
         }
         for args in [
-            args(None, false),
-            args(Some(AutoCompact::Tokens(300_000)), true),
+            args("claude", None, false),
+            args("claude", Some(AutoCompact::Tokens(300_000)), true),
+            args(
+                "/claude/versions/2.1.220",
+                Some(AutoCompact::Tokens(300_000)),
+                false,
+            ),
         ] {
             assert!(!args.iter().any(|arg| arg == "--autocompact"));
         }

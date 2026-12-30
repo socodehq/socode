@@ -262,9 +262,10 @@ impl Conversation {
         let ask = ask.filter(|_| !self.busy && self.history_ready());
         self.context_window.reading = ask.is_some();
         let owner = self.summary.id;
-        let configured = cx
-            .background_executor()
-            .spawn(async move { home.map(|home| auto_compact::configured(&home, &cwd, &models)) });
+        let configured = cx.background_executor().spawn(async move {
+            let binary = provider::resolve(Kind::Claude);
+            home.map(|home| auto_compact::configured(binary.as_deref(), &home, &cwd, &models))
+        });
         self.context_window._task = Some(cx.spawn(async move |this, cx| {
             let configured = configured.await;
             let warm = this
@@ -635,7 +636,8 @@ impl Conversation {
         let off = matches!(configured.fixed, Some(Fixed::Off))
             || limits.is_some_and(|report| report.threshold.is_none());
         let environment = matches!(configured.fixed, Some(Fixed::Environment));
-        let pickable = !off && !environment;
+        let version = matches!(configured.fixed, Some(Fixed::Version));
+        let pickable = !off && configured.fixed.is_none();
         let picking = pickable && self.context_window.picking;
         let value: String = if off {
             "Off".into()
@@ -650,6 +652,11 @@ impl Conversation {
             "Auto-compact is turned off in Claude Code.".into()
         } else if environment {
             "Set by CLAUDE_CODE_AUTO_COMPACT_WINDOW.".into()
+        } else if version {
+            format!(
+                "Choosing a size needs Claude Code {} or later.",
+                auto_compact::SINCE
+            )
         } else {
             format!(
                 "For this chat only; your Claude Code settings are not changed. {}",

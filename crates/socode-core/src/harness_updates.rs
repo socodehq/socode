@@ -81,7 +81,7 @@ fn installed(kind: Kind) -> Result<String, String> {
     parse_version(&output).ok_or("CLI returned no version".into())
 }
 /// `text` when it is a version and nothing else.
-fn exact_version(text: &str) -> Option<String> {
+pub(crate) fn exact_version(text: &str) -> Option<String> {
     parse_version(text).filter(|version| version == text)
 }
 fn npm_version(text: &str) -> Option<String> {

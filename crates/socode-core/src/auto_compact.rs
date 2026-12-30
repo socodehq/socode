@@ -1,5 +1,6 @@
 //! The size at which Claude Code compacts a conversation by itself: what its
 //! own settings say, and what a chat chooses instead (`--autocompact`).
+use crate::harness_updates;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -32,6 +33,22 @@ pub enum Fixed {
     Off,
     /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set; it beats `--autocompact`.
     Environment,
+    /// This Claude Code does not know `--autocompact` yet.
+    Version,
+}
+
+/// The first Claude Code that knows `--autocompact`.
+pub const SINCE: &str = "2.1.221";
+
+/// Whether this Claude Code takes `--autocompact`, as far as its path says:
+/// the native installer and Homebrew keep each version under its number.
+pub fn supported(binary: &Path) -> bool {
+    let path = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.into());
+    path.iter()
+        .rev()
+        .take(2)
+        .filter_map(|name| harness_updates::exact_version(name.to_str()?))
+        .all(|version| harness_updates::compare_versions(&version, SINCE).is_ge())
 }
 
 /// What Claude Code's own settings say for a model.
@@ -43,7 +60,7 @@ pub struct Configured {
 
 /// Reads the settings files and environment. `home` is Claude's config
 /// folder; `models` are the names the chat's model goes by.
-pub fn configured(home: &Path, cwd: &Path, models: &[String]) -> Configured {
+pub fn configured(binary: Option<&Path>, home: &Path, cwd: &Path, models: &[String]) -> Configured {
     let files: Vec<Value> = crate::skills::managed_settings_root()
         .map(|root| root.join("managed-settings.json"))
         .into_iter()
@@ -54,7 +71,11 @@ pub fn configured(home: &Path, cwd: &Path, models: &[String]) -> Configured {
         ])
         .filter_map(|path| serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok())
         .collect();
-    resolve(&files, |key| std::env::var(key).ok(), models)
+    let mut configured = resolve(&files, |key| std::env::var(key).ok(), models);
+    if configured.fixed.is_none() && binary.is_some_and(|binary| !supported(binary)) {
+        configured.fixed = Some(Fixed::Version);
+    }
+    configured
 }
 
 /// `files` come highest first.
@@ -348,7 +369,7 @@ mod tests {
         let file = |size: u64| {
             json!({"modelSettings": {"socode-test-model": {"autoCompactWindow": size}}}).to_string()
         };
-        let read = || configured(&home, &cwd, &model);
+        let read = || configured(None, &home, &cwd, &model);
         std::fs::write(home.join("settings.json"), file(400_000)).unwrap();
         assert_eq!(read().size, Tokens(400_000));
         std::fs::write(cwd.join(".claude/settings.json"), file(500_000)).unwrap();
@@ -357,6 +378,37 @@ mod tests {
         assert_eq!(read().size, Tokens(500_000));
         std::fs::write(cwd.join(".claude/settings.local.json"), file(300_000)).unwrap();
         assert_eq!(read().size, Tokens(300_000));
+        let old = Path::new("/claude/versions/2.1.220");
+        let fixed = configured(Some(old), &home, &cwd, &model);
+        assert_eq!(
+            (fixed.size, fixed.fixed),
+            (Tokens(300_000), Some(Fixed::Version))
+        );
+    }
+
+    #[test]
+    fn a_version_in_the_path_tells_whether_the_flag_is_known() {
+        for (path, known) in [
+            ("/home/.local/share/claude/versions/2.1.220", false),
+            ("/home/.local/share/claude/versions/2.1.221", true),
+            ("/home/.local/share/claude/versions/2.2.0", true),
+            ("/opt/Caskroom/claude-code/2.0.9/claude", false),
+            ("/opt/Caskroom/claude-code/2.1.358/claude", true),
+            ("/node/v1.2.3/lib/node_modules/claude-code/cli.js", true),
+            ("/usr/local/bin/claude", true),
+        ] {
+            assert_eq!(supported(Path::new(path)), known, "{path}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_version_is_read_behind_the_installers_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (binary, link) = (dir.path().join("2.1.220"), dir.path().join("claude"));
+        std::fs::write(&binary, "").unwrap();
+        std::os::unix::fs::symlink(&binary, &link).unwrap();
+        assert!(!supported(&link));
     }
 
     #[test]
@@ -368,7 +420,7 @@ mod tests {
         assert_eq!(selected(None, configured), Tokens(400_000));
         assert_eq!(selected(Some(Auto), configured), Auto);
         assert_eq!(selected(Some(Tokens(300_000)), configured), Tokens(300_000));
-        for fixed in [Fixed::Environment, Fixed::Off] {
+        for fixed in [Fixed::Environment, Fixed::Off, Fixed::Version] {
             configured.fixed = Some(fixed);
             assert_eq!(selected(Some(Tokens(300_000)), configured), Tokens(400_000));
         }
