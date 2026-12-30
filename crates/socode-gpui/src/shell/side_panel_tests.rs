@@ -559,12 +559,20 @@ fn a_narrow_list_cuts_the_detail_then_drops_the_shortcut(cx: &mut TestAppContext
     let (window, chat) = on(cx);
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     cx.update(|_, cx| crate::shell::bind_keys(cx));
+    click(cx, side(chat));
+    let short = bounds(cx, "side-panel-start-list".into()).unwrap();
+    assert!(short.size.width < px(LIST_WIDTH));
+    assert!(bounds(cx, "side-panel-row-keys-emulator".into()).is_some());
     let name = "a-very-long-name-of-a-page-that-does-not-fit-in-the-list-at-all";
     window
-        .update(cx, |shell, _, cx| publish(shell, chat, name, cx))
+        .update(cx, |shell, _, cx| {
+            publish(shell, chat, name, cx);
+            cx.notify();
+        })
         .unwrap();
-    click(cx, side(chat));
+    cx.run_until_parked();
     let list = bounds(cx, "side-panel-start-list".into()).unwrap();
+    assert_eq!(list.size.width, px(LIST_WIDTH));
     let start = bounds(cx, "side-panel-start".into()).unwrap();
     assert!((list.center().x - start.center().x).abs() <= px(1.));
     assert!((list.center().y - start.center().y).abs() <= px(1.));

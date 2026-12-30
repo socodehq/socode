@@ -18,6 +18,8 @@ const ROW_FONT: f32 = 13.;
 const KEYS_FONT: f32 = 12.;
 /// The narrowest a row's detail gets before the shortcut goes.
 const DETAIL_MIN: f32 = 40.;
+/// The room between a row's name or detail and its shortcut.
+const KEYS_GAP: f32 = 32.;
 
 enum Detail {
     None,
@@ -50,14 +52,28 @@ impl SideRow {
     /// Whether a list `width` wide has room for the shortcut beside the name
     /// and what is left of the detail.
     fn keys_fit(&self, width: f32, window: &Window) -> bool {
-        // The padding, the icon and the gaps around the name.
-        let taken = 16. + 16. + 10. + 8. + text_width(self.label, ROW_FONT, window);
         let detail = match self.detail {
             Detail::None => 0.,
             _ => DETAIL_MIN,
         };
-        let keys = (self.keys.as_ref()).map_or(0., |keys| text_width(keys, KEYS_FONT, window) + 8.);
-        width >= taken + detail + keys
+        width >= self.name_width(window) + detail + self.keys_width(window)
+    }
+
+    /// The width that shows the whole row.
+    fn full_width(&self, window: &Window) -> f32 {
+        let detail = (self.detail_text()).map_or(0., |text| text_width(&text, ROW_FONT, window));
+        let keys = self.keys_width(window);
+        let gap = if keys > 0. { KEYS_GAP } else { 0. };
+        (self.name_width(window) + detail + gap + keys).ceil()
+    }
+
+    /// The name with the padding, the icon and the gaps around it.
+    fn name_width(&self, window: &Window) -> f32 {
+        16. + 16. + 10. + 8. + text_width(self.label, ROW_FONT, window)
+    }
+
+    fn keys_width(&self, window: &Window) -> f32 {
+        (self.keys.as_ref()).map_or(0., |keys| text_width(keys, KEYS_FONT, window) + 8.)
     }
 }
 
@@ -493,9 +509,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let list = (width - 2. * LIST_INSET).min(LIST_WIDTH);
+        let rows = self.side_rows(host, cx);
+        // As wide as its rows, so that it looks centred with few shortcuts.
+        let list = (rows.iter().map(|row| row.full_width(window)))
+            .fold(0., f32::max)
+            .min(LIST_WIDTH)
+            .min(width - 2. * LIST_INSET);
         let keyed = (self.side_row).filter(|_| self.side_focus.is_focused(window));
-        let rows: Vec<AnyElement> = (self.side_rows(host, cx).into_iter().enumerate())
+        let rows: Vec<AnyElement> = (rows.into_iter().enumerate())
             .map(|(ix, row)| self.start_row(host, ix, row, list, keyed == Some(ix), window, cx))
             .collect();
         div()
