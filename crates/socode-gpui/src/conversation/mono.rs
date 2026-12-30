@@ -738,7 +738,9 @@ impl Conversation {
     }
     /// `ModelPicker` with `hideSettings`: its trigger opens the model list.
     pub(super) fn toggle_mono_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_window.open = false;
+        if self.context_window.open {
+            self.close_context_window(window, cx);
+        }
         if self.mono_ui.models.is_some() {
             self.close_mono_models(window, cx);
             return;

@@ -34,9 +34,10 @@ session** when the agent supports it, and the last compaction.
 
 ## Auto-compact at
 
-**Auto**, 1M, 500K, 400K or 300K, without the sizes above the model's window;
-before the first reply that window may not be known yet, and fewer sizes are
-offered. A size the chat is already past is dimmed: it would compact now.
+A menu with **Auto**, 1M, 500K, 400K and 300K, without the sizes above the
+model's window; before the first reply that window may not be known yet, and
+fewer sizes are offered. A size the chat is already past is dimmed: it would
+compact now.
 
 The choice belongs to the chat and is saved with it: a fork keeps it, a new
 session starts without one. It is passed to the agent as `--autocompact` (Claude Code 2.1.221 and later), which

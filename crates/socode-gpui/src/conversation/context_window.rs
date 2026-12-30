@@ -13,8 +13,9 @@ use socode_core::{
 pub(super) struct State {
     hovered: bool,
     pub(super) open: bool,
-    /// The list of auto-compact sizes is expanded.
-    picking: bool,
+    /// The open menu of auto-compact sizes.
+    sizes: Option<(Entity<Menu>, Subscription)>,
+    size_anchor: AnchorSlot,
     /// Memory files, custom agents, skills.
     expanded: [bool; 3],
     configured: Configured,
@@ -24,6 +25,13 @@ pub(super) struct State {
     compacted_at: Option<u64>,
     /// Replacing it drops an older read.
     _task: Option<gpui::Task<()>>,
+}
+
+impl State {
+    /// What Escape closes: the menu of sizes, then the window.
+    pub(super) fn dismiss(&mut self) -> bool {
+        self.sizes.take().is_some() || std::mem::take(&mut self.open)
+    }
 }
 
 /// What a report is true for.
@@ -187,6 +195,13 @@ fn size_label(size: AutoCompact) -> String {
     }
 }
 
+fn size_id(size: AutoCompact) -> String {
+    match size {
+        AutoCompact::Auto => "auto".into(),
+        AutoCompact::Tokens(tokens) => tokens.to_string(),
+    }
+}
+
 impl Conversation {
     fn context_key(&self) -> Key {
         Key {
@@ -316,6 +331,10 @@ impl Conversation {
                     && this.context_key() == key
                 {
                     this.context_window.report = Some(Snapshot { key, used, report });
+                    if let Some((menu, _)) = &this.context_window.sizes {
+                        let items = this.size_items();
+                        menu.update(cx, |menu, cx| menu.replace_items(items, cx));
+                    }
                 }
                 cx.notify();
             });
@@ -334,19 +353,18 @@ impl Conversation {
         self.git_picker = None;
         self.git_events = None;
         self.context_window.open = true;
-        self.context_window.picking = false;
         self.refresh_context(true, cx);
         cx.notify();
     }
 
-    fn close_context_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_context_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.context_window.open = false;
+        self.context_window.sizes = None;
         window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
     }
 
     fn pick_auto_compact(&mut self, size: AutoCompact, cx: &mut Context<Self>) {
-        self.context_window.picking = false;
         self.settings.auto_compact = Some(size);
         self.save_settings(cx);
         self.refresh_context(true, cx);
@@ -432,7 +450,16 @@ impl Conversation {
         div()
             .flex_shrink_0()
             .child(meter)
-            .when(open, |d| d.child(self.context_popover(level, cx)))
+            .when(open, |d| {
+                d.child(self.context_popover(level, cx)).children(
+                    self.context_window.sizes.as_ref().map(|(menu, _)| {
+                        let anchor = Anchor::Slot(self.context_window.size_anchor.clone());
+                        menu_popover(menu, anchor, cx)
+                            .align(Align::End)
+                            .priority(41)
+                    }),
+                )
+            })
             .into_any_element()
     }
 
@@ -616,6 +643,9 @@ impl Conversation {
             .align(Align::End)
             .width(340.)
             .max_height(560.)
+            .when_some(self.context_window.sizes.as_ref(), |p, (menu, _)| {
+                p.ignore(menu.read(cx).surface_region())
+            })
             .on_dismiss(move |window, cx| {
                 let _ = this.update(cx, |this, cx| this.close_context_window(window, cx));
             })
@@ -649,20 +679,12 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let configured = self.context_window.configured;
-        let window = self.context_model_window();
-        let selected = match auto_compact::selected(self.settings.auto_compact, configured) {
-            // A size above the model's window is offered, and ticked, as the window.
-            size @ AutoCompact::Tokens(_) => {
-                auto_compact::limit(size, None, window).map_or(size, AutoCompact::Tokens)
-            }
-            size => size,
-        };
+        let selected = self.selected_size();
         let off = matches!(configured.fixed, Some(Fixed::Off))
             || limits.is_some_and(|report| report.threshold.is_none());
         let environment = matches!(configured.fixed, Some(Fixed::Environment));
         let version = matches!(configured.fixed, Some(Fixed::Version));
         let pickable = !off && configured.fixed.is_none();
-        let picking = pickable && self.context_window.picking;
         let value: String = if off {
             "Off".into()
         } else if environment {
@@ -691,32 +713,6 @@ impl Conversation {
         } else {
             "For this chat only. A new size restarts the agent before the next message.".into()
         };
-        let used = level.used.unwrap_or(0);
-        // What Claude Code keeps free below the limit before it compacts.
-        let buffer = limits
-            .and_then(|report| {
-                report
-                    .threshold
-                    .map(|threshold| report.limit.saturating_sub(threshold))
-            })
-            .unwrap_or(0);
-        let sizes: Vec<_> = if picking {
-            std::iter::once(AutoCompact::Auto)
-                .chain(
-                    auto_compact::choices(selected, window)
-                        .into_iter()
-                        .map(AutoCompact::Tokens),
-                )
-                .map(|size| {
-                    let now = size != selected
-                        && matches!(size, AutoCompact::Tokens(tokens)
-                            if auto_compact::would_compact(tokens, used, buffer));
-                    self.size_row(size, size == selected, now, cx)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
         div()
             .flex()
             .flex_col()
@@ -741,21 +737,18 @@ impl Conversation {
                                 d.px(px(8.))
                                     .role(Role::Button)
                                     .aria_label(format!("Auto-compact at {value}"))
-                                    .aria_expanded(picking)
+                                    .aria_expanded(self.context_window.sizes.is_some())
                                     .cursor_pointer()
                                     .bg(content(0.06))
                                     .hover(|s| s.bg(content(0.1)))
                                     .child(icon("chevron-down", 12.))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.context_window.picking = !this.context_window.picking;
-                                        cx.notify();
+                                    .child(self.context_window.size_anchor.probe())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_size_menu(window, cx)
                                     }))
                             }),
                     ),
             )
-            .when(picking, |d| {
-                d.child(div().flex().flex_col().children(sizes))
-            })
             .child(
                 div()
                     .text_size(px(11.))
@@ -765,51 +758,68 @@ impl Conversation {
             .into_any_element()
     }
 
-    fn size_row(
-        &self,
-        size: AutoCompact,
-        checked: bool,
-        now: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id = match size {
-            AutoCompact::Auto => "context-size-auto".to_owned(),
-            AutoCompact::Tokens(tokens) => format!("context-size-{tokens}"),
-        };
-        let selector = id.clone();
-        let label = size_label(size);
-        div()
-            .id(SharedString::from(id))
-            .debug_selector(move || selector)
-            .role(Role::RadioButton)
-            .aria_label(if now {
-                format!("{label}, would compact now")
-            } else {
-                label.clone()
-            })
-            .aria_selected(checked)
-            .h(px(26.))
-            .px(px(8.))
-            .rounded_md()
-            .flex()
-            .items_center()
-            .justify_between()
-            .when(checked, |d| d.bg(content(0.08)))
-            .child(
-                div()
-                    .when(now, |d| d.text_color(content(0.35)))
-                    .child(label),
+    fn selected_size(&self) -> AutoCompact {
+        match auto_compact::selected(self.settings.auto_compact, self.context_window.configured) {
+            // A size above the model's window is offered, and ticked, as the window.
+            size @ AutoCompact::Tokens(_) => {
+                auto_compact::limit(size, None, self.context_model_window())
+                    .map_or(size, AutoCompact::Tokens)
+            }
+            size => size,
+        }
+    }
+
+    fn size_items(&self) -> Vec<MenuItem> {
+        let selected = self.selected_size();
+        let used = self.context_level().used.unwrap_or(0);
+        // What Claude Code keeps free below the limit before it compacts.
+        let buffer = limit_report(self.context_window.report.as_ref(), &self.context_key())
+            .and_then(|report| Some(report.limit.saturating_sub(report.threshold?)))
+            .unwrap_or(0);
+        std::iter::once(AutoCompact::Auto)
+            .chain(
+                auto_compact::choices(selected, self.context_model_window())
+                    .into_iter()
+                    .map(AutoCompact::Tokens),
             )
-            .when(now, |d| {
-                d.child(div().text_color(content(0.35)).child("Would compact now"))
+            .map(|size| {
+                let now = size != selected
+                    && matches!(size, AutoCompact::Tokens(tokens)
+                        if auto_compact::would_compact(tokens, used, buffer));
+                let action = MenuAction::new(size_id(size), size_label(size))
+                    .checked(size == selected)
+                    .disabled(now);
+                if now {
+                    action.value("Would compact now").into()
+                } else {
+                    action.into()
+                }
             })
-            .when(checked, |d| d.child(icon("check", 12.)))
-            .when(!now, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(content(0.1)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_auto_compact(size, cx)))
-            })
-            .into_any_element()
+            .collect()
+    }
+
+    fn toggle_size_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((menu, _)) = &self.context_window.sizes {
+            menu.update(cx, |menu, cx| menu.finish(MenuEvent::Dismissed, window, cx));
+            return;
+        }
+        let items = self.size_items();
+        let selected = size_id(self.selected_size());
+        let menu = cx.new(|cx| {
+            let mut menu = Menu::new("Auto-compact at", items, window, cx).select_value(&selected);
+            menu.set_value_max_width(120., cx);
+            menu
+        });
+        let events = cx.subscribe(&menu, |this, _, event: &MenuEvent, cx| {
+            this.context_window.sizes = None;
+            if let MenuEvent::Picked(id, _) = event {
+                let size = id.parse().map_or(AutoCompact::Auto, AutoCompact::Tokens);
+                this.pick_auto_compact(size, cx);
+            }
+            cx.notify();
+        });
+        self.context_window.sizes = Some((menu, events));
+        cx.notify();
     }
 
     fn context_list(
@@ -1082,6 +1092,7 @@ mod tests {
         let store = Arc::new(Mutex::new(store));
         let held = store.clone();
         let window = cx.update(|cx| {
+            cx.set_reduce_motion(true);
             input::bind(cx);
             crate::popover::bind(cx);
             cx.open_window(Default::default(), |_, cx| {
@@ -1113,15 +1124,19 @@ mod tests {
         let (window, store) = open("claude", cx);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         click(visual, "context-meter");
-        assert!(visual.debug_bounds("context-window").is_some());
+        let placed = visual.debug_bounds("context-window").unwrap();
         click(visual, "context-auto-compact");
-        click(visual, "context-size-300000");
+        assert_eq!(visual.debug_bounds("context-window"), Some(placed));
+        click(visual, "menu-action-300000");
+        assert!(visual.debug_bounds("menu-action-300000").is_some());
         window
             .update(visual, |view, _, _| {
                 assert_eq!(view.settings.auto_compact, None);
             })
             .unwrap();
-        click(visual, "context-size-400000");
+        click(visual, "menu-action-400000");
+        assert!(visual.debug_bounds("menu-action-400000").is_none());
+        assert!(visual.debug_bounds("context-window").is_some());
         let id = window
             .update(visual, |view, _, _| {
                 assert_eq!(
@@ -1138,6 +1153,54 @@ mod tests {
         assert_eq!(saved.auto_compact, Some(AutoCompact::Tokens(400_000)));
         click(visual, "context-meter");
         assert!(visual.debug_bounds("context-window").is_none());
+    }
+
+    #[gpui::test]
+    fn the_size_menu_closes_before_the_window(cx: &mut TestAppContext) {
+        let (window, _) = open("claude", cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |view, _, _| {
+                view.settings.auto_compact = Some(AutoCompact::Tokens(500_000));
+                view.busy = true;
+            })
+            .unwrap();
+        let shown = |visual: &mut VisualTestContext| {
+            visual.run_until_parked();
+            (
+                visual.debug_bounds("menu-action-500000").is_some(),
+                visual.debug_bounds("context-window").is_some(),
+            )
+        };
+        click(visual, "context-meter");
+        click(visual, "context-auto-compact");
+        assert_eq!(shown(visual), (true, true));
+        click(visual, "context-auto-compact");
+        assert_eq!(shown(visual), (false, true));
+
+        click(visual, "context-auto-compact");
+        let title = visual.debug_bounds("context-window").unwrap().origin;
+        visual.simulate_click(title + gpui::point(px(20.), px(20.)), Default::default());
+        assert_eq!(shown(visual), (false, true));
+
+        click(visual, "context-auto-compact");
+        visual.simulate_keystrokes("escape");
+        assert_eq!(shown(visual), (false, true));
+
+        click(visual, "context-auto-compact");
+        visual.simulate_keystrokes("up enter");
+        assert_eq!(shown(visual), (false, true));
+        window
+            .update(visual, |view, _, cx| {
+                assert_eq!(
+                    view.settings.auto_compact,
+                    Some(AutoCompact::Tokens(1_000_000))
+                );
+                view.stop_by_user(cx);
+                assert!(view.busy && !view.stopping);
+            })
+            .unwrap();
+        assert_eq!(shown(visual), (false, false));
     }
 
     #[gpui::test]

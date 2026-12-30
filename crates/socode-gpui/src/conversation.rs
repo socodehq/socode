@@ -2745,7 +2745,9 @@ impl Conversation {
         cx.notify();
     }
     fn toggle_menu(&mut self, kind: ComposerMenu, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_window.open = false;
+        if self.context_window.open {
+            self.close_context_window(window, cx);
+        }
         if kind == ComposerMenu::Model
             && cx
                 .try_global::<crate::settings::Preferences>()
@@ -3134,7 +3136,7 @@ impl Conversation {
     /// within [`QUICK_STOP`] of its Send gives its prompt back to the composer.
     pub(crate) fn stop_by_user(&mut self, cx: &mut Context<Self>) {
         // Escape closes the Context window before it stops a turn.
-        if std::mem::take(&mut self.context_window.open) {
+        if self.context_window.dismiss() {
             cx.notify();
             return;
         }
