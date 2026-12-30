@@ -237,7 +237,54 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::tests::window;
+    use crate::shell::{STRIP_TRAIL, tests::window};
+
+    #[gpui::test]
+    fn the_strip_ends_at_the_bar(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, a, b) = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        // The room after the strip's last button.
+        let room = |visual: &mut gpui::VisualTestContext| {
+            visual.run_until_parked();
+            visual.refresh().unwrap();
+            let (strip, more) = [a, b]
+                .into_iter()
+                .find_map(|tab| {
+                    let name = |part: &str| &*Box::leak(format!("{part}-{tab}").into_boxed_str());
+                    visual
+                        .debug_bounds(name("group-strip"))
+                        .zip(visual.debug_bounds(name("group-more")))
+                })
+                .expect("the strip is drawn");
+            strip.right() - more.right()
+        };
+        for boxy in [false, true] {
+            window
+                .update(visual, |shell, _, cx| {
+                    shell.workspace.new_layout_boxy = boxy;
+                    shell.workspace.preferences.tool_window_bar = false;
+                    shell.layout_changed(cx);
+                })
+                .unwrap();
+            assert!(room(visual) > px(STRIP_TRAIL), "the corner's buttons");
+            for open in [false, true] {
+                window
+                    .update(visual, |shell, window, cx| {
+                        shell.workspace.preferences.tool_window_bar = true;
+                        shell.set_right_panel_open(open, window, cx);
+                        shell.layout_changed(cx);
+                    })
+                    .unwrap();
+                assert_eq!(room(visual), px(STRIP_TRAIL), "boxy {boxy}, panel {open}");
+            }
+            window
+                .update(visual, |shell, window, cx| {
+                    shell.set_right_panel_open(false, window, cx)
+                })
+                .unwrap();
+        }
+    }
 
     #[gpui::test]
     fn the_bar_replaces_the_corner_tabs_and_toggles_tools_and_the_terminal(

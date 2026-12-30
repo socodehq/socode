@@ -175,16 +175,18 @@ impl Shell {
     pub(super) fn strip_insets(&self, window: &Window, cx: &App) -> (f32, f32) {
         // Client-decorated Linux keeps the corner left of its controls.
         let room = client_controls_width(window) - corner_controls_width(window);
+        // The tool bar holds the window's edge: the panes end where it starts.
+        let panes_end = self.right_drawn + self.tool_bar_width(cx);
         if self.workspace.boxy_layout() {
             let lead = self.navigation_width() - self.left_sidebar_width(cx);
-            let trail = self.toggle_room(cx) + room - self.right_drawn;
+            let trail = self.toggle_room(cx) + room - panes_end;
             (lead.max(0.), trail.max(0.))
         } else {
             // The card's left edge: the sidebar, or its 6px inset, and border.
             let fraction = self.sidebar_fraction;
             let card = self.workspace.sidebar_width * fraction + 6. * (1. - fraction) + 1.;
             let lead = self.navigation_width() - card;
-            let trail = self.toggle_room(cx) + room - 7. - self.right_drawn;
+            let trail = self.toggle_room(cx) + room - 7. - panes_end;
             (lead.max(0.), trail.max(0.))
         }
     }
