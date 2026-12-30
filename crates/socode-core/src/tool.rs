@@ -121,6 +121,20 @@ impl ToolCall {
     pub fn is_compaction(&self) -> bool {
         self.name == "contextCompaction"
     }
+    /// When a finished compaction started, in Unix milliseconds, as its id
+    /// says; other providers' ids do not.
+    pub fn compacted_at(&self) -> Option<u64> {
+        if !self.is_compaction() || self.state != ToolState::Completed {
+            return None;
+        }
+        ["native-compaction-", "manual-compaction-"]
+            .into_iter()
+            .find_map(|prefix| self.id.strip_prefix(prefix))?
+            .split_once('-')?
+            .0
+            .parse()
+            .ok()
+    }
     pub fn is_handoff(&self) -> bool {
         self.name == HANDOFF
     }
@@ -188,6 +202,33 @@ impl ToolCall {
 /// Strip a recognized shell launcher for display without executing its script.
 pub fn shell_command(command: &str) -> String {
     presentation::shell_command(command)
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+
+    #[test]
+    fn a_finished_compaction_knows_when_it_ran() {
+        let at = |id: &str, name: &str, state: ToolState| {
+            let mut call = ToolCall::new(id, name);
+            call.state = state;
+            call.compacted_at()
+        };
+        let name = "contextCompaction";
+        for id in [
+            "native-compaction-1800000000000-3",
+            "manual-compaction-1800000000000-12",
+        ] {
+            assert_eq!(at(id, name, ToolState::Completed), Some(1_800_000_000_000));
+            assert_eq!(at(id, name, ToolState::Running), None);
+            assert_eq!(at(id, name, ToolState::Failed), None);
+            assert_eq!(at(id, "Bash", ToolState::Completed), None);
+        }
+        for id in ["item_7", "native-compaction-x-1", "native-compaction-5"] {
+            assert_eq!(at(id, name, ToolState::Completed), None);
+        }
+    }
 }
 
 #[cfg(test)]

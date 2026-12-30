@@ -604,6 +604,81 @@ fn drain(parked: &mut Parked) {
         parked.backlog.push(line);
     }
 }
+/// See [`super::context_report`]. The process stays in the pool while it is
+/// asked, so a message sent meanwhile finds it.
+pub(super) fn context_report(
+    owner: i64,
+    settings: &Settings,
+    full: bool,
+) -> Option<crate::context::Report> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+    let (pid, mut stdin) = {
+        let pool = idle_pool().lock().unwrap();
+        let model = long_model(settings.model.as_ref(), settings);
+        let parked = pool.iter().rev().find(|parked| {
+            let request = &parked.protocol.request;
+            parked.owner == Some(owner)
+                && request.kind == Kind::Claude
+                // A choice made since the last turn is not in effect yet.
+                && request.settings.auto_compact == settings.auto_compact
+                && claude_model(request) == model
+        })?;
+        let sender = parked.wire.stdin.sender.clone();
+        (parked.wire.child.id(), Input { sender })
+    };
+    let id = format!(
+        "native-context-{}",
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    );
+    let detail = if full { "full" } else { "summary" };
+    write_json(
+        &mut stdin,
+        json!({"type":"control_request","request_id":id,
+            "request":{"subtype":"get_context_usage","detail":detail}}),
+    )
+    .ok()?;
+    // Kept, it would hold the stdin of a retired process open.
+    drop(stdin);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
+        let answer = {
+            let mut pool = idle_pool().lock().unwrap();
+            // Gone: a turn took it.
+            let parked = pool.iter_mut().find(|p| p.wire.child.id() == pid)?;
+            drain(parked);
+            take_answer(&mut parked.backlog.lines, &id)
+        };
+        if let Some(answer) = answer {
+            let report = crate::context::Report::from_claude(&answer["response"]["response"])?;
+            return Some(if full {
+                report
+            } else {
+                crate::context::Report {
+                    used: report.used,
+                    limit: report.limit,
+                    threshold: report.threshold,
+                    ..Default::default()
+                }
+            });
+        }
+    }
+    None
+}
+/// Takes the answer to the control request `id` out of the newest `lines`.
+fn take_answer(lines: &mut std::collections::VecDeque<Vec<u8>>, id: &str) -> Option<Value> {
+    // More than a process writes between two looks.
+    const NEWEST: usize = 200;
+    let from = lines.len().saturating_sub(NEWEST);
+    let (at, answer) = lines.range(from..).enumerate().find_map(|(at, line)| {
+        let named = line.windows(id.len()).any(|part| part == id.as_bytes());
+        let value: Value = named.then(|| serde_json::from_slice(line).ok())??;
+        (value["type"] == "control_response" && value["response"]["request_id"] == id)
+            .then_some((at, value))
+    })?;
+    lines.remove(from + at);
+    Some(answer)
+}
 pub(super) fn put(wire: Wire, mut protocol: Protocol) {
     if (LIMIT.load(Ordering::Relaxed) == 0 && protocol.remote.is_none())
         || protocol.request.provider_id.is_none()
@@ -997,6 +1072,9 @@ mod tests {
             .environment
             .insert("PARKED_TEST_0".into(), "changed".into());
         assert_ne!(key(&other), first);
+        let mut other = request();
+        other.settings.auto_compact = Some(crate::auto_compact::AutoCompact::Auto);
+        assert_ne!(key(&other), first);
     }
 
     #[test]
@@ -1142,6 +1220,9 @@ for line in sys.stdin:
    with open({controls:?},'a') as f: f.write(json.dumps(r)+'\n')
   if r['subtype'] in refuse:
    send({{'type':'control_response','response':{{'subtype':'error','request_id':v['request_id'],'error':'Unsupported control request subtype: '+r['subtype']}}}})
+  elif r['subtype']=='get_context_usage':
+   answer={{'totalTokens':60000,'maxTokens':400000,'autoCompactThreshold':367000,'isAutoCompactEnabled':True,'categories':[{{'id':'messages','name':'Messages','tokens':60000,'kind':'used'}}]}}
+   send({{'type':'control_response','response':{{'subtype':'success','request_id':v['request_id'],'response':answer}}}})
   else:
    send({{'type':'control_response','response':{{'subtype':'success','request_id':v['request_id']}}}})
  elif v.get('type')=='user':
@@ -1305,6 +1386,92 @@ for line in sys.stdin:
                 // And an unchanged turn still reuses the warm process.
                 claude_turn(&request);
                 assert_eq!(lines(&starts).len(), 3);
+            },
+        );
+    }
+
+    #[test]
+    fn an_idle_claude_says_what_its_context_holds_and_stays_warm() {
+        isolated(
+            "an_idle_claude_says_what_its_context_holds_and_stays_warm",
+            || {
+                let dir = tempfile::tempdir().unwrap();
+                let (binary, starts, controls) = fake_claude(dir.path(), &[]);
+                configure(1);
+                let mut request = Request {
+                    kind: Kind::Claude,
+                    binary,
+                    cwd: dir.path().into(),
+                    prompt: "hello".into(),
+                    provider_id: None,
+                    model: None,
+                    settings: Settings::default(),
+                };
+                assert_eq!(context_report(42, &request.settings, true), None);
+                request.provider_id = Some(claude_turn(&request));
+                let full = context_report(42, &request.settings, true).unwrap();
+                assert_eq!((full.used, full.limit), (60_000, 400_000));
+                assert_eq!(full.threshold, Some(367_000));
+                assert_eq!(full.categories.len(), 1);
+                let summary = context_report(42, &request.settings, false).unwrap();
+                assert_eq!((summary.used, summary.limit), (60_000, 400_000));
+                assert!(summary.categories.is_empty());
+                assert_eq!(context_report(7, &request.settings, true), None);
+                for other in [
+                    Settings {
+                        auto_compact: Some(crate::auto_compact::AutoCompact::Auto),
+                        ..Default::default()
+                    },
+                    Settings {
+                        model: Some("claude-haiku-4-5".into()),
+                        ..Default::default()
+                    },
+                ] {
+                    assert_eq!(context_report(42, &other, true), None);
+                }
+                let sent: Vec<Value> = lines(&controls)
+                    .iter()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                assert_eq!(
+                    sent,
+                    vec![
+                        json!({"subtype":"get_context_usage","detail":"full"}),
+                        json!({"subtype":"get_context_usage","detail":"summary"}),
+                    ]
+                );
+                // The next turn still runs in it, until the size changes.
+                claude_turn(&request);
+                assert_eq!(lines(&starts).len(), 1);
+                request.settings.auto_compact =
+                    Some(crate::auto_compact::AutoCompact::Tokens(300_000));
+                claude_turn(&request);
+                let started = lines(&starts);
+                assert_eq!(started.len(), 2, "{started:?}");
+                assert!(started[1].contains("--autocompact 300000"));
+            },
+        );
+    }
+
+    #[test]
+    fn a_claude_that_cannot_say_what_its_context_holds_reports_nothing() {
+        isolated(
+            "a_claude_that_cannot_say_what_its_context_holds_reports_nothing",
+            || {
+                let dir = tempfile::tempdir().unwrap();
+                let (binary, ..) = fake_claude(dir.path(), &["get_context_usage"]);
+                configure(1);
+                claude_turn(&Request {
+                    kind: Kind::Claude,
+                    binary,
+                    cwd: dir.path().into(),
+                    prompt: "hello".into(),
+                    provider_id: None,
+                    model: None,
+                    settings: Settings::default(),
+                });
+                assert_eq!(context_report(42, &Settings::default(), true), None);
+                assert_eq!(idle_pool().lock().unwrap().len(), 1);
             },
         );
     }
