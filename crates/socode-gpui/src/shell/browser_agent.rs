@@ -188,7 +188,7 @@ impl Shell {
             state.project = project;
         }
         if let Some(host) = self.agent_panel_host(session, cx) {
-            self.workspace.add_to_panel(host, pane, false);
+            self.add_agent_panel_tab(host, pane, cx);
             self.browser_page(pane, cx);
             self.persist(cx);
             cx.notify();
@@ -237,7 +237,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        if self.show_agent_panel_page(pane, window, cx) {
+        if self.show_agent_panel_tab(pane, window, cx) {
             return;
         }
         let before = self.workspace.active;

@@ -56,7 +56,7 @@ impl Shell {
         .then_some(host)
     }
 
-    /// The chat whose panel an agent's page of `session` opens in.
+    /// The chat whose panel gets what `session`'s agent opens.
     pub(super) fn agent_panel_host(&self, session: i64, cx: &App) -> Option<i64> {
         let mono = (self.monos.as_ref()).is_some_and(|m| m.read(cx).is_mono_session(session));
         (self.session_panel_on()
@@ -210,9 +210,20 @@ impl Shell {
         true
     }
 
-    /// `browser_tab_show` for a page in a panel: shown there, the keyboard
-    /// where it is. A panel that would cover the chat stays hidden.
-    pub(super) fn show_agent_panel_page(
+    /// A page or emulator `host`'s agent opened, in the background. The first
+    /// tab shows the panel, unless it would cover the chat; the keyboard stays.
+    pub(super) fn add_agent_panel_tab(&mut self, host: i64, id: i64, cx: &App) -> bool {
+        let first = (self.workspace.session_panels.get(&host)).is_none_or(|p| p.tabs.is_empty());
+        if first && self.workspace.active == Some(host) {
+            self.panel_focus = false;
+        }
+        let show = first && self.panel_fits_beside(host, cx);
+        self.workspace.add_to_panel(host, id, show)
+    }
+
+    /// An agent shows a tab of a panel: there, the keyboard where it is. A
+    /// panel that would cover the chat stays hidden.
+    pub(super) fn show_agent_panel_tab(
         &mut self,
         pane: i64,
         window: &mut Window,
@@ -230,7 +241,7 @@ impl Shell {
                 panel.hidden = !fits;
             }
         }
-        // The panel's tab that had the keyboard gives way to the page.
+        // The panel's tab that had the keyboard gives way to this one.
         if typing && self.panel_tab() == Some(pane) {
             self.focus_panel(window, cx);
         }

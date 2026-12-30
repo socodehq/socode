@@ -238,45 +238,136 @@ fn a_named_group_and_move_to_tab_use_the_main_layout(cx: &mut TestAppContext) {
         .unwrap();
 }
 
+fn agent_page(shell: &mut Shell, chat: i64, cx: &mut Context<Shell>) -> i64 {
+    shell.open_agent_browser_page_in(chat, None, "about:blank".into(), false, cx)
+}
+
 #[gpui::test]
-fn an_agents_page_waits_in_its_chats_panel_and_never_takes_the_keyboard(cx: &mut TestAppContext) {
+fn an_agents_first_page_shows_its_chats_panel_without_the_keyboard(cx: &mut TestAppContext) {
     let (window, chat) = on(cx);
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let page = window
         .update(cx, |shell, w, cx| {
-            assert!(composer_focused(shell, chat, w, cx));
-            let page =
-                shell.open_agent_browser_page_in(chat, None, "about:blank".into(), false, cx);
-            assert_eq!(shell.workspace.panel_of(page), Some(chat));
-            assert!(shell.workspace.session_panels[&chat].hidden);
-            page
-        })
-        .unwrap();
-    cx.run_until_parked();
-    assert!(bounds(cx, format!("session-panel-{chat}")).is_none());
-    window
-        .update(cx, |shell, w, cx| {
-            assert!(!shell.agent_page_shown(page));
-            assert!(composer_focused(shell, chat, w, cx));
-            shell.show_agent_browser_page(page, w, cx);
+            // The last tab had the keyboard when it closed.
+            let pane = open_file(shell, "a.rs", OpenIn::default(), w, cx);
+            shell.close_panel_pane(pane, w, cx);
+            agent_page(shell, chat, cx)
         })
         .unwrap();
     cx.run_until_parked();
     assert!(bounds(cx, format!("browser-pane-{page}")).is_some());
-    window
+    let hide = format!("session-panel-hide-{chat}");
+    let second = window
         .update(cx, |shell, w, cx| {
-            assert!(shell.agent_page_shown(page));
+            assert_eq!(shell.workspace.panel_of(page), Some(chat));
+            assert_eq!(shell.workspace.group_tabs(chat), [chat]);
             assert_eq!(shell.workspace.active, Some(chat));
             assert_eq!(shell.panel_tab(), None);
             assert!(composer_focused(shell, chat, w, cx));
-            // From a chat out of sight: nothing on screen changes.
+            // The next one waits behind it.
+            let second = agent_page(shell, chat, cx);
+            assert_eq!(shell.workspace.session_panels[&chat].visible, page);
+            second
+        })
+        .unwrap();
+    click(cx, hide);
+    window
+        .update(cx, |shell, w, cx| {
+            // What the user hid stays hidden until the agent shows a page.
+            agent_page(shell, chat, cx);
+            assert!(shell.workspace.session_panels[&chat].hidden);
+            assert!(!shell.agent_page_shown(page));
+            shell.show_agent_browser_page(second, w, cx);
+            assert!(shell.agent_page_shown(second));
+            assert_eq!(shell.panel_tab(), None);
+            assert!(composer_focused(shell, chat, w, cx));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_chat_out_of_sight_keeps_its_agents_page_for_when_the_user_goes_there(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(cx, |shell, w, cx| {
             let other = add_session(shell, w, cx);
-            let hidden =
-                shell.open_agent_browser_page_in(chat, None, "about:blank".into(), false, cx);
-            shell.show_agent_browser_page(hidden, w, cx);
+            let page = agent_page(shell, chat, cx);
             assert_eq!(shell.workspace.active, Some(other));
-            assert!(!shell.agent_page_shown(hidden));
             assert!(composer_focused(shell, other, w, cx));
+            assert!(!shell.agent_page_shown(page));
+            shell.show_agent_browser_page(page, w, cx);
+            assert_eq!(shell.workspace.active, Some(other));
+            shell.open(chat, w, cx);
+            assert!(shell.agent_page_shown(page));
+            assert_eq!(shell.panel_tab(), None);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn an_agents_page_does_not_cover_a_chat_without_room_beside_it(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    cx.simulate_window_resize(window.into(), size(px(800.), px(900.)));
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            agent_page(shell, chat, cx);
+            assert!(shell.hidden_panel(chat));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_popup_of_a_page_an_agent_drives_opens_in_its_chats_panel(cx: &mut TestAppContext) {
+    use crate::browser::PageRequest;
+    let (window, chat) = on(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let popup = |foreground| PageRequest::Open {
+        url: "about:blank".into(),
+        foreground,
+        popup: None,
+    };
+    window
+        .update(cx, |shell, w, cx| {
+            let page = agent_page(shell, chat, cx);
+            let view = shell.browser_page(page, cx).unwrap();
+            shell.move_panel_tab_to_group(page, w, cx);
+            // The user's own click in it opens beside it.
+            shell.browser_page_request(page, popup(true), w, cx);
+            let tabs = shell.workspace.group_tabs(page);
+            assert_eq!(tabs.len(), 3);
+            assert_eq!(shell.workspace.active, Some(tabs[2]));
+            view.update(cx, |view, cx| view.agent_used(chat, "Sample".into(), cx));
+            shell.browser_page_request(page, popup(false), w, cx);
+            assert_eq!(shell.workspace.group_tabs(page), tabs);
+            assert_eq!(shell.workspace.active, Some(tabs[2]));
+            let panel = &shell.workspace.session_panels[&chat];
+            assert_eq!(panel.tabs.len(), 1);
+            let opened = &shell.workspace.browser_panes[&panel.tabs[0]];
+            assert_eq!(opened.opened_by, Some(chat));
+        })
+        .unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_link_clicked_in_the_chat_opens_in_its_panel(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    window
+        .update(cx, |_, w, cx| {
+            crate::shell::browser_links::open_link("http://localhost:3000/", false, w, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, w, cx| {
+            let page = shell.focused_browser_pane().unwrap();
+            assert_eq!(shell.workspace.panel_of(page), Some(chat));
+            // A mention of a page shows it where it is.
+            shell.set_panel_hidden(chat, true, w, cx);
+            shell.open_browser_pane(page, w, cx);
+            assert!(shell.agent_page_shown(page));
         })
         .unwrap();
 }

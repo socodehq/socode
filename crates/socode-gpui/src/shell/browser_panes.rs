@@ -351,7 +351,7 @@ impl Shell {
         }
     }
 
-    fn browser_page_request(
+    pub(super) fn browser_page_request(
         &mut self,
         pane: i64,
         request: PageRequest,
@@ -387,7 +387,8 @@ impl Shell {
 
     /// A page `opener` opened: a tab right after the opener in its group, or
     /// a tab of the panel the opener is in, for the same owner. It takes focus only when `foreground`; else it
-    /// waits there hidden, like a background tab.
+    /// waits there hidden, like a background tab. While an agent drives the
+    /// opener, it is a page that agent opened.
     fn open_browser_page_beside(
         &mut self,
         opener: i64,
@@ -409,7 +410,13 @@ impl Shell {
         }
         let active = self.workspace.active;
         let mut focus = foreground;
-        if self.workspace.tab_of(opener).is_some() {
+        let agent = (self.browser_pages.get(&opener))
+            .and_then(|(page, _)| page.read(cx).driving_agent())
+            .and_then(|session| self.agent_panel_host(session, cx));
+        if let Some(host) = agent {
+            focus = false;
+            self.add_agent_panel_tab(host, pane, cx);
+        } else if self.workspace.tab_of(opener).is_some() {
             self.workspace.place_tab_after(pane, opener);
         } else if let Some(host) = self.workspace.panel_of(opener) {
             focus &= self.panel_tab() == Some(opener);
