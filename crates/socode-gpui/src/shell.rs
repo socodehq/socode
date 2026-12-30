@@ -117,6 +117,7 @@ mod session_folders;
 mod session_groups;
 mod session_loading;
 mod session_menu;
+mod session_open_rows;
 mod session_panel;
 mod session_preview;
 mod session_pulls;
@@ -572,6 +573,8 @@ pub(crate) enum MenuTarget {
     SessionFolder(i64),
     /// Its branch row.
     SessionBranch(i64),
+    /// Its "more" row of open pages.
+    SessionPages(i64),
     /// Its Memory row, when the notes have no index to open.
     SessionMemory(i64),
     /// Its Remote Control row, for the session's link.
@@ -6700,6 +6703,7 @@ impl Shell {
             MenuTarget::PanelAdd(_) => self.panel_add_menu(),
             MenuTarget::SessionFolder(host) => self.session_folder_menu(*host, cx),
             MenuTarget::SessionBranch(host) => self.session_branch_menu(*host, cx),
+            MenuTarget::SessionPages(host) => self.session_pages_menu(*host, cx),
             MenuTarget::SessionMemory(host) => self.session_memory_menu(*host),
             MenuTarget::SessionRemote(host) => self.session_remote_menu(*host, cx),
             MenuTarget::SessionCreatePr(host) => self.session_create_pr_menu(*host, cx),
@@ -7121,6 +7125,11 @@ impl Shell {
             MenuTarget::PanelAdd(host) => self.run_panel_add_menu(host, action, window, cx),
             MenuTarget::SessionFolder(host) | MenuTarget::SessionBranch(host) => {
                 self.run_session_row_menu(host, action, window, cx)
+            }
+            MenuTarget::SessionPages(host) => {
+                if let Ok(page) = action.parse() {
+                    self.show_open_tab(host, page, window, cx);
+                }
             }
             MenuTarget::SessionMemory(host) => {
                 self.run_session_memory_menu(host, action, window, cx)

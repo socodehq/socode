@@ -315,6 +315,12 @@ Its sections show only what there is:
     touching the composer, follows the command and the provider, and returns
     to off with the reason when it fails. When on, the row offers the
     session's link. It never turns on by itself.
+- **Open** (`shell/session_open_rows.rs`): what is open now, and no section when
+  nothing is. The chat's browser pages (three rows, the rest in a menu under
+  "N more"), then the mobile emulator of its worktree, whichever chat opened
+  it. A row shows the page or device where it is: a panel, hidden or not, a
+  group or a window. The tooltip has the page's address without a login, query
+  or fragment, or the device's state.
 - **Outputs**: documents the chat wrote (Markdown, pages, images, PDF, text
   and data files among its edited files), the visuals it showed and the
   artifacts it published: a finished `Artifact` tool call that names a file

@@ -1380,7 +1380,12 @@ impl Shell {
     }
 
     /// A tab row's icon in the bar: the page's favicon, or a globe.
-    fn browse_row_favicon(&self, pane: i64, url: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn browse_row_favicon(
+        &self,
+        pane: i64,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let favicon = (self.workspace.browser_panes.get(&pane))
             .and_then(|state| state.favicon.clone())
             .and_then(|f| crate::favicons::icon(&f, 16., cx));

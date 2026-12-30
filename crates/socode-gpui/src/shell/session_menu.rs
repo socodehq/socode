@@ -228,7 +228,7 @@ fn host_name() -> Option<String> {
 }
 
 /// `text` with the `user:token@` of the addresses in it taken out.
-fn without_user_info(text: &str) -> String {
+pub(super) fn without_user_info(text: &str) -> String {
     let mut parts = text.split("://");
     let mut clean = parts.next().unwrap_or_default().to_owned();
     for part in parts {
@@ -645,6 +645,7 @@ impl Shell {
         }
         let sections = [
             Some(self.menu_environment(host, cx)),
+            self.menu_open_section(host, cx),
             self.menu_output_section(host, cx),
             self.menu_changes_section(host, cx),
         ];
