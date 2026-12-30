@@ -5,6 +5,7 @@ pub mod api;
 pub mod app_access;
 pub mod app_dirs;
 pub mod app_env;
+pub mod artifacts;
 pub mod auto_compact;
 pub mod automations;
 pub mod browser;

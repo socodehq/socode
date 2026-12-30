@@ -371,7 +371,7 @@ impl Shell {
         for (at, pull) in changes.pulls.iter().flatten().enumerate() {
             rows.push(self.pull_block(host, at, pull, cx));
         }
-        (!rows.is_empty()).then(|| self.folding_section(host, "changes", "Changes", rows, cx))
+        (!rows.is_empty()).then(|| self.folding_section(host, "changes", "Changes", None, rows, cx))
     }
 
     fn totals_row(

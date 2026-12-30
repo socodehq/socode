@@ -12,8 +12,13 @@ use std::time::Duration;
 
 /// A wide window with the setting on: the window and the chat in front.
 pub(in crate::shell) fn on(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64) {
+    on_in(Path::new(":memory:"), cx)
+}
+
+/// [`on`] with its store at `path`.
+pub(in crate::shell) fn on_in(path: &Path, cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64) {
     cx.update(|cx| cx.set_reduce_motion(true));
-    let (window, _, chat) = window(cx);
+    let (window, _, chat) = crate::shell::tests::window_in(path, cx);
     cx.simulate_window_resize(window.into(), size(px(1800.), px(900.)));
     window
         .update(cx, |shell, w, cx| {

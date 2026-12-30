@@ -138,10 +138,10 @@ impl TranscriptView {
         let mut shown = tool.presentation_in(self.file_link_base.as_deref());
         let artifact = (cx.try_global::<crate::settings::Preferences>())
             .is_some_and(|p| p.session_side_panel)
-            .then(|| crate::artifact::published(&tool))
+            .then(|| socode_core::artifacts::published(&tool))
             .flatten();
         if let Some(made) = &artifact {
-            shown.target = crate::artifact::title(&made.path, None);
+            shown.target = socode_core::artifacts::title(&made.path, None);
         }
         let visual = tool.visual_step().is_some();
         let failed = matches!(tool.state, ToolState::Failed | ToolState::Cancelled);

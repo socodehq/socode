@@ -368,7 +368,7 @@ fn a_pane_without_a_chat_has_the_side_panel_alone(cx: &mut TestAppContext) {
     assert!(bounds(cx, format!("session-menu-{chat}")).is_none());
     click(cx, side(pane));
     assert!(bounds(cx, row("browser")).is_some());
-    assert!(bounds(cx, row("artifacts")).is_none());
+    assert!(bounds(cx, row("artifacts")).is_some());
     click(cx, row("files"));
     assert_eq!(tab(window, cx), Some(RightTab::Files));
     let panel = bounds(cx, format!("session-panel-{pane}")).unwrap();
@@ -471,6 +471,7 @@ fn the_start_view_and_the_plus_menu_list_the_same_rows(cx: &mut TestAppContext) 
         "terminal",
         "graph",
         "worktrees",
+        "artifacts",
     ];
     assert_eq!(keys_of(window, cx, chat), start);
     window
@@ -486,6 +487,7 @@ fn the_start_view_and_the_plus_menu_list_the_same_rows(cx: &mut TestAppContext) 
             });
         })
         .unwrap();
+    cx.run_until_parked();
     cx.update(|_, cx| crate::shell::bind_keys(cx));
     let command = |key: &str| {
         if cfg!(target_os = "macos") {
@@ -497,7 +499,7 @@ fn the_start_view_and_the_plus_menu_list_the_same_rows(cx: &mut TestAppContext) 
     let rows = keys_of(window, cx, chat);
     assert_eq!(rows[0], "changes [+12 -3] ()");
     assert_eq!(rows[1], format!("browser [] ({})", command("N")));
-    assert_eq!(rows[6], "artifacts [plan] ()");
+    assert_eq!(rows[6], "artifacts [2] ()");
 
     // A key the user gives an action is the one shown; the dock has one only
     // where the terminal key opens it.
@@ -543,7 +545,7 @@ fn the_start_view_is_used_with_the_keyboard(cx: &mut TestAppContext) {
     click(cx, side(chat));
     let at = |cx: &mut VisualTestContext| window.update(cx, |shell, _, _| shell.side_row).unwrap();
     cx.simulate_keystrokes("up");
-    assert_eq!(at(cx), Some(5));
+    assert_eq!(at(cx), Some(6));
     cx.simulate_keystrokes("down down down");
     assert_eq!(at(cx), Some(2));
     cx.simulate_keystrokes("enter");
@@ -563,10 +565,15 @@ fn a_narrow_list_cuts_the_detail_then_drops_the_shortcut(cx: &mut TestAppContext
     let short = bounds(cx, "side-panel-start-list".into()).unwrap();
     assert!(short.size.width < px(LIST_WIDTH));
     assert!(bounds(cx, "side-panel-row-keys-browser".into()).is_some());
-    let name = "a-very-long-name-of-a-page-that-does-not-fit-in-the-list-at-all";
     window
         .update(cx, |shell, _, cx| {
-            publish(shell, chat, name, cx);
+            shell.git.update(cx, |git, _| {
+                git.stats = Some(DiffStats {
+                    files: 1,
+                    additions: 123_456_789_012,
+                    deletions: 123_456_789_012,
+                })
+            });
             cx.notify();
         })
         .unwrap();
@@ -576,9 +583,9 @@ fn a_narrow_list_cuts_the_detail_then_drops_the_shortcut(cx: &mut TestAppContext
     let start = bounds(cx, "side-panel-start".into()).unwrap();
     assert!((list.center().x - start.center().x).abs() <= px(1.));
     assert!((list.center().y - start.center().y).abs() <= px(1.));
-    let row_bounds = bounds(cx, row("artifacts")).unwrap();
-    let named = bounds(cx, "side-panel-row-name-artifacts".into()).unwrap();
-    let detail = bounds(cx, "side-panel-row-detail-artifacts".into()).unwrap();
+    let row_bounds = bounds(cx, row("changes")).unwrap();
+    let named = bounds(cx, "side-panel-row-name-changes".into()).unwrap();
+    let detail = bounds(cx, "side-panel-row-detail-changes".into()).unwrap();
     assert!(detail.left() >= named.right() && detail.right() <= row_bounds.right());
     assert!(bounds(cx, "side-panel-row-keys-browser".into()).is_some());
 

@@ -26,7 +26,7 @@ pub(super) struct MenuSlide {
 }
 
 /// Something the session produced: a document it wrote, a visual it showed at
-/// transcript row `row`, or an artifact it published there from `path`.
+/// transcript row `row`, or an artifact it published there.
 pub(super) enum Output {
     File {
         path: String,
@@ -39,20 +39,9 @@ pub(super) enum Output {
     },
     Artifact {
         url: String,
-        path: String,
-        row: usize,
         title: String,
         tooltip: String,
     },
-}
-
-impl Output {
-    pub(super) fn title(&self) -> String {
-        match self {
-            Self::File { path, .. } => project_name(path),
-            Self::Visual { title, .. } | Self::Artifact { title, .. } => title.clone(),
-        }
-    }
 }
 
 fn output_kind(path: &str) -> Option<&'static str> {
@@ -307,21 +296,6 @@ impl Shell {
         );
         outputs.extend(self.artifacts(host, cx));
         outputs
-    }
-
-    /// The output the chat made last.
-    pub(super) fn newest_output(&self, host: i64, cx: &App) -> Option<Output> {
-        let view = self.sessions.get(&host)?;
-        let rows = view.read(cx).transcript.read(cx).history_rows();
-        let made = |output: &Output| match output {
-            Output::File { path, .. } => {
-                let name = project_name(path);
-                (rows.iter()).rposition(|row| row.role == "tool" && row.text.contains(&name))
-            }
-            Output::Visual { row, .. } | Output::Artifact { row, .. } => Some(*row),
-        };
-        // Of two made at once, the one listed first.
-        (self.menu_outputs(host, cx).into_iter().rev()).max_by_key(made)
     }
 }
 
@@ -589,6 +563,7 @@ impl Shell {
         host: i64,
         name: &'static str,
         title: &'static str,
+        action: Option<AnyElement>,
         rows: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -607,6 +582,7 @@ impl Shell {
             .rounded_md()
             .cursor_pointer()
             .hover(|s| s.bg(content(0.05)))
+            .children(action)
             .child(icon(chevron, 12.))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let panel = this.workspace.session_panels.entry(host).or_default();
@@ -740,22 +716,6 @@ impl Shell {
         section(host, "environment", section_label("Environment"), rows)
     }
 
-    pub(super) fn open_output(
-        &mut self,
-        host: i64,
-        output: Output,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match output {
-            Output::File { path, .. } => self.open_menu_file(host, path, window, cx),
-            Output::Visual { id, row, .. } => self.reveal_menu_visual(host, &id, row, window, cx),
-            Output::Artifact { url, .. } => {
-                self.open_artifact(host, &url, window, cx);
-            }
-        }
-    }
-
     fn menu_output_section(&self, host: i64, cx: &mut Context<Self>) -> Option<AnyElement> {
         let outputs = self.menu_outputs(host, cx);
         if outputs.is_empty() {
@@ -817,12 +777,26 @@ impl Shell {
                 .child(row_detail("Artifact".to_owned()))
                 .tooltip(row_tip(&title, &tooltip))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_artifact(host, &url, window, cx);
+                    this.focus_pane(host, window, cx);
+                    this.open_artifact(&url, window, cx);
                 }))
                 .into_any_element(),
             });
         }
-        Some(self.folding_section(host, "outputs", "Outputs", rows, cx))
+        let library = div()
+            .id(("session-menu-library", host as usize))
+            .debug_selector(move || format!("session-menu-library-{host}"))
+            .role(Role::Button)
+            .aria_label("Library")
+            .cursor_pointer()
+            .hover(|s| s.text_color(content(0.9)))
+            .child("Library")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.run_side_row(host, "artifacts", window, cx);
+            }))
+            .into_any_element();
+        Some(self.folding_section(host, "outputs", "Outputs", Some(library), rows, cx))
     }
 }
 

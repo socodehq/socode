@@ -1,29 +1,37 @@
-//! The artifacts a chat published, and the one way each of them opens: as a
-//! tab of the chat's side panel.
+//! The artifacts a chat published, the library that keeps them, and the one
+//! way each of them opens: as a tab, of the chat's side panel where there is
+//! one.
 use super::session_menu::Output;
 use super::*;
 use crate::{
-    artifact::{self, Published},
+    artifact::{
+        library::{Entry, library},
+        library_view::in_project,
+    },
     review::ReviewTab,
 };
+use socode_core::artifacts::{self, Published};
 use std::path::Path;
 
-/// The publish of an artifact the shell knows of.
-pub(super) struct Seen {
-    call: String,
-    title: Option<String>,
-}
+/// Opens the artifact at an address.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = workspace, no_json)]
+pub(crate) struct OpenArtifact(pub String);
+
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = workspace, no_json)]
+pub(crate) struct OpenChat(pub i64);
 
 impl Shell {
-    /// What `host` published, newest first and each artifact once, with the
-    /// transcript row and the id of the call.
-    fn published_by(&self, host: i64, cx: &App) -> Vec<(usize, String, Published)> {
+    /// What `host` published, newest first and each artifact once, with the id
+    /// of the call.
+    fn published_by(&self, host: i64, cx: &App) -> Vec<(String, Published)> {
         let Some(view) = self.sessions.get(&host) else {
             return Vec::new();
         };
-        let mut made: Vec<(usize, String, Published)> = Vec::new();
+        let mut made: Vec<(String, Published)> = Vec::new();
         let rows = view.read(cx).transcript.read(cx).history_rows();
-        for (at, row) in (rows.iter().enumerate()).filter(|(_, row)| row.role == "tool") {
+        for row in rows.iter().filter(|row| row.role == "tool") {
             // The name is near the start, so other calls' long results are
             // not read on every draw.
             let named = (row.text.split_once("\"name\":\""))
@@ -34,129 +42,106 @@ impl Shell {
             let Ok(call) = serde_json::from_str::<socode_core::tool::ToolCall>(&row.text) else {
                 continue;
             };
-            let Some(mut new) = artifact::published(&call) else {
+            let Some(mut new) = artifacts::published(&call) else {
                 continue;
             };
             let folder = Path::new(self.session_working_copy(host, cx));
             new.path = folder.join(&new.path).to_string_lossy().into_owned();
-            made.retain(|(.., old)| !artifact::same_address(&old.url, &new.url));
-            made.push((at, call.id, new));
+            new.url = artifacts::address(&new.url).to_owned();
+            made.retain(|(_, old)| old.url != new.url);
+            made.push((call.id, new));
         }
         made.reverse();
         made
     }
 
     pub(super) fn artifacts(&self, host: i64, cx: &App) -> Vec<Output> {
+        let library = library(cx);
+        let library = library.read(cx);
         (self.published_by(host, cx).into_iter())
-            .map(|(row, _, made)| {
-                let title = (self.artifacts_seen.get(&(host, made.url.clone())))
-                    .and_then(|seen| seen.title.clone())
-                    .unwrap_or_else(|| artifact::title(&made.path, None));
-                Output::Artifact {
-                    tooltip: made.description.unwrap_or_else(|| made.url.clone()),
-                    url: made.url,
-                    path: made.path,
-                    row,
-                    title,
-                }
+            .map(|(_, made)| Output::Artifact {
+                title: (library.find(&made.url)).map_or_else(
+                    || artifacts::title(&made.path, None),
+                    |artifact| artifact.title.clone(),
+                ),
+                tooltip: made.description.unwrap_or_else(|| made.url.clone()),
+                url: made.url,
             })
             .collect()
     }
 
-    /// Opens the artifact at `address` if `host` published it.
+    /// Opens the artifact at `url` if the library has it or the chat in front
+    /// published it.
     pub(super) fn open_artifact(
         &mut self,
-        host: i64,
-        address: &str,
+        url: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let found = (self.artifacts(host, cx).into_iter()).find_map(|output| match output {
-            Output::Artifact {
-                url, path, title, ..
-            } if artifact::same_address(&url, address) => Some((url, path, title)),
-            _ => None,
-        });
-        let Some((url, path, title)) = found else {
+        let url = artifacts::address(url);
+        let kept = library(cx).read(cx).entry(url, cx);
+        let made = || {
+            let chat = self.workspace.active?;
+            let (_, made) =
+                (self.published_by(chat, cx).into_iter()).find(|(_, made)| made.url == url)?;
+            Some((artifacts::title(&made.path, None), made.path))
+        };
+        let Some((title, path)) = kept.map(|entry| (entry.title, entry.path)).or_else(made) else {
             return false;
         };
         let tab = ReviewTab::Artifact {
-            cwd: self.session_working_copy(host, cx).to_owned(),
-            url,
+            cwd: self.workspace.project.clone(),
+            url: url.to_owned(),
             path,
             title,
         };
-        self.focus_pane(host, window, cx);
         self.open_review_tab(tab, OpenIn::default(), window, cx);
         true
     }
 
-    /// After a change in `host`'s chat: what it published anew gets its title
-    /// from the file, and an open tab of it shows the new version.
-    pub(super) fn sync_artifacts(&mut self, host: i64, cx: &mut Context<Self>) {
-        if !self.session_panel_on() {
-            return;
-        }
-        for (_, call, made) in self.published_by(host, cx) {
+    pub(super) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let front = self
+            .workspace
+            .active
+            .map(|id| self.workspace.session_for_pane(id));
+        let tab = ReviewTab::Library {
+            cwd: if self.workspace.in_chats() {
+                String::new()
+            } else {
+                self.workspace.project.clone()
+            },
+            chat: front.filter(|id| self.is_chat(*id)),
+        };
+        self.open_review_tab(tab, OpenIn::default(), window, cx);
+    }
+
+    /// How many artifacts the library opens with.
+    pub(super) fn library_count(&self, cx: &App) -> usize {
+        let project = &self.workspace.project;
+        let shown = |entry: &Entry| self.workspace.in_chats() || in_project(entry, project);
+        (library(cx).read(cx).entries(cx).iter())
+            .filter(|entry| shown(entry))
+            .count()
+    }
+
+    pub(crate) fn chat_title(&self, id: i64) -> Option<String> {
+        self.session_summaries
+            .get(&id)
+            .map(|chat| chat.title.clone())
+    }
+
+    /// After a change in `host`'s chat: the library keeps what it published
+    /// anew.
+    pub(super) fn keep_artifacts(&mut self, host: i64, cx: &mut Context<Self>) {
+        for (call, made) in self.published_by(host, cx) {
             let key = (host, made.url.clone());
-            let old = self.artifacts_seen.get(&key);
-            if old.is_some_and(|seen| seen.call == call) {
+            if self.artifacts_seen.get(&key) == Some(&call) {
                 continue;
             }
-            if old.is_some() {
-                for review in self.reviews.values() {
-                    review.update(cx, |r, cx| r.republished(&made.url, &made.path, cx));
-                }
-            }
-            let title = old.and_then(|seen| seen.title.clone());
-            self.artifacts_seen
-                .insert(key.clone(), Seen { call, title });
-            if !artifact::is_html(&made.path) {
-                continue;
-            }
-            let work = cx.background_executor().spawn(async move {
-                let page = std::fs::read(&made.path).ok()?;
-                Some(artifact::title(
-                    &made.path,
-                    Some(&String::from_utf8_lossy(&page)),
-                ))
-            });
-            cx.spawn(async move |this, cx| {
-                let title = work.await;
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(seen) = this.artifacts_seen.get_mut(&key) {
-                        seen.title = title;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
+            self.artifacts_seen.insert(key, call.clone());
+            let chat = self.session_metadata(host, cx).summary.clone();
+            library(cx).update(cx, |library, cx| library.keep(chat, call, made, cx));
         }
-    }
-
-    pub(super) fn artifact_items(&self, host: i64, cx: &App) -> Vec<MenuAction> {
-        (self.artifacts(host, cx).into_iter())
-            .filter_map(|output| match output {
-                Output::Artifact { url, title, .. } => {
-                    Some(MenuAction::new(url, title).icon(artifact::ICON))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    pub(super) fn artifacts_menu(
-        &self,
-        host: i64,
-        cx: &App,
-    ) -> (SharedString, Vec<MenuItem>, f32, MenuStyle) {
-        let items = self.artifact_items(host, cx).into_iter().map(Into::into);
-        (
-            "Artifacts".into(),
-            items.collect(),
-            280.,
-            MenuStyle::Explorer,
-        )
     }
 }
 

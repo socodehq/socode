@@ -114,7 +114,7 @@ impl Shell {
             );
             rows.push(self.open_tab_row(row, host, pane, &name, state, cx));
         }
-        (!rows.is_empty()).then(|| self.folding_section(host, "open", "Open", rows, cx))
+        (!rows.is_empty()).then(|| self.folding_section(host, "open", "Open", None, rows, cx))
     }
 
     fn open_tab_row(

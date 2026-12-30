@@ -139,6 +139,7 @@ mod start_card;
 mod tab_router;
 mod tab_switcher;
 mod tool_bar;
+pub(crate) use artifacts::{OpenArtifact, OpenChat};
 use tab_router::OpenIn;
 mod terminal_dock;
 mod terminal_panes;
@@ -257,6 +258,7 @@ actions!(
         SwitchProject,
         OpenInbox,
         OpenNotes,
+        OpenArtifacts,
         OpenPlugins,
         OpenSprintBoard,
         ToggleMySprint,
@@ -582,8 +584,6 @@ pub(crate) enum MenuTarget {
     SessionBranch(i64),
     /// Its "more" row of open pages.
     SessionPages(i64),
-    /// The artifacts a chat published, from its side panel's start view.
-    Artifacts(i64),
     /// Its Memory row, when the notes have no index to open.
     SessionMemory(i64),
     /// Its Remote Control row, for the session's link.
@@ -1097,10 +1097,8 @@ pub(crate) struct Shell {
     /// The start view's keyboard, and the row it is on.
     side_focus: FocusHandle,
     side_row: Option<usize>,
-    /// The start view's Artifacts row, where its menu opens.
-    side_artifacts: AnchorSlot,
-    /// The newest publish of each artifact, by the chat and the address.
-    artifacts_seen: HashMap<(i64, String), artifacts::Seen>,
+    /// The call that published each artifact last, by the chat and the address.
+    artifacts_seen: HashMap<(i64, String), String>,
     /// The side panel setting when it was last applied.
     side_was_on: bool,
     /// Activity panels sliding in or out, by chat.
@@ -1549,7 +1547,6 @@ impl Shell {
             panel_scrolls: HashMap::new(),
             side_focus: cx.focus_handle(),
             side_row: None,
-            side_artifacts: AnchorSlot::default(),
             artifacts_seen: HashMap::new(),
             side_was_on,
             menu_slides: HashMap::new(),
@@ -1621,6 +1618,10 @@ impl Shell {
                 cx,
             )
         });
+        let library =
+            crate::artifact::library::Library::install(this.store.clone(), monos.downgrade(), cx);
+        this.observations
+            .push(cx.observe(&library, |_, _, cx| cx.notify()));
         // Every keystroke, a bound shortcut (⇧⇥) included, breaks a ⇧⇧. GPUI
         // also reports a lone modifier's release as a keystroke named after
         // it: that is the tap itself.
@@ -1637,6 +1638,7 @@ impl Shell {
             cx.subscribe(&monos, |this, _, _: &crate::monos::Changed, cx| {
                 this.sync_mono_search(cx);
                 this.update_usage_provider(cx);
+                crate::artifact::library::library(cx).update(cx, |_, cx| cx.notify());
                 this.invalidate_chrome(cx);
                 cx.notify();
             }),
@@ -1914,7 +1916,7 @@ impl Shell {
         ));
         self.observations
             .push(cx.observe(&view, move |this, _, cx| {
-                this.sync_artifacts(id, cx);
+                this.keep_artifacts(id, cx);
                 if this
                     .session_preview
                     .as_ref()
@@ -6779,7 +6781,6 @@ impl Shell {
             MenuTarget::SessionFolder(host) => self.session_folder_menu(*host, cx),
             MenuTarget::SessionBranch(host) => self.session_branch_menu(*host, cx),
             MenuTarget::SessionPages(host) => self.session_pages_menu(*host, cx),
-            MenuTarget::Artifacts(host) => self.artifacts_menu(*host, cx),
             MenuTarget::SessionMemory(host) => self.session_memory_menu(*host),
             MenuTarget::SessionRemote(host) => self.session_remote_menu(*host, cx),
             MenuTarget::SessionCreatePr(host) => self.session_create_pr_menu(*host, cx),
@@ -7198,9 +7199,7 @@ impl Shell {
             MenuTarget::GroupTab(id) => self.run_group_tab_menu(id, action, window, cx),
             MenuTarget::GroupAdd(visible) => self.run_group_add_menu(visible, action, window, cx),
             MenuTarget::GroupMore(visible) => self.run_group_more_menu(visible, action, window, cx),
-            MenuTarget::PanelAdd(host) | MenuTarget::Artifacts(host) => {
-                self.run_side_row(host, action, window, cx)
-            }
+            MenuTarget::PanelAdd(host) => self.run_side_row(host, action, window, cx),
             MenuTarget::SessionFolder(host) | MenuTarget::SessionBranch(host) => {
                 self.run_session_row_menu(host, action, window, cx)
             }
@@ -9361,6 +9360,17 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &OpenInbox, window, cx| this.open_inbox(window, cx)))
             .on_action(cx.listener(|this, _: &OpenNotes, window, cx| this.open_notes(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenArtifacts, window, cx| this.open_library(window, cx)),
+            )
+            .on_action(cx.listener(|this, open: &OpenArtifact, window, cx| {
+                this.open_artifact(&open.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, open: &OpenChat, window, cx| {
+                if this.is_chat(open.0) {
+                    this.open(open.0, window, cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &OpenPlugins, window, cx| this.open_plugins(window, cx)),
             )
@@ -12082,7 +12092,15 @@ mod tests {
             .unwrap();
     }
     pub(super) fn window(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
-        let mut store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        window_in(std::path::Path::new(":memory:"), cx)
+    }
+
+    /// [`window`] with its store at `path`.
+    pub(super) fn window_in(
+        path: &std::path::Path,
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<Shell>, i64, i64) {
+        let mut store = Store::open(path).unwrap();
         let mut a = store.create("codex", "/work/another-project").unwrap();
         let b = store.create("claude", "/work/monocode").unwrap();
         store

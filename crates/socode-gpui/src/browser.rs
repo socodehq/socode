@@ -4648,6 +4648,36 @@ fn note_input(event: &objc2_app_kit::NSEvent) {
     }
 }
 
+/// The system's share menu for `file`, under `at` in `window`.
+#[cfg(target_os = "macos")]
+pub(crate) fn show_share_menu(file: &std::path::Path, at: Bounds<Pixels>, window: &Window) {
+    use objc2::AnyThread;
+    use objc2_app_kit::NSSharingServicePicker;
+    use objc2_foundation::{NSArray, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSURL};
+    let Some(view) = mac::content_view(window) else {
+        return;
+    };
+    let at = at.map(|side| f64::from(side) * f64::from(window.content_zoom()));
+    let (y, below) = if view.isFlipped() {
+        (at.origin.y, NSRectEdge::MaxY)
+    } else {
+        let height = view.bounds().size.height;
+        (height - at.origin.y - at.size.height, NSRectEdge::MinY)
+    };
+    let rect = NSRect::new(
+        NSPoint::new(at.origin.x, y),
+        NSSize::new(at.size.width, at.size.height),
+    );
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&file.to_string_lossy()));
+    let items = NSArray::from_retained_slice(&[url.into()]);
+    // SAFETY: a file's NSURL is an item the picker takes.
+    let picker =
+        unsafe { NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &items) };
+    picker.showRelativeToRect_ofView_preferredEdge(rect, view, below);
+}
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn show_share_menu(_: &std::path::Path, _: Bounds<Pixels>, _: &Window) {}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use objc2::{MainThreadOnly, define_class, runtime::NSObjectProtocol};

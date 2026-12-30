@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 /// The schema the app's code expects.
 ///
 /// 1: the revision stamp itself (databases from before it count as 0).
-pub const SCHEMA_REVISION: u32 = 1;
+/// 2: the artifact library, in the settings sidecar.
+pub const SCHEMA_REVISION: u32 = 2;
 /// How many backups stay in `<data>/backups`.
 pub const KEEP: usize = 3;
 

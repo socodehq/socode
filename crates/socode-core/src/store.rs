@@ -1,5 +1,6 @@
 //! Session storage. Desktop launches use SOCode's existing schema directly.
 mod app_access;
+mod artifacts;
 pub mod backup;
 mod claude_catch_up;
 pub use claude_catch_up::{CaughtUp, ClaudeChat, ClaudePlace, Unseen};

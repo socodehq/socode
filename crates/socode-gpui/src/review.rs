@@ -3,7 +3,7 @@
 //! CommitDiff.tsx load their files four at a time off the UI thread and
 //! build each diff there too; the view only lays out rows.
 use crate::{
-    artifact::{self, ArtifactView},
+    artifact::{ArtifactView, Titled, library_view::LibraryView},
     diff_view::{DiffEvent, DiffFile, DiffView},
     file_editor::{FileEditor, FileEvent},
     git_status::{GitChanged, ProjectGit},
@@ -65,12 +65,17 @@ pub(crate) enum ReviewTab {
         session: i64,
         path: Option<String>,
     },
-    /// An artifact published at `url`, drawn from the file at `path`.
+    /// The artifact at `url`, published from the file at `path`.
     Artifact {
         cwd: String,
         url: String,
         path: String,
         title: String,
+    },
+    /// The library of artifacts, for a chat of the project if one was in front.
+    Library {
+        cwd: String,
+        chat: Option<i64>,
     },
 }
 impl ReviewTab {
@@ -104,6 +109,7 @@ impl ReviewTab {
             }
             Self::Session { .. } => "Session Changes".into(),
             Self::Artifact { title, .. } => title.clone(),
+            Self::Library { .. } => "Artifacts".into(),
         }
     }
     /// `editorTabKey`: one Changes tab per checkout and side, one per commit.
@@ -133,9 +139,8 @@ impl ReviewTab {
                     cwd: b, session: y, ..
                 },
             ) => a == b && x == y,
-            (Self::Artifact { url: a, .. }, Self::Artifact { url: b, .. }) => {
-                artifact::same_address(a, b)
-            }
+            (Self::Artifact { url: a, .. }, Self::Artifact { url: b, .. })
+            | (Self::Library { cwd: a, .. }, Self::Library { cwd: b, .. }) => a == b,
             _ => false,
         }
     }
@@ -225,6 +230,7 @@ struct Source {
     view: Entity<DiffView>,
     editor: Option<Entity<FileEditor>>,
     artifact: Option<(Entity<ArtifactView>, Subscription)>,
+    library: Option<Entity<LibraryView>>,
     editor_mode: bool,
     _editor_events: Option<Subscription>,
     files: Option<Vec<ChangedFile>>,
@@ -483,7 +489,7 @@ impl ReviewPane {
             .as_ref()
             .map_or_else(|| cx.new(DiffView::new), |s| s.view.clone());
         let root = match &tab {
-            ReviewTab::File { .. } | ReviewTab::Artifact { .. } => None,
+            ReviewTab::File { .. } | ReviewTab::Artifact { .. } | ReviewTab::Library { .. } => None,
             ReviewTab::Changes { cwd, .. }
             | ReviewTab::Commit { cwd, .. }
             | ReviewTab::Session { cwd, .. } => Some(cwd.clone()),
@@ -602,7 +608,7 @@ impl ReviewPane {
             } => {
                 let (url, path, title) = (url.clone(), path.clone(), title.clone());
                 let view = cx.new(|cx| ArtifactView::new(url, path, title, cx));
-                let titled = cx.subscribe(&view, |this, view, event: &artifact::Titled, cx| {
+                let titled = cx.subscribe(&view, |this, view, event: &Titled, cx| {
                     let source = (this.sources.iter_mut())
                         .find(|s| s.artifact.as_ref().is_some_and(|(open, _)| *open == view));
                     if let Some(source) = source
@@ -618,10 +624,17 @@ impl ReviewPane {
             }
             _ => None,
         };
+        let library = match &tab {
+            ReviewTab::Library { cwd, chat } => {
+                Some(cx.new(|cx| LibraryView::new(cwd.clone(), *chat, cx)))
+            }
+            _ => None,
+        };
         Source {
             editor_mode,
             editor,
             artifact,
+            library,
             _editor_events: editor_events,
             tab,
             view,
@@ -657,13 +670,13 @@ impl ReviewPane {
             // A commit never reads again, so a commit opened at another of
             // its files is only shown at that one.
             let refocus = matches!(tab, ReviewTab::Commit { .. }) && self.sources[ix].tab != tab;
-            if let ReviewTab::Artifact { url, path, .. } = &tab {
-                // The open tab knows the title from the page itself.
-                if !matches!(&self.sources[ix].tab, ReviewTab::Artifact { path: old, .. } if old == path)
-                {
-                    self.republished(url, path, cx);
-                }
-            } else {
+            if let (ReviewTab::Library { chat, .. }, Some(library)) =
+                (&tab, &self.sources[ix].library)
+            {
+                library.update(cx, |library, cx| library.beside(*chat, cx));
+            }
+            // An open artifact knows its title from the page itself.
+            if !matches!(tab, ReviewTab::Artifact { .. }) {
                 self.sources[ix].tab = tab;
             }
             if reload {
@@ -836,26 +849,6 @@ impl ReviewPane {
             .filter_map(|s| s.editor.as_ref())
             .any(|e| e.read(cx).dirty || e.read(cx).saving)
     }
-    /// The artifact at `url` was published again from `path`: its tab here
-    /// shows the new version.
-    pub(crate) fn republished(&mut self, url: &str, path: &str, cx: &mut Context<Self>) {
-        for source in &mut self.sources {
-            if let (
-                Some((view, _)),
-                ReviewTab::Artifact {
-                    url: open,
-                    path: file,
-                    ..
-                },
-            ) = (&source.artifact, &mut source.tab)
-                && artifact::same_address(open, url)
-            {
-                *file = path.to_owned();
-                view.update(cx, |view, cx| view.show(path.to_owned(), cx));
-            }
-        }
-        self.sync_state();
-    }
     /// Whether a file here shows a plugin's page or an artifact's: a native
     /// view that must be placed on every paint, so the pane is not drawn from
     /// cache.
@@ -986,6 +979,7 @@ impl ReviewPane {
             for handle in std::iter::once(source.view.focus_handle(cx))
                 .chain(source.editor.as_ref().map(|editor| editor.focus_handle(cx)))
                 .chain((source.artifact.as_ref()).map(|(view, _)| view.focus_handle(cx)))
+                .chain((source.library.as_ref()).map(|view| view.focus_handle(cx)))
             {
                 if !self
                     .retiring_focus
@@ -1193,7 +1187,10 @@ impl ReviewPane {
         let Some(source) = self.sources.get_mut(ix) else {
             return;
         };
-        if source.artifact.is_some() || (source.editor_mode && source.editor.is_some()) {
+        if source.artifact.is_some()
+            || source.library.is_some()
+            || (source.editor_mode && source.editor.is_some())
+        {
             return;
         }
         if source.complete && matches!(source.tab, ReviewTab::Commit { .. }) {
@@ -1217,7 +1214,9 @@ impl ReviewPane {
             let tab = tab.clone();
             async move {
                 match &tab {
-                    ReviewTab::File { .. } | ReviewTab::Artifact { .. } => unreachable!(),
+                    ReviewTab::File { .. }
+                    | ReviewTab::Artifact { .. }
+                    | ReviewTab::Library { .. } => unreachable!(),
                     ReviewTab::Changes { cwd, .. } => {
                         let root = PathBuf::from(cwd);
                         let index = scm::review_index(&root, known_index.as_ref())?;
@@ -1245,7 +1244,9 @@ impl ReviewPane {
                     Ok((files, versions)) => {
                         source.error = None;
                         let order: Vec<(String, Option<bool>, ChangedFile)> = match &tab {
-                            ReviewTab::File { .. } | ReviewTab::Artifact { .. } => unreachable!(),
+                            ReviewTab::File { .. }
+                            | ReviewTab::Artifact { .. }
+                            | ReviewTab::Library { .. } => unreachable!(),
                             ReviewTab::Changes { path, staged, .. } => {
                                 let mut entries: Vec<_> = entries(&files, *staged)
                                     .into_iter()
@@ -1354,7 +1355,9 @@ impl ReviewPane {
                             .background_executor()
                             .spawn(async move {
                                 let diff = match &tab {
-                                    ReviewTab::File { .. } | ReviewTab::Artifact { .. } => {
+                                    ReviewTab::File { .. }
+                                    | ReviewTab::Artifact { .. }
+                                    | ReviewTab::Library { .. } => {
                                         unreachable!()
                                     }
                                     ReviewTab::Changes { cwd, .. } => scm::file_diff(
@@ -1467,7 +1470,9 @@ impl ReviewPane {
             return;
         };
         let models: Vec<DiffFile> = match &source.tab {
-            ReviewTab::File { .. } | ReviewTab::Artifact { .. } => return,
+            ReviewTab::File { .. } | ReviewTab::Artifact { .. } | ReviewTab::Library { .. } => {
+                return;
+            }
             ReviewTab::Changes { staged, .. } => entries(files, *staged)
                 .into_iter()
                 .map(|(id, kind, file)| {
@@ -1586,7 +1591,9 @@ impl ReviewPane {
             .iter()
             .fold((0, 0), |(a, d), f| (a + f.additions, d + f.deletions));
         let (focus, file_count) = match &source.tab {
-            ReviewTab::File { .. } | ReviewTab::Artifact { .. } => return,
+            ReviewTab::File { .. } | ReviewTab::Artifact { .. } | ReviewTab::Library { .. } => {
+                return;
+            }
             ReviewTab::Changes { path, staged, .. } => (
                 path.as_ref().and_then(|p| {
                     entries(files, *staged)
@@ -2076,6 +2083,13 @@ impl Render for ReviewPane {
                 }
                 editor.clone().into_any_element()
             }
+            Some(source) if source.library.is_some() => {
+                let view = source.library.as_ref().unwrap();
+                if self.focus.is_focused(window) {
+                    window.focus(&view.focus_handle(cx), cx);
+                }
+                view.clone().into_any_element()
+            }
             Some(source) if source.artifact.is_some() => {
                 let (view, _) = source.artifact.as_ref().unwrap();
                 if self.focus.is_focused(window) {
@@ -2089,7 +2103,8 @@ impl Render for ReviewPane {
                     | ReviewTab::Changes { cwd, .. }
                     | ReviewTab::Commit { cwd, .. }
                     | ReviewTab::Session { cwd, .. }
-                    | ReviewTab::Artifact { cwd, .. } => cwd,
+                    | ReviewTab::Artifact { cwd, .. }
+                    | ReviewTab::Library { cwd, .. } => cwd,
                 };
                 if cwd.is_empty() || cwd == "~" {
                     centered()
@@ -2105,9 +2120,9 @@ impl Render for ReviewPane {
                         .child(icon("circle-alert", 20.).mb_3().text_color(rgb(RED_400)))
                         .child(div().text_size(px(13.)).text_color(content(1.)).child(
                             match source.tab {
-                                ReviewTab::File { .. } | ReviewTab::Artifact { .. } => {
-                                    "Couldn’t open file"
-                                }
+                                ReviewTab::File { .. }
+                                | ReviewTab::Artifact { .. }
+                                | ReviewTab::Library { .. } => "Couldn’t open file",
                                 ReviewTab::Changes { .. } | ReviewTab::Session { .. } => {
                                     "Couldn’t load changes"
                                 }

@@ -310,7 +310,8 @@ impl Shell {
             let title = tab.label();
             let mark = match tab {
                 crate::review::ReviewTab::File { .. } => PaneMark::File(Some(title.clone())),
-                crate::review::ReviewTab::Artifact { .. } => PaneMark::View(crate::artifact::ICON),
+                crate::review::ReviewTab::Artifact { .. }
+                | crate::review::ReviewTab::Library { .. } => PaneMark::View(crate::artifact::ICON),
                 _ => PaneMark::File(None),
             };
             return Some(TabFace { mark, title, dirty });

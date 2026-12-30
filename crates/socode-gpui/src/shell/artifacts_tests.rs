@@ -1,21 +1,25 @@
-//! An artifact the chat published opens as one tab of its side panel, from
+//! What chats publish is kept in the library and opens as one tab, from
 //! wherever it is opened.
 use super::*;
+use crate::artifact::library::library;
 use crate::shell::session_changes::tests::{bounds, click, tipped, toggle_menu};
-use crate::shell::session_menu::tests::{finish_turn, on, publish_row};
+use crate::shell::session_menu::tests::{finish_turn, on_in, publish_row};
 use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 use tempfile::TempDir;
 
 const PLAN: &str = "https://claude.ai/artifact/plan-1";
 const NOTES: &str = "https://claude.ai/artifact/notes-2";
 
-/// A folder with `files` in it.
-fn folder(files: &[(&str, &str)]) -> TempDir {
+/// A shell with its store on disk, beside `files`.
+fn shell(files: &[(&str, &str)], cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, TempDir) {
+    cx.update(crate::input::bind);
+    cx.update(crate::popover::bind);
     let dir = tempfile::tempdir().unwrap();
     for (name, text) in files {
         std::fs::write(dir.path().join(name), text).unwrap();
     }
-    dir
+    let (window, chat) = on_in(&dir.path().join("store.db"), cx);
+    (window, chat, dir)
 }
 
 fn file(dir: &TempDir, name: &str) -> String {
@@ -33,7 +37,7 @@ fn publish(window: WindowHandle<Shell>, chat: i64, made: &[(&str, &str)], cx: &m
     cx.run_until_parked();
 }
 
-/// The artifact tabs of the chat's panel: their titles and icons.
+/// The titles of the artifact and library tabs of the chat's panel.
 fn tabs(window: WindowHandle<Shell>, chat: i64, cx: &mut TestAppContext) -> Vec<(i64, String)> {
     window
         .update(cx, |shell, _, cx| {
@@ -70,10 +74,41 @@ fn follow(url: &'static str, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+fn act(action: impl gpui::Action, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.dispatch_action(Box::new(action), cx));
+    cx.run_until_parked();
+}
+
+/// Chooses the item `down` rows below the first one of the open menu.
+fn choose(down: usize, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(&format!("{}enter", "down ".repeat(down)));
+    cx.run_until_parked();
+}
+
+fn drawn(name: &str, cx: &mut VisualTestContext) -> bool {
+    bounds(cx, name.into()).is_some()
+}
+
+/// The titles the library's tab lists, from its rows.
+fn listed(cx: &mut VisualTestContext) -> usize {
+    (0..20)
+        .take_while(|ix| drawn(&format!("library-row-{ix}"), cx))
+        .count()
+}
+
+fn front(window: WindowHandle<Shell>, cx: &mut VisualTestContext) -> ReviewTab {
+    window
+        .update(cx, |shell, _, _| {
+            let pane = shell.panel_tab().or(shell.workspace.active).unwrap();
+            shell.workspace.reviews[&pane].tabs[0].clone()
+        })
+        .unwrap()
+}
+
 #[gpui::test]
 fn every_way_in_opens_the_same_tab(cx: &mut TestAppContext) {
-    let (window, chat) = on(cx);
-    let dir = folder(&[("plan.html", "<title>A week away</title><p>Day one")]);
+    let page = "<title>A week away</title><p>Day one";
+    let (window, chat, dir) = shell(&[("plan.html", page)], cx);
     publish(window, chat, &[(&file(&dir, "plan.html"), PLAN)], cx);
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
 
@@ -81,67 +116,69 @@ fn every_way_in_opens_the_same_tab(cx: &mut TestAppContext) {
     assert!(tipped(cx, "session-menu-output-0".into()));
     click(cx, "session-menu-output-0".into());
     assert_eq!(titles(window, chat, cx), ["A week away"]);
-    assert!(bounds(cx, "artifact-header".into()).is_some());
+    assert!(drawn("artifact-header", cx));
     window
         .update(cx, |shell, _, cx| {
             let pane = shell.panel_tab().unwrap();
             assert!(shell.reviews[&pane].read(cx).shows_native_page(cx));
-            let saved = shell.workspace.reviews[&pane].tabs[0].clone();
-            assert_eq!(saved.label(), "A week away");
         })
         .unwrap();
     let first = tabs(window, chat, cx);
     follow(PLAN, cx);
     assert_eq!(tabs(window, chat, cx), first);
 
-    for way in ["artifacts", PLAN] {
-        close_all(window, chat, cx);
-        window
-            .update(cx, |shell, w, cx| shell.run_side_row(chat, way, w, cx))
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(titles(window, chat, cx), ["A week away"], "{way}");
-    }
     close_all(window, chat, cx);
     follow("https://claude.ai/artifact/plan-1?from=chat", cx);
     assert_eq!(titles(window, chat, cx), ["A week away"]);
+
+    close_all(window, chat, cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.run_side_row(chat, "artifacts", w, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    click(cx, "library-row-0".into());
+    assert_eq!(titles(window, chat, cx), ["Artifacts", "A week away"]);
+    // And back.
+    assert!(tipped(cx, "artifact-library".into()));
+    click(cx, "artifact-library".into());
+    assert_eq!(titles(window, chat, cx), ["Artifacts", "A week away"]);
+    assert!(matches!(front(window, cx), ReviewTab::Library { .. }));
 }
 
 #[gpui::test]
-fn a_link_the_chat_did_not_publish_stays_a_link(cx: &mut TestAppContext) {
-    let (window, chat) = on(cx);
-    let dir = folder(&[("plan.html", "<p>Day one")]);
-    publish(window, chat, &[(&file(&dir, "plan.html"), PLAN)], cx);
+fn a_link_to_another_artifact_stays_a_link(cx: &mut TestAppContext) {
+    let (window, chat, dir) = shell(&[("plan.html", "<p>Day one")], cx);
     window
         .update(cx, |shell, _, cx| {
             shell.workspace.preferences.browser_links_asked = true;
-            shell.apply_preferences(cx);
-        })
-        .unwrap();
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    follow(NOTES, cx);
-    assert_eq!(cx.opened_url().as_deref(), Some(NOTES));
-    assert!(tabs(window, chat, cx).is_empty());
-
-    // Without the side panel the published one is a link too.
-    window
-        .update(cx, |shell, _, cx| {
             shell.workspace.preferences.session_side_panel = false;
             shell.apply_preferences(cx);
         })
         .unwrap();
+    publish(window, chat, &[(&file(&dir, "plan.html"), PLAN)], cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    follow(NOTES, cx);
+    assert_eq!(cx.opened_url().as_deref(), Some(NOTES));
+
+    // Without the side panel SOCode's artifacts and the library are tabs.
     follow(PLAN, cx);
-    assert_eq!(cx.opened_url().as_deref(), Some(PLAN));
+    assert!(matches!(front(window, cx), ReviewTab::Artifact { url, .. } if url == PLAN));
+    act(OpenArtifacts, cx);
+    assert!(matches!(front(window, cx), ReviewTab::Library { .. }));
+    assert_eq!(listed(cx), 1);
+    assert_eq!(cx.opened_url().as_deref(), Some(NOTES));
     assert!(tabs(window, chat, cx).is_empty());
 }
 
 #[gpui::test]
-fn published_again_the_open_tab_shows_the_new_version(cx: &mut TestAppContext) {
-    let (window, chat) = on(cx);
-    let dir = folder(&[
+fn each_version_is_kept_and_the_open_tab_shows_the_new_one(cx: &mut TestAppContext) {
+    let files = [
         ("plan.html", "<title>Draft</title>"),
         ("final.md", "# Final\n\nDay one"),
-    ]);
+    ];
+    let (window, chat, dir) = shell(&files, cx);
     let plan = file(&dir, "plan.html");
     publish(window, chat, &[(&plan, PLAN)], cx);
     let mut cx = VisualTestContext::from_window(window.into(), cx);
@@ -149,36 +186,73 @@ fn published_again_the_open_tab_shows_the_new_version(cx: &mut TestAppContext) {
     follow(PLAN, cx);
     let open = tabs(window, chat, cx);
     assert_eq!(open[0].1, "Draft");
+    assert!(!drawn("artifact-versions", cx));
 
     std::fs::write(&plan, "<title>Second draft</title>").unwrap();
     // Not before it is published.
-    window.update(cx, |_, _, cx| cx.notify()).unwrap();
-    cx.run_until_parked();
+    click(cx, "artifact-reload".into());
     assert_eq!(tabs(window, chat, cx), open);
     publish(window, chat, &[(&plan, PLAN)], cx);
-    assert_eq!(
-        tabs(window, chat, cx),
-        [(open[0].0, "Second draft".to_owned())]
-    );
+    let id = open[0].0;
+    assert_eq!(tabs(window, chat, cx), [(id, "Second draft".to_owned())]);
 
     publish(window, chat, &[(&file(&dir, "final.md"), PLAN)], cx);
-    assert_eq!(tabs(window, chat, cx), [(open[0].0, "final".to_owned())]);
+    assert_eq!(tabs(window, chat, cx), [(id, "final".to_owned())]);
     window
         .update(cx, |shell, _, cx| {
             // SOCode draws Markdown itself.
-            assert!(!shell.reviews[&open[0].0].read(cx).shows_native_page(cx));
+            assert!(!shell.reviews[&id].read(cx).shows_native_page(cx));
             assert_eq!(shell.artifacts(chat, cx).len(), 1);
         })
         .unwrap();
+
+    // An older one is still there; the next publish does not take it away.
+    click(cx, "artifact-versions".into());
+    choose(2, cx);
+    assert_eq!(tabs(window, chat, cx)[0].1, "Draft");
+    publish(window, chat, &[(&plan, PLAN)], cx);
+    assert_eq!(tabs(window, chat, cx)[0].1, "Draft");
+    click(cx, "artifact-versions".into());
+    choose(0, cx);
+    assert_eq!(tabs(window, chat, cx)[0].1, "Second draft");
 }
 
 #[gpui::test]
-fn without_its_file_the_tab_says_so_and_offers_claude(cx: &mut TestAppContext) {
-    let (window, chat) = on(cx);
-    let dir = folder(&[
+fn it_outlives_its_file_and_its_chat(cx: &mut TestAppContext) {
+    let (window, chat, dir) = shell(&[("plan.md", "# Plan")], cx);
+    let plan = file(&dir, "plan.md");
+    publish(window, chat, &[(&plan, PLAN)], cx);
+    std::fs::remove_file(&plan).unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    follow(PLAN, cx);
+    assert!(!drawn("artifact-notice", cx) && drawn("artifact-source", cx));
+    // The source is SOCode's copy then.
+    click(cx, "artifact-source".into());
+    let ReviewTab::File { path, .. } = front(window, cx) else {
+        panic!("the source is a file")
+    };
+    assert!(path.contains("store.db.artifacts"), "{path}");
+    let kept =
+        |cx: &mut VisualTestContext| cx.update(|_, cx| library(cx).read(cx).entries(cx).remove(0));
+    assert_eq!(kept(cx).kept.unwrap().1, chat);
+    window
+        .update(cx, |shell, _, cx| {
+            locked(&shell.store).unwrap().delete(chat).unwrap();
+            shell.session_summaries.remove(&chat);
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(kept(cx).saved);
+}
+
+#[gpui::test]
+fn what_is_not_saved_says_so_and_offers_claude(cx: &mut TestAppContext) {
+    let files = [
         ("board.html", "<script>window.claude.mcp</script>"),
         ("sheet.json", "{}"),
-    ]);
+    ];
+    let (window, chat, dir) = shell(&files, cx);
     let board = "https://claude.ai/artifact/board-3";
     let gone = file(&dir, "gone.html");
     let made = [
@@ -194,7 +268,7 @@ fn without_its_file_the_tab_says_so_and_offers_claude(cx: &mut TestAppContext) {
         (board, "artifact-needs-claude", true),
     ] {
         follow(url, cx);
-        assert!(bounds(cx, notice.into()).is_some(), "{url}");
+        assert!(drawn(notice, cx), "{url}");
         let native = window
             .update(cx, |shell, _, cx| {
                 let pane = shell.panel_tab().unwrap();
@@ -206,84 +280,239 @@ fn without_its_file_the_tab_says_so_and_offers_claude(cx: &mut TestAppContext) {
         assert_eq!(cx.opened_url().as_deref(), Some(url));
     }
     assert_eq!(tabs(window, chat, cx).len(), 3);
+    let saved = cx.update(|_, cx| library(cx).read(cx).entry(PLAN, cx).unwrap().saved);
+    assert!(!saved);
 
     // Back again, Reload shows it.
     follow(PLAN, cx);
-    assert!(bounds(cx, "artifact-source".into()).is_none());
+    assert!(!drawn("artifact-source", cx));
     std::fs::write(&gone, "<title>Found</title>").unwrap();
     click(cx, "artifact-reload".into());
-    assert!(bounds(cx, "artifact-notice".into()).is_none());
+    assert!(!drawn("artifact-notice", cx));
     assert_eq!(titles(window, chat, cx)[0], "Found");
 }
 
 #[gpui::test]
-fn the_header_has_the_pages_actions_and_no_address(cx: &mut TestAppContext) {
-    let (window, chat) = on(cx);
-    let dir = folder(&[("notes.md", "# Notes\n\nSome text")]);
-    let notes = file(&dir, "notes.md");
+fn share_copies_opens_and_saves(cx: &mut TestAppContext) {
+    let (window, chat, dir) = shell(&[("notes.html", "<title>Q/A</title><p>Hi")], cx);
+    let notes = file(&dir, "notes.html");
     publish(window, chat, &[(&notes, NOTES)], cx);
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     follow(NOTES, cx);
-    for button in ["reload", "source", "copy-link", "open"] {
+    for button in ["library", "reload", "source", "share"] {
         assert!(tipped(cx, format!("artifact-{button}")), "{button}");
     }
-    click(cx, "artifact-copy-link".into());
+    assert!(!drawn("artifact-note", cx));
+    click(cx, "artifact-share".into());
+    choose(0, cx);
     let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
     assert_eq!(copied.as_deref(), Some(NOTES));
-    click(cx, "artifact-open".into());
+    assert!(drawn("artifact-note", cx));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(7));
+    cx.run_until_parked();
+    assert!(!drawn("artifact-note", cx));
+
+    click(cx, "artifact-share".into());
+    choose(1, cx);
     assert_eq!(cx.opened_url().as_deref(), Some(NOTES));
 
+    click(cx, "artifact-share".into());
+    choose(2, cx);
+    let to = dir.path().join("saved.html");
+    cx.simulate_new_path_selection(|_| Some(to.clone()));
+    cx.run_until_parked();
+    let saved = std::fs::read_to_string(&to).unwrap();
+    assert!(saved.starts_with("<!doctype html>") && saved.contains("<p>Hi"));
+    assert!(drawn("artifact-note", cx));
+    assert_eq!(
+        std::fs::read_to_string(&notes).unwrap(),
+        "<title>Q/A</title><p>Hi"
+    );
+
     click(cx, "artifact-source".into());
-    window
-        .update(cx, |shell, _, _| {
-            let front = shell.panel_tab().unwrap();
-            let tab = &shell.workspace.reviews[&front].tabs[0];
-            assert!(matches!(tab, ReviewTab::File { path, .. } if *path == notes));
-            assert_eq!(shell.workspace.session_panels[&chat].tabs.len(), 2);
-        })
-        .unwrap();
+    assert!(matches!(front(window, cx), ReviewTab::File { path, .. } if path == notes));
 }
 
 #[gpui::test]
-fn several_artifacts_are_chosen_from_a_menu_newest_first(cx: &mut TestAppContext) {
-    cx.update(crate::popover::bind);
-    let (window, chat) = on(cx);
-    let dir = folder(&[
-        ("plan.html", "<title>A week away</title>"),
+fn the_library_lists_filters_and_searches(cx: &mut TestAppContext) {
+    let files = [
+        ("plan.html", "<title>Trip</title>"),
         ("notes.md", "# Notes"),
-    ]);
-    let made = [
-        (&*file(&dir, "plan.html"), PLAN),
-        (&*file(&dir, "notes.md"), NOTES),
     ];
-    publish(window, chat, &made, cx);
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    click(cx, format!("side-panel-toggle-{chat}"));
-    click(cx, "side-panel-row-artifacts".into());
-    let listed = |items: &[MenuAction]| -> Vec<(String, String)> {
-        (items.iter())
-            .map(|item| (item.id.to_string(), item.label.to_string()))
-            .collect()
-    };
-    let all = [
-        (NOTES.to_owned(), "notes".to_owned()),
-        (PLAN.to_owned(), "A week away".to_owned()),
-    ];
-    window
-        .update(cx, |shell, _, cx| {
-            assert!(shell.menu_open(&MenuTarget::Artifacts(chat)));
-            assert!(shell.side_artifacts.get().is_some());
-            assert_eq!(listed(&shell.artifact_items(chat, cx)), all);
-            // The `+` menu has them beside its row.
-            let add = shell.panel_add_menu(chat, cx).1;
-            let row = add.into_iter().find_map(|item| match item {
-                MenuItem::Action(action) if action.id == "artifacts" => Some(action),
-                _ => None,
-            });
-            assert_eq!(listed(&row.unwrap().submenu), all);
+    let (window, chat, dir) = shell(&files, cx);
+    let elsewhere = "https://claude.ai/artifact/else-4";
+    let other = window
+        .update(cx, |shell, _, _| {
+            let other = |chat: &&Session| chat.cwd == "/work/another-project";
+            shell.session_summaries.values().find(other).unwrap().id
         })
         .unwrap();
-    cx.simulate_keystrokes("down enter");
+    {
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        click(cx, format!("side-panel-toggle-{chat}"));
+        click(cx, "side-panel-row-artifacts".into());
+        assert!(drawn("library-empty", cx));
+    }
+    publish(window, chat, &[(&file(&dir, "plan.html"), PLAN)], cx);
+    publish(window, chat, &[(&file(&dir, "notes.md"), NOTES)], cx);
+    publish(window, other, &[(&file(&dir, "notes.md"), elsewhere)], cx);
+    window
+        .update(cx, |shell, _, cx| {
+            let monos = shell.monos.clone().unwrap();
+            monos.update(cx, |monos, cx| {
+                let document = |id: &str, kind: &str, title: &str| socode_core::mono::Document {
+                    id: id.into(),
+                    kind: kind.into(),
+                    title: title.into(),
+                    summary: String::new(),
+                    body: "# Report".into(),
+                    created_at: 1,
+                    updated_at: 1,
+                };
+                monos.roster.monos.push(socode_core::mono::Mono {
+                    name: "Ada".into(),
+                    projects: vec!["/work/monocode".into()],
+                    documents: vec![
+                        document("report", "document", "Weekly report"),
+                        document("chart", "visual", "Chart"),
+                    ],
+                    ..Default::default()
+                });
+                cx.emit(crate::monos::Changed);
+            });
+        })
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
     cx.run_until_parked();
-    assert_eq!(titles(window, chat, cx).len(), 1);
+    let names = |cx: &mut VisualTestContext| -> Vec<String> {
+        cx.update(|_, cx| {
+            (library(cx).read(cx).entries(cx).into_iter())
+                .map(|entry| entry.title)
+                .collect()
+        })
+    };
+    assert_eq!(names(cx), ["notes", "notes", "Trip", "Weekly report"]);
+    let count = window.update(cx, |shell, _, cx| shell.library_count(cx));
+    assert_eq!(count.unwrap(), 3);
+
+    // This project, this chat, every project.
+    assert!(!drawn("library-empty", cx));
+    assert_eq!(listed(cx), 3);
+    let (row, all) = (
+        bounds(cx, "library-row-0".into()),
+        bounds(cx, "library".into()),
+    );
+    assert_eq!(row.unwrap().size.width, all.unwrap().size.width - px(8.));
+    click(cx, "library-filter".into());
+    choose(0, cx);
+    assert_eq!(listed(cx), 2);
+    click(cx, "library-filter".into());
+    choose(2, cx);
+    assert_eq!(listed(cx), 4);
+
+    // This chat's come first, so the other project's newest is third.
+    click(cx, "library-row-2".into());
+    assert!(matches!(front(window, cx), ReviewTab::Artifact { url, .. } if url == elsewhere));
+    click(cx, "artifact-library".into());
+
+    cx.simulate_input("report");
+    cx.run_until_parked();
+    assert_eq!(listed(cx), 1);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let ReviewTab::Artifact { url, title, .. } = front(window, cx) else {
+        panic!("the document is open")
+    };
+    assert_eq!(
+        (url.as_str(), title.as_str()),
+        ("mono:report", "Weekly report")
+    );
+    assert!(!drawn("artifact-notice", cx) && !drawn("artifact-source", cx));
+    click(cx, "artifact-library".into());
+    cx.simulate_input(" of nothing");
+    cx.run_until_parked();
+    assert!(drawn("library-empty", cx));
+}
+
+#[gpui::test]
+fn a_row_goes_to_its_chat_and_is_removed_after_asking(cx: &mut TestAppContext) {
+    let (window, chat, dir) = shell(&[("plan.md", "# Plan")], cx);
+    let plan = file(&dir, "plan.md");
+    publish(window, chat, &[(&plan, PLAN)], cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    act(OpenArtifacts, cx);
+    let menu = |cx: &mut VisualTestContext| {
+        let at = bounds(cx, "library-row-0".into()).unwrap().center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+        cx.run_until_parked();
+    };
+    menu(cx);
+    choose(1, cx);
+    let shown = front(window, cx);
+    assert!(
+        matches!(&shown, ReviewTab::File { path, .. } if *path == plan),
+        "{shown:?}"
+    );
+    act(OpenArtifacts, cx);
+    menu(cx);
+    choose(3, cx);
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some(PLAN));
+
+    // Another chat in front, then back to the one that made it.
+    let other = window
+        .update(cx, |shell, w, cx| {
+            let made = (locked(&shell.store).unwrap())
+                .create("codex", &shell.workspace.project)
+                .unwrap();
+            let id = made.id;
+            shell.add(made, cx);
+            shell.open(id, w, cx);
+            id
+        })
+        .unwrap();
+    cx.run_until_parked();
+    act(OpenArtifacts, cx);
+    menu(cx);
+    choose(2, cx);
+    let active = |cx: &mut VisualTestContext| {
+        window
+            .update(cx, |shell, _, _| shell.workspace.active)
+            .unwrap()
+    };
+    assert_eq!(active(cx), Some(chat));
+    assert_ne!(chat, other);
+
+    // Without its chat there is no way to it, and Copy Link is third.
+    window
+        .update(cx, |shell, _, cx| {
+            shell.session_summaries.remove(&chat);
+            cx.notify();
+        })
+        .unwrap();
+    act(OpenArtifacts, cx);
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("x".into())));
+    menu(cx);
+    choose(2, cx);
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some(PLAN));
+
+    let copy = cx.update(|_, cx| {
+        let library = library(cx);
+        let kept = library.read(cx).find(PLAN).unwrap();
+        kept.versions[0].file.clone().unwrap()
+    });
+    for (answer, left) in [("Cancel", 1), ("Remove", 0)] {
+        menu(cx);
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+        assert_eq!(listed(cx), left);
+        assert_eq!(copy.exists(), left == 1);
+    }
+    // The agent's own file is not SOCode's to delete.
+    assert!(std::path::Path::new(&plan).exists());
 }

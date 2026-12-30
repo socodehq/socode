@@ -46,13 +46,17 @@ fn session_id(folder: &str) -> Option<String> {
 }
 
 impl Store {
-    fn threads_root(&self) -> Option<PathBuf> {
-        // The old shared `threads` directory has no database ownership; leave it intact.
+    /// The path beside the database named after it, or `None` in memory.
+    pub(super) fn companion(&self, suffix: &str) -> Option<PathBuf> {
         self.data_dir()?;
         let path = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
         let mut root = path.into_os_string();
-        root.push(".threads");
+        root.push(suffix);
         Some(root.into())
+    }
+    fn threads_root(&self) -> Option<PathBuf> {
+        // The old shared `threads` directory has no database ownership; leave it intact.
+        self.companion(".threads")
     }
     /// The conversation's own folder, or `None` for in-memory stores.
     pub fn thread_dir(&self, id: i64) -> Result<Option<PathBuf>, String> {

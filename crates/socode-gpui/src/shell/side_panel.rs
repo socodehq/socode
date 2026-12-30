@@ -313,10 +313,13 @@ impl Shell {
                 .flatten(),
             ..row
         });
-        let newest =
-            (self.artifacts(host, cx).into_iter().next()).or_else(|| self.newest_output(host, cx));
-        let artifacts = newest.map(|newest| SideRow {
-            detail: Detail::Text(newest.title()),
+        let kept = self.library_count(cx);
+        let artifacts = Some(SideRow {
+            detail: if kept > 0 {
+                Detail::Text(format_integer(kept as i64))
+            } else {
+                Detail::None
+            },
             ..row("artifacts", "Artifacts", crate::artifact::ICON)
         });
         let emulator = self.emulator_available(cx).then(|| SideRow {
@@ -361,19 +364,7 @@ impl Shell {
             "browser" => self.new_browser_pane(None, window, cx),
             "terminal" if self.dock_open() => self.focus_terminal(window, cx),
             "terminal" => self.toggle_terminal(window, cx),
-            "artifacts" => {
-                let mut artifacts = self.artifacts(host, cx).into_iter();
-                let newest = artifacts.next().or_else(|| self.newest_output(host, cx));
-                if artifacts.next().is_some() {
-                    let anchor = Anchor::Slot(self.side_artifacts.clone());
-                    self.open_menu(MenuTarget::Artifacts(host), anchor, window, cx);
-                } else if let Some(newest) = newest {
-                    self.open_output(host, newest, window, cx);
-                }
-            }
-            url if crate::artifact::is_address(url) => {
-                self.open_artifact(host, url, window, cx);
-            }
+            "artifacts" => self.open_library(window, cx),
             "emulator" => self.new_emulator_pane(window, cx),
             _ => {
                 let tool = self.tools(cx).into_iter().find(|tool| tool.0 == key);
@@ -397,10 +388,6 @@ impl Shell {
                 }
                 if let Some(keys) = row.keys {
                     item = item.shortcut(keys);
-                }
-                let artifacts = self.artifact_items(host, cx);
-                if row.key == "artifacts" && artifacts.len() > 1 {
-                    item = item.submenu(artifacts);
                 }
                 item.into()
             })
@@ -611,9 +598,6 @@ impl Shell {
             .id(("side-panel-row", ix))
             .debug_selector(move || format!("side-panel-row-{key}"))
             .group("side-panel-row")
-            .when(key == "artifacts", |d| {
-                d.relative().child(self.side_artifacts.probe())
-            })
             .role(Role::Button)
             .aria_label(label)
             .cursor_pointer()

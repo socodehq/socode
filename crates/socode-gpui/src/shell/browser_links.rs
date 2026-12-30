@@ -138,8 +138,8 @@ pub(crate) enum Opens {
     Project(String),
     Little,
     System,
-    /// An artifact's address clicked in a chat: the chat's tab of it if the
-    /// chat published it, else any other link.
+    /// An artifact's address clicked in a chat: its tab if SOCode has it, else
+    /// any other link.
     Artifact,
     /// A local file's page (a file's "Open in Browser"): the project's tab
     /// already at it shows and reloads, else a new one opens.
@@ -294,16 +294,20 @@ pub(crate) fn asks_where(url: &str, invert: bool, cx: &App) -> bool {
         && route_now(url, false, false, cx) == Opens::System
 }
 
-/// Whether `url` may be an artifact that opens in the side panel of the chat
-/// it was clicked in.
+/// Whether `url` is an artifact the library has, or one the chat it was
+/// clicked in may have published.
 fn may_be_artifact(url: &str, window: &Window, cx: &App) -> bool {
-    crate::artifact::is_address(url)
-        && (cx.try_global::<crate::settings::Preferences>()).is_some_and(|p| p.session_side_panel)
+    socode_core::artifacts::is_address(url)
         && window.root::<Shell>().flatten().is_some()
+        && ((cx.try_global::<crate::settings::Preferences>()).is_some_and(|p| p.session_side_panel)
+            || crate::artifact::library::library(cx)
+                .read(cx)
+                .find(url)
+                .is_some())
 }
 
-/// Opens a link clicked in a reply: an artifact the chat published in its side
-/// panel, any other as [`open_web_link`] does.
+/// Opens a link clicked in a reply: an artifact SOCode has in a tab, any other
+/// as [`open_web_link`] does.
 pub(crate) fn open_reply_link(url: &str, invert: bool, window: &mut Window, cx: &mut App) {
     if !invert && may_be_artifact(url, window, cx) {
         queue(url, Opens::Artifact, window, cx);
@@ -527,8 +531,7 @@ impl Shell {
             Opens::Project(_) | Opens::Here => self.new_browser_pane(Some(url), window, cx),
             Opens::File => self.open_file_page(url, window, cx),
             Opens::Artifact => {
-                let chat = self.workspace.active;
-                if !chat.is_some_and(|chat| self.open_artifact(chat, &url, window, cx)) {
+                if !self.open_artifact(&url, window, cx) {
                     open_web_link(&url, false, window, cx);
                 }
             }

@@ -17,7 +17,8 @@ compile from the same workspace but are not exercised.
 Fenced `mermaid` blocks render as native diagrams in Markdown previews and
 conversations. See [Mermaid diagrams](mermaid.md) for examples and limitations.
 For interactive visuals, use `/visualize` in an idle local desktop conversation
-or ask a Mono directly. See [session visuals](visuals.md).
+or ask a Mono directly. See [session visuals](visuals.md). What chats publish
+as artifacts is kept in a library in the app. See [Artifacts](artifacts.md).
 
 ## Monos
 

@@ -2,6 +2,8 @@
 //! appcast item's `<description>`, download sizes and short error texts.
 //! The appcast format is documented in docs/native/release.md.
 
+use socode_core::artifacts::decode_entities;
+
 /// The most highlights the card shows.
 pub(crate) const MAX_HIGHLIGHTS: usize = 3;
 /// A highlight longer than this is cut with an ellipsis.
@@ -86,48 +88,6 @@ fn plain_text(html: &str) -> String {
     for mark in [",", ".", ";", ":", "!", "?", ")"] {
         out = out.replace(&format!(" {mark}"), mark);
     }
-    out
-}
-
-pub(crate) fn decode_entities(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        // By bytes: the twelfth may be inside a letter.
-        let Some(end) = rest.bytes().take(12).position(|b| b == b';') else {
-            out.push('&');
-            rest = &rest[1..];
-            continue;
-        };
-        let name = &rest[1..end];
-        let decoded = match name {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "nbsp" => Some(' '),
-            _ => name
-                .strip_prefix("#x")
-                .or_else(|| name.strip_prefix("#X"))
-                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                .or_else(|| name.strip_prefix('#').and_then(|dec| dec.parse().ok()))
-                .and_then(char::from_u32),
-        };
-        match decoded {
-            Some(c) => {
-                out.push(c);
-                rest = &rest[end + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
     out
 }
 

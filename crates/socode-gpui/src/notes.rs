@@ -2287,7 +2287,7 @@ impl gpui::Render for Notes {
 fn project_name(path: &str) -> String {
     socode_core::files::leaf_name(path)
 }
-fn relative_time(at: i64) -> String {
+pub(crate) fn relative_time(at: i64) -> String {
     let seconds = (socode_core::time::now_ms() as i64 - at).max(0) / 1000;
     match seconds {
         0..60 => "now".into(),

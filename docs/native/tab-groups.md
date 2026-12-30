@@ -269,33 +269,17 @@ activity panel. Without the setting nothing here applies.
   takes the whole pane). Closing the last tab closes the panel.
 - **The start view.** Opened with no tabs, the panel lists what it can open:
   Changes with its totals, Browser, Explorer, Terminal (the terminal dock),
-  History, Worktrees, Artifacts (the newest artifact the chat published, with
-  several a menu of them, newest first; without one the chat's newest output,
-  and no row when it has none), Emulator (the open device's name) and the extra tabs. `+` offers the
-  same rows (`Shell::side_rows`). A shortcut shows only when the keymap has
+  History, Worktrees, Artifacts (the library, with how many the project has),
+  Emulator (the open device's name) and the extra tabs. `+` offers the same
+  rows (`Shell::side_rows`). A shortcut shows only when the keymap has
   one. In a narrow panel the detail is shortened first, then the shortcut goes;
   the name is never cut. The arrow keys, Return and Space work in it.
-- **Artifacts** (`artifact.rs`, `shell/artifacts.rs`). An artifact the chat
-  published opens as a tab of its own, drawn from the local file the `Artifact`
-  call named, and never as a claude.ai page: from Outputs, the start view, `+`,
-  the call's row in the chat and its link there. One artifact, by its address,
-  keeps one tab; published again, the open tab shows the new version. The tab
-  has the page's `<title>`, else the file's name, and a slim header: Reload,
-  View Source, Copy Link and Open on claude.ai (the default browser). A
-  claude.ai link the chat did not publish is an ordinary link. Markdown is
-  drawn as in the editor's preview. An HTML page, often a fragment, gets the
-  skeleton the publisher adds (doctype, charset, viewport, light or dark) when
-  it is drawn; the file is not changed. When the file is gone, or is of another
-  kind, the tab says so and offers Open on claude.ai. A page that uses
-  `window.claude` is drawn with a line saying that parts of it only work there.
-- **What an artifact's page can reach.** It is untrusted: a WebKit view with a
-  store of its own in memory (`browser/webkit.rs`, `IsolatedPage`), the page in
-  a sandboxed frame without an origin. It has no local files, cookies, storage,
-  sign-in or way to call SOCode. Its content policy is close to claude.ai's:
-  scripts and styles from the six hosts claude.ai allows, fonts from Google
-  Fonts, images and media only from inside the page, and no `fetch`. A link
-  the user clicks opens where links open; the page cannot follow one by itself.
-  On macOS only: elsewhere an HTML artifact offers Open on claude.ai.
+- **Artifacts** (`artifact.rs`, `shell/artifacts.rs`). The library and each
+  artifact are tabs like the others. An artifact opens in its own tab, never as
+  a claude.ai page, from the library, Outputs, the call's row in the chat and
+  its link there; one artifact, by its address, keeps one tab. A claude.ai link
+  to an artifact no chat published is an ordinary link. See
+  [Artifacts](artifacts.md).
 - **Widths.** The divider drags; a double click on it restores the default
   share. The chat keeps at least 360 points and the panel 320. In a pane
   without room for both, the panel covers the chat until it is closed;
@@ -373,7 +357,8 @@ Its sections show only what there is:
   and data files among its edited files), the visuals it showed and the
   artifacts it published: a finished `Artifact` tool call that names a file
   and answers `Published … at` a claude.ai artifact link. A document or an
-  artifact opens in the panel; a visual scrolls the chat to it.
+  artifact opens in the panel; a visual scrolls the chat to it. **Library** in
+  its header opens the artifacts of the project.
 - **Changes** (`shell/session_changes.rs`): what the chat's own checkout
   holds that its base does not (the working tree, untracked files included,
   against the merge base with the default branch; on the default branch,
