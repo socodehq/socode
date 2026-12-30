@@ -82,13 +82,22 @@ fn level(used: Option<u64>, limit: Option<u64>, key: &Key, snapshot: Option<&Sna
     }
 }
 
-/// The breakdown's rows, those outside the window last.
+/// The breakdown's rows: what is used, largest first, then what is kept free,
+/// then what is not loaded.
 fn rows(report: Option<&Report>) -> Vec<&Category> {
     let mut rows: Vec<_> = report
         .into_iter()
         .flat_map(|report| &report.categories)
         .collect();
-    rows.sort_by_key(|category| matches!(category.kind, CategoryKind::Deferred));
+    rows.sort_by_key(|category| {
+        let rank = match category.kind {
+            CategoryKind::Used => 0,
+            CategoryKind::Buffer => 1,
+            CategoryKind::Free => 2,
+            CategoryKind::Deferred => 3,
+        };
+        (rank, std::cmp::Reverse(category.tokens))
+    });
     rows
 }
 
@@ -124,24 +133,20 @@ fn segments(report: Option<&Report>, level: Level) -> Vec<(Hsla, f32)> {
     let Some(limit) = level.limit.filter(|limit| *limit > 0) else {
         return Vec::new();
     };
-    let of_kind = |buffer: bool| {
-        report
-            .into_iter()
-            .flat_map(|report| &report.categories)
-            .filter(move |category| match category.kind {
-                CategoryKind::Used => !buffer,
-                CategoryKind::Buffer => buffer,
-                _ => false,
-            })
-    };
-    if of_kind(false).next().is_none() {
+    let mut parts = rows(report);
+    parts.retain(|category| match category.kind {
+        CategoryKind::Used => true,
+        // Past the limit nothing is kept free.
+        CategoryKind::Buffer => level.ratio.is_some_and(|ratio| ratio < 1.),
+        _ => false,
+    });
+    if !matches!(parts.first(), Some(category) if category.kind == CategoryKind::Used) {
         return level
             .ratio
             .map(|ratio| (context_meter::tint(ratio), ratio.min(1.)))
             .into_iter()
             .collect();
     }
-    let parts: Vec<_> = of_kind(false).chain(of_kind(true)).collect();
     let total: u64 = parts.iter().map(|category| category.tokens).sum();
     let whole = total.max(limit) as f64;
     parts
@@ -451,14 +456,12 @@ impl Conversation {
             None => context::format_tokens(used),
         });
         let categories = rows(report);
-        let missing = (claude && categories.is_empty()).then(|| {
-            if self.context_window.reading {
-                "Reading the breakdown…"
-            } else if self.busy {
-                "The breakdown returns when this turn ends."
-            } else {
-                "No breakdown is available right now."
-            }
+        let missing = (claude && categories.is_empty()).then_some(if self.context_window.reading {
+            "Reading the breakdown…"
+        } else if self.busy {
+            "The breakdown returns when this turn ends."
+        } else {
+            "No breakdown is available right now."
         });
         let categories: Vec<_> = categories
             .into_iter()
@@ -558,11 +561,9 @@ impl Conversation {
                     .bg(content(0.1))
                     .flex()
                     .gap(px(1.))
-                    .children(
-                        segments
-                            .into_iter()
-                            .map(|(color, width)| div().h_full().w(relative(width)).bg(color)),
-                    ),
+                    .children(segments.into_iter().map(|(color, width)| {
+                        div().h_full().w(relative(width)).rounded(px(2.)).bg(color)
+                    })),
             )
             .when(claude, |d| {
                 d.child(self.auto_compact_section(level, limits, cx))
@@ -578,42 +579,65 @@ impl Conversation {
                     .text_size(px(11.))
                     .text_color(content(0.45))
                     .child(missing)
-            }))
-            .when(until.is_some() || compact.is_some(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(div().text_color(content(0.55)).children(until))
-                        .children(compact),
-                )
-            })
-            .children(self.context_window.compacted_at.map(|at| {
-                div()
-                    .text_size(px(11.))
-                    .text_color(content(0.45))
-                    .child(compacted_label(at, socode_core::time::now_ms()))
             }));
+        let compacted = self
+            .context_window
+            .compacted_at
+            .map(|at| compacted_label(at, socode_core::time::now_ms()));
+        let footer = (until.is_some() || compact.is_some() || compacted.is_some()).then(|| {
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(10.))
+                .border_t_1()
+                .border_color(content(0.08))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(content(1.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .children(until.map(|until| div().text_color(content(0.7)).child(until)))
+                        .children(compacted.map(|compacted| {
+                            div()
+                                .text_size(px(11.))
+                                .text_color(content(0.45))
+                                .child(compacted)
+                        })),
+                )
+                .children(compact)
+        });
         popover("context-window", Anchor::Slot(self.context_anchor.clone()))
             .side(Side::Top)
             .align(Align::End)
             .width(340.)
-            .max_height(480.)
+            .max_height(560.)
             .on_dismiss(move |window, cx| {
                 let _ = this.update(cx, |this, cx| this.close_context_window(window, cx));
             })
             .child(
                 div()
-                    .id("context-window-body")
                     .debug_selector(|| "context-window".into())
+                    .id("context-window")
                     .role(Role::Dialog)
                     .aria_label("Context window")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("context-window-body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(body),
+                    )
+                    .children(footer),
             )
             .into_any_element()
     }
@@ -648,6 +672,9 @@ impl Conversation {
         } else {
             size_label(selected)
         };
+        // The last report is from an agent with another size.
+        let waiting = (self.context_window.report.as_ref())
+            .is_some_and(|snapshot| snapshot.key.auto_compact != self.settings.auto_compact);
         let note: String = if off {
             "Auto-compact is turned off in Claude Code.".into()
         } else if environment {
@@ -657,15 +684,12 @@ impl Conversation {
                 "Choosing a size needs Claude Code {} or later.",
                 auto_compact::SINCE
             )
+        } else if waiting && self.busy {
+            format!("The running turn keeps its size; {value} applies from the next message.")
+        } else if waiting {
+            format!("{value} applies from the next message, when the agent restarts.")
         } else {
-            format!(
-                "For this chat only; your Claude Code settings are not changed. {}",
-                if self.busy {
-                    "The running turn keeps its limit; the next one uses the new size."
-                } else {
-                    "A new size restarts the agent before the next message."
-                }
-            )
+            "For this chat only. A new size restarts the agent before the next message.".into()
         };
         let used = level.used.unwrap_or(0);
         // What Claude Code keeps free below the limit before it compacts.
@@ -708,14 +732,14 @@ impl Conversation {
                             .id("context-auto-compact")
                             .debug_selector(|| "context-auto-compact".into())
                             .h(px(24.))
-                            .px(px(8.))
                             .rounded_md()
                             .flex()
                             .items_center()
                             .gap(px(4.))
                             .child(value.clone())
                             .when(pickable, |d| {
-                                d.role(Role::Button)
+                                d.px(px(8.))
+                                    .role(Role::Button)
                                     .aria_label(format!("Auto-compact at {value}"))
                                     .aria_expanded(picking)
                                     .cursor_pointer()
@@ -729,7 +753,9 @@ impl Conversation {
                             }),
                     ),
             )
-            .children(sizes)
+            .when(picking, |d| {
+                d.child(div().flex().flex_col().children(sizes))
+            })
             .child(
                 div()
                     .text_size(px(11.))
@@ -804,7 +830,7 @@ impl Conversation {
             .rounded_md()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(4.))
             .hover(|s| s.bg(content(0.06)))
             .child(icon(
                 if expanded {
@@ -834,7 +860,8 @@ impl Conversation {
                         .id(SharedString::from(format!("context-entry-{ix}-{row}")))
                         .flex()
                         .gap(px(8.))
-                        .pl(px(20.))
+                        .py(px(2.))
+                        .pl(px(16.))
                         .text_color(content(0.55))
                         .tooltip(tip(entry.name.clone()))
                         .child(
@@ -982,9 +1009,13 @@ mod tests {
         };
         let level = level(Some(450_000), Some(400_000), &key(), None);
         let bar = segments(Some(&report), level);
-        assert_eq!(bar.len(), 3);
-        assert!(bar.iter().map(|(_, width)| width).sum::<f32>() <= 1.001);
-        assert_eq!(rows(Some(&report)).last().unwrap().id, "tools-later");
+        assert_eq!(bar.len(), 2);
+        assert!(close(Some(bar.iter().map(|(_, width)| width).sum()), 1.));
+        let ids: Vec<_> = rows(Some(&report)).iter().map(|row| &row.id).collect();
+        assert_eq!(
+            ids,
+            ["messages", "system-tools", "buffer", "free", "tools-later"]
+        );
     }
 
     #[test]
