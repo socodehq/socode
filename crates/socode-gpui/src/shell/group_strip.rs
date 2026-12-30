@@ -307,13 +307,13 @@ impl Shell {
                 }
             };
             let tab = tab?;
-            let file = matches!(tab, crate::review::ReviewTab::File { .. });
             let title = tab.label();
-            return Some(TabFace {
-                mark: PaneMark::File(file.then(|| title.clone())),
-                title,
-                dirty,
-            });
+            let mark = match tab {
+                crate::review::ReviewTab::File { .. } => PaneMark::File(Some(title.clone())),
+                crate::review::ReviewTab::Artifact { .. } => PaneMark::View(crate::artifact::ICON),
+                _ => PaneMark::File(None),
+            };
+            return Some(TabFace { mark, title, dirty });
         }
         if !self.session_summaries.contains_key(&id) {
             return None;

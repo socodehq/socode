@@ -135,7 +135,14 @@ impl TranscriptView {
                 }))
                 .into_any_element();
         }
-        let shown = tool.presentation_in(self.file_link_base.as_deref());
+        let mut shown = tool.presentation_in(self.file_link_base.as_deref());
+        let artifact = (cx.try_global::<crate::settings::Preferences>())
+            .is_some_and(|p| p.session_side_panel)
+            .then(|| crate::artifact::published(&tool))
+            .flatten();
+        if let Some(made) = &artifact {
+            shown.target = crate::artifact::title(&made.path, None);
+        }
         let visual = tool.visual_step().is_some();
         let failed = matches!(tool.state, ToolState::Failed | ToolState::Cancelled);
         let is_search =
@@ -316,17 +323,16 @@ impl TranscriptView {
                                 )
                             })
                         })
-                        .when(is_file || is_skill, |d| {
-                            d.rounded(px(4.))
-                                .px_1()
-                                .bg(content(0.06))
-                                .child(if is_skill {
+                        .when(is_file || is_skill || artifact.is_some(), |d| {
+                            d.rounded(px(4.)).px_1().bg(content(0.06)).child(
+                                if is_skill || artifact.is_some() {
                                     icon("sparkles", 14.).into_any_element()
                                 } else if shown.action == "List" {
                                     icon("folder", 16.).into_any_element()
                                 } else {
                                     crate::activity::file_icon(&shown.target, 16.)
-                                })
+                                },
+                            )
                         })
                         .when_some(target_path, |d, path| {
                             d.role(Role::Button)
@@ -337,6 +343,21 @@ impl TranscriptView {
                                     cx.stop_propagation();
                                     window.dispatch_action(
                                         Box::new(crate::file_editor::OpenPath(path.clone())),
+                                        cx,
+                                    );
+                                })
+                        })
+                        .when_some(artifact, |d, made| {
+                            d.role(Role::Button)
+                                .aria_label(format!("Open {}", shown.target))
+                                .cursor_pointer()
+                                .hover(|style| style.text_color(rgb(0x7dd3fc)))
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    crate::shell::browser_links::open_reply_link(
+                                        &made.url,
+                                        window.modifiers().shift,
+                                        window,
                                         cx,
                                     );
                                 })
@@ -730,6 +751,58 @@ mod tests {
             .unwrap();
         assert!(visual.debug_bounds("tool-target-1").is_some());
         assert!(visual.debug_bounds("tool-input-toggle-1").is_none());
+    }
+
+    #[gpui::test]
+    fn a_publish_opens_only_with_the_side_panel(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|_| TranscriptView::new())
+            })
+            .unwrap()
+        });
+        let page = "https://claude.ai/artifact/plan-1";
+        let mut call = ToolCall::new("1", "Artifact");
+        call.input = r#"{"file_path":"/work/plan.html"}"#.into();
+        call.output = format!("Published /work/plan.html at {page} (Version 1, private)");
+        call.state = ToolState::Completed;
+        let text = serde_json::to_string(&call).unwrap();
+        for on in [false, true] {
+            cx.update(|cx| {
+                cx.set_global(crate::settings::Preferences {
+                    session_side_panel: on,
+                    browser_links_asked: true,
+                    ..Default::default()
+                })
+            });
+            window
+                .update(cx, |view, _, cx| {
+                    let row = |role: &str, text: &str| Row {
+                        role: role.into(),
+                        text: text.into(),
+                        first: true,
+                        sent_at: None,
+                    };
+                    let rows = vec![
+                        row("user", "x"),
+                        row("tool", &text),
+                        row("assistant", "Done"),
+                    ];
+                    view.patch(0, rows, cx);
+                    view.work_folds.insert(1, true);
+                    view.phases.insert(1, true);
+                    view.rebuild(0, cx);
+                })
+                .unwrap();
+            let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            cx.run_until_parked();
+            let target = cx.debug_bounds("tool-target-1").expect("the row is drawn");
+            // Past the icon in a published row, on the text either way.
+            cx.simulate_click(target.origin + point(px(30.), px(8.)), Default::default());
+            cx.run_until_parked();
+            assert_eq!(cx.opened_url().as_deref(), on.then_some(page));
+        }
     }
 
     #[gpui::test]

@@ -12,6 +12,7 @@ mod app_menu;
 mod app_update;
 mod arcade;
 mod archive_view;
+mod artifact;
 mod assets;
 mod automations;
 mod branch_popup;

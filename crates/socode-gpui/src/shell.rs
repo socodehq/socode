@@ -3,6 +3,7 @@ mod actions;
 mod app_commands;
 mod app_views;
 mod archive;
+mod artifacts;
 mod automation_runs;
 mod browse_copilot;
 mod browse_layout;
@@ -577,6 +578,8 @@ pub(crate) enum MenuTarget {
     SessionBranch(i64),
     /// Its "more" row of open pages.
     SessionPages(i64),
+    /// The artifacts a chat published, from its side panel's start view.
+    Artifacts(i64),
     /// Its Memory row, when the notes have no index to open.
     SessionMemory(i64),
     /// Its Remote Control row, for the session's link.
@@ -1090,6 +1093,10 @@ pub(crate) struct Shell {
     /// The start view's keyboard, and the row it is on.
     side_focus: FocusHandle,
     side_row: Option<usize>,
+    /// The start view's Artifacts row, where its menu opens.
+    side_artifacts: AnchorSlot,
+    /// The newest publish of each artifact, by the chat and the address.
+    artifacts_seen: HashMap<(i64, String), artifacts::Seen>,
     /// The side panel setting when it was last applied.
     side_was_on: bool,
     /// Activity panels sliding in or out, by chat.
@@ -1536,6 +1543,8 @@ impl Shell {
             panel_scrolls: HashMap::new(),
             side_focus: cx.focus_handle(),
             side_row: None,
+            side_artifacts: AnchorSlot::default(),
+            artifacts_seen: HashMap::new(),
             side_was_on,
             menu_slides: HashMap::new(),
             agent_memory: HashMap::new(),
@@ -1898,6 +1907,7 @@ impl Shell {
         ));
         self.observations
             .push(cx.observe(&view, move |this, _, cx| {
+                this.sync_artifacts(id, cx);
                 if this
                     .session_preview
                     .as_ref()
@@ -6760,6 +6770,7 @@ impl Shell {
             MenuTarget::SessionFolder(host) => self.session_folder_menu(*host, cx),
             MenuTarget::SessionBranch(host) => self.session_branch_menu(*host, cx),
             MenuTarget::SessionPages(host) => self.session_pages_menu(*host, cx),
+            MenuTarget::Artifacts(host) => self.artifacts_menu(*host, cx),
             MenuTarget::SessionMemory(host) => self.session_memory_menu(*host),
             MenuTarget::SessionRemote(host) => self.session_remote_menu(*host, cx),
             MenuTarget::SessionCreatePr(host) => self.session_create_pr_menu(*host, cx),
@@ -7178,7 +7189,9 @@ impl Shell {
             MenuTarget::GroupTab(id) => self.run_group_tab_menu(id, action, window, cx),
             MenuTarget::GroupAdd(visible) => self.run_group_add_menu(visible, action, window, cx),
             MenuTarget::GroupMore(visible) => self.run_group_more_menu(visible, action, window, cx),
-            MenuTarget::PanelAdd(host) => self.run_side_row(host, action, window, cx),
+            MenuTarget::PanelAdd(host) | MenuTarget::Artifacts(host) => {
+                self.run_side_row(host, action, window, cx)
+            }
             MenuTarget::SessionFolder(host) | MenuTarget::SessionBranch(host) => {
                 self.run_session_row_menu(host, action, window, cx)
             }

@@ -448,10 +448,15 @@ impl Shell {
         }
         let visible = self.shown_panel(id).map(|panel| panel.visible);
         // A press in a native page reaches GPUI only as the focus it gets.
-        if self.workspace.active == Some(id)
-            && let Some((page, _)) = visible.and_then(|visible| self.browser_pages.get(&visible))
-            && page.focus_handle(cx).contains_focused(window, cx)
-        {
+        let in_page = visible.is_some_and(|visible| {
+            (self.browser_pages.get(&visible))
+                .is_some_and(|(page, _)| page.focus_handle(cx).contains_focused(window, cx))
+                || (self.reviews.get(&visible)).is_some_and(|review| {
+                    let review = review.read(cx);
+                    review.shows_native_page(cx) && review.holds_focus(window, cx)
+                })
+        });
+        if self.workspace.active == Some(id) && in_page {
             self.panel_focus = true;
         }
         let covers = self.panel_covers(id);

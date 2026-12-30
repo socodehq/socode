@@ -10,7 +10,6 @@ use socode_core::{
     files::path_key,
     git::Snapshot,
     scm::{RemoteWeb, local_repo},
-    tool::{ToolCall, ToolState},
     visual::VisualDocument,
 };
 use std::{path::Path, sync::LazyLock, time::Instant};
@@ -27,7 +26,7 @@ pub(super) struct MenuSlide {
 }
 
 /// Something the session produced: a document it wrote, a visual it showed at
-/// transcript row `row`, or a page it published there.
+/// transcript row `row`, or an artifact it published there from `path`.
 pub(super) enum Output {
     File {
         path: String,
@@ -40,6 +39,7 @@ pub(super) enum Output {
     },
     Artifact {
         url: String,
+        path: String,
         row: usize,
         title: String,
         tooltip: String,
@@ -66,32 +66,6 @@ fn output_kind(path: &str) -> Option<&'static str> {
         "csv" | "tsv" => "Data",
         _ => return None,
     })
-}
-
-/// The address, title and tooltip of the page a tool call published. The
-/// call's result is the only record of it.
-fn published_artifact(
-    name: &str,
-    input: &str,
-    output: &str,
-    completed: bool,
-) -> Option<(String, String, String)> {
-    if name != "Artifact" || !completed {
-        return None;
-    }
-    let input: serde_json::Value = serde_json::from_str(input).ok()?;
-    let title = Path::new(input["file_path"].as_str()?).file_stem()?;
-    let (_, page) = (output.strip_prefix("Published ")?).split_once(" at https://claude.ai/")?;
-    let page = page.split(|c: char| c.is_whitespace() || c == '(').next()?;
-    let url = format!("https://claude.ai/{page}");
-    if !url.contains("/artifact/") {
-        return None;
-    }
-    let tooltip = (input["description"].as_str())
-        .filter(|text| !text.trim().is_empty())
-        .unwrap_or(&url)
-        .to_owned();
-    Some((url, title.to_string_lossy().into_owned(), tooltip))
 }
 
 pub(super) fn home_relative(path: &str) -> String {
@@ -331,34 +305,7 @@ impl Shell {
         outputs.extend(
             (visuals.into_iter().rev()).map(|(id, title, row)| Output::Visual { id, row, title }),
         );
-        let mut artifacts: Vec<(usize, (String, String, String))> = Vec::new();
-        for (at, row) in (rows.iter().enumerate()).filter(|(_, row)| row.role == "tool") {
-            // The name is near the start, so other calls' long results are
-            // not read on every draw.
-            let named = (row.text.split_once("\"name\":\""))
-                .is_some_and(|(_, rest)| rest.starts_with("Artifact\""));
-            if !named {
-                continue;
-            }
-            let Some(artifact) =
-                (serde_json::from_str::<ToolCall>(&row.text).ok()).and_then(|call| {
-                    let completed = call.state == ToolState::Completed;
-                    published_artifact(&call.name, &call.input, &call.output, completed)
-                })
-            else {
-                continue;
-            };
-            artifacts.retain(|(_, (url, ..))| *url != artifact.0);
-            artifacts.push((at, artifact));
-        }
-        outputs.extend(
-            (artifacts.into_iter().rev()).map(|(row, (url, title, tooltip))| Output::Artifact {
-                url,
-                row,
-                title,
-                tooltip,
-            }),
-        );
+        outputs.extend(self.artifacts(host, cx));
         outputs
     }
 
@@ -803,7 +750,9 @@ impl Shell {
         match output {
             Output::File { path, .. } => self.open_menu_file(host, path, window, cx),
             Output::Visual { id, row, .. } => self.reveal_menu_visual(host, &id, row, window, cx),
-            Output::Artifact { url, .. } => self.open_menu_url(host, url, window, cx),
+            Output::Artifact { url, .. } => {
+                self.open_artifact(host, &url, window, cx);
+            }
         }
     }
 
@@ -856,14 +805,19 @@ impl Shell {
                     tooltip,
                     ..
                 } => pressable(
-                    menu_row(id, selector, icon("internet", 16.), title.clone()),
+                    menu_row(
+                        id,
+                        selector,
+                        icon(crate::artifact::ICON, 16.),
+                        title.clone(),
+                    ),
                     format!("Open {title}"),
                     false,
                 )
                 .child(row_detail("Artifact".to_owned()))
                 .tooltip(row_tip(&title, &tooltip))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_menu_url(host, url.clone(), window, cx)
+                    this.open_artifact(host, &url, window, cx);
                 }))
                 .into_any_element(),
             });
