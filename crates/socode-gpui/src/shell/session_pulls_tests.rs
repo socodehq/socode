@@ -106,9 +106,12 @@ fn create_pr_is_offered_for_a_branch_with_something_to_propose(cx: &mut TestAppC
         })
         .unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    assert!(bounds(visual, format!("session-menu-create-pr-{chat}")).is_some());
+    // Under the row, whose name has the room.
+    let row = bounds(visual, format!("session-menu-totals-{chat}")).unwrap();
+    let create = bounds(visual, format!("session-menu-create-pr-{chat}")).unwrap();
+    assert!(create.top() >= row.bottom());
 
-    // The chevron's menu, without pressing the row around it.
+    // The chevron's menu, without opening the changes.
     click(visual, format!("session-menu-create-pr-options-{chat}"));
     window
         .update(visual, |shell, _, cx| {

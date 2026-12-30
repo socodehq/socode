@@ -182,6 +182,36 @@ fn the_tooltips_name_the_totals_and_a_pull_requests_state() {
 }
 
 #[test]
+fn the_light_themes_colors_can_be_read() {
+    let light = crate::settings::Preferences {
+        theme: "light".into(),
+        ..Default::default()
+    };
+    crate::theme::configure(&light, false);
+    let on_white = |color: gpui::Hsla| {
+        let color = gpui::white().blend(color).to_rgb();
+        let linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let luminance =
+            0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
+        1.05 / (luminance + 0.05)
+    };
+    for add in [true, false] {
+        assert!(on_white(diff_foreground(add)) >= 4.5, "{add}");
+    }
+    for state in ["Open", "Draft", "Merged", "Closed"] {
+        assert!(on_white(state_ink(state)) >= 3., "{state}");
+    }
+    crate::theme::configure(&Default::default(), false);
+    assert_eq!(state_ink("Open"), state_color("Open"));
+}
+
+#[test]
 fn failing_checks_are_named_before_pending_and_passed_ones() {
     let text = |passed, failed, pending| {
         checks_text(&Checks {

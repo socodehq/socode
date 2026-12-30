@@ -34,6 +34,24 @@ impl Shell {
     pub(super) fn project_mark(&self, path: &str, side: f32) -> AnyElement {
         project_icon(&self.appearance(path), path, side)
     }
+    /// A project's icon as its row in the sidebar has it, a drawn one `side`
+    /// wide. Unlike `project_mark`, the default one goes by the folder's name.
+    pub(super) fn rail_mark(&self, path: &str, side: f32) -> AnyElement {
+        let appearance = self.appearance(path);
+        if appearance.logo.is_some() {
+            return self.project_mark(path, 16.);
+        }
+        if self.workspace.is_chats(path) {
+            return icon("chat", 14.).into_any_element();
+        }
+        let seed = project_name(path);
+        let color = appearance.color(&seed);
+        div()
+            .flex_shrink_0()
+            .debug_selector(move || format!("rail-mark-{color:06x}-{side}"))
+            .child(project_icon(&appearance, &seed, side))
+            .into_any_element()
+    }
     pub(super) fn save_project_appearance(
         &mut self,
         path: String,

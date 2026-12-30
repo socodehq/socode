@@ -255,6 +255,30 @@ fn a_rows_tooltip_has_two_lines_and_a_buttons_has_one(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_project_has_the_sidebars_icon(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    let (ix, color) = window
+        .update(cx, |shell, w, cx| {
+            shell.toggle_session_menu(chat, w, cx);
+            let project = &shell.workspace.project;
+            let ix = (shell.workspace.projects.iter()).position(|path| path == project);
+            let color = shell.appearance(project).color(&project_name(project));
+            (ix.unwrap(), color)
+        })
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    for (row, side) in [
+        (format!("rail-project-{ix}"), 12),
+        (format!("session-menu-project-{chat}"), 16),
+    ] {
+        let mark = bounds(cx, format!("rail-mark-{color:06x}-{side}")).unwrap();
+        assert!(bounds(cx, row).unwrap().contains(&mark.center()), "{side}");
+    }
+}
+
+#[gpui::test]
 fn each_session_opens_its_own_menu(cx: &mut TestAppContext) {
     let (window, chat) = on(cx);
     window

@@ -1578,15 +1578,7 @@ impl Shell {
             .entry(path.clone())
             .or_default()
             .clone();
-        let appearance = self.appearance(&path);
-        let seed = workspace::project_name(&path);
-        let mark = if appearance.logo.is_some() {
-            self.project_mark(&path, 16.)
-        } else if chats {
-            icon("chat", 14.).into_any_element()
-        } else {
-            crate::project_settings::project_icon(&appearance, &seed, 12.)
-        };
+        let mark = self.rail_mark(&path, 12.);
         let mark = self.with_sleep_badge(&path, mark, 16.);
         let row = div()
             .id(("rail-project", ix))

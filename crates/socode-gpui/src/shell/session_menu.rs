@@ -773,7 +773,7 @@ impl Shell {
             menu_row(
                 ("session-menu-project", key),
                 format!("session-menu-project-{host}"),
-                self.project_mark(&cwd, 16.),
+                self.rail_mark(&cwd, 16.),
                 self.project_label(&cwd),
             )
             .tooltip(row_tip("Local session", computer_name()))

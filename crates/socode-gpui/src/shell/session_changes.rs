@@ -5,8 +5,8 @@ use super::session_menu::{menu_row, pressable, row_tip};
 use super::*;
 use crate::{
     inbox::state_color,
-    right_panel::{DIFF_ADD, DIFF_DEL, format_integer, tabular},
-    theme::{content, icon, icon_button_menu, tip},
+    right_panel::{format_integer, tabular},
+    theme::{content, diff_foreground, icon, icon_button_menu, is_light, tip},
 };
 use gpui::Task;
 use socode_core::{
@@ -169,6 +169,25 @@ fn checks_text(checks: &Checks) -> Option<String> {
     }
 }
 
+/// The inbox's color for a pull request's state, dark enough for a glyph on a
+/// light theme.
+fn state_ink(state: &str) -> gpui::Hsla {
+    if !is_light() {
+        return state_color(state);
+    }
+    match state {
+        "Merged" => rgb(0x7c3aed).into(),
+        "Closed" => rgb(0xbe123c).into(),
+        "Draft" => content(0.55),
+        _ => rgb(0x047857).into(),
+    }
+}
+
+/// A line below a row, starting where the row's label does.
+fn under_row() -> gpui::Div {
+    div().flex().items_center().pl(px(TAB_TILE.w + 16.)).pr_2()
+}
+
 fn line_counts(additions: i64, deletions: i64) -> gpui::Div {
     div()
         .flex_shrink_0()
@@ -178,12 +197,12 @@ fn line_counts(additions: i64, deletions: i64) -> gpui::Div {
         .font_features(tabular())
         .child(
             div()
-                .text_color(rgb(DIFF_ADD))
+                .text_color(diff_foreground(true))
                 .child(format!("+{}", format_integer(additions))),
         )
         .child(
             div()
-                .text_color(rgb(DIFF_DEL))
+                .text_color(diff_foreground(false))
                 .child(format!("-{}", format_integer(deletions))),
         )
 }
@@ -370,9 +389,8 @@ impl Shell {
             name.to_owned(),
         );
         let menu_open = self.menu_open(&MenuTarget::SessionCreatePr(host));
-        pressable(row, format!("Open the changes in {name}"), false)
+        let row = pressable(row, format!("Open the changes in {name}"), false)
             .child(line_counts(totals.additions, totals.deletions))
-            .children(create)
             .when(!menu_open, |d| {
                 d.tooltip(row_tip(
                     &totals_text(totals),
@@ -381,7 +399,13 @@ impl Shell {
             })
             .on_click(
                 cx.listener(move |this, _, window, cx| this.open_menu_changes(host, window, cx)),
-            )
+            );
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .child(row)
+            .children(create.map(|button| under_row().py_1().child(button)))
             .into_any_element()
     }
 
@@ -418,7 +442,7 @@ impl Shell {
         let row = menu_row(
             "session-menu-pull-title",
             format!("session-menu-pull-title-{host}-{at}"),
-            icon(glyph, 16.).text_color(state_color(state)),
+            icon(glyph, 16.).text_color(state_ink(state)),
             pull.title.clone(),
         );
         let url = pull.url.clone();
@@ -430,7 +454,6 @@ impl Shell {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_menu_url(host, url.clone(), window, cx)
             }));
-        let under = || div().flex().items_center().pl(px(TAB_TILE.w + 16.)).pr_2();
         div()
             .id(("session-menu-pull", at))
             .debug_selector(move || format!("session-menu-pull-{host}-{at}"))
@@ -439,7 +462,7 @@ impl Shell {
             .flex_col()
             .child(title)
             .child(
-                under()
+                under_row()
                     .h(px(20.))
                     .gap(px(6.))
                     .text_size(px(12.))
@@ -452,7 +475,7 @@ impl Shell {
             // Merge: session_pulls.rs.
             .children(
                 self.merge_button(host, at, pull, cx)
-                    .map(|button| under().py_1().child(button)),
+                    .map(|button| under_row().py_1().child(button)),
             )
             .into_any_element()
     }
@@ -470,7 +493,7 @@ impl Shell {
             .debug_selector(move || format!("session-menu-pull-checks-{host}-{at}"))
             .flex_shrink_0();
         let mark = if checks.failed > 0 {
-            mark.text_color(rgb(DIFF_DEL))
+            mark.text_color(diff_foreground(false))
                 .when_some(checks.url.clone(), |d, url| {
                     d.role(Role::Button)
                         .aria_label(text.clone())
@@ -491,7 +514,7 @@ impl Shell {
                 .justify_center()
                 .aria_label(text.clone())
                 .tooltip(tip(text))
-                .child(div().size(px(6.)).rounded_full().bg(rgb(DIFF_ADD)))
+                .child(div().size(px(6.)).rounded_full().bg(diff_foreground(true)))
         };
         Some(mark.into_any_element())
     }

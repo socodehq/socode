@@ -3,7 +3,7 @@
 use super::session_menu::{menu_row, pressable, row_tip};
 use super::*;
 use crate::conversation::remote_control::{AMBER, EMERALD, RemoteControlState};
-use crate::theme::icon;
+use crate::theme::{icon, is_light};
 use gpui::Task;
 use socode_core::{
     accounts::Profile,
@@ -216,6 +216,11 @@ impl Shell {
         let (title, detail) = remote_tip(state, &label, conversation.remote_control_error());
         let linked =
             state == RemoteControlState::On && conversation.remote_control_link().is_some();
+        let (waiting, live) = if is_light() {
+            (0xb45309, 0x047857)
+        } else {
+            (AMBER, EMERALD)
+        };
         let dot = |color| {
             div()
                 .size(px(8.))
@@ -226,11 +231,11 @@ impl Shell {
         };
         let mark = match state {
             RemoteControlState::Off => None,
-            RemoteControlState::Waiting | RemoteControlState::Connecting => Some(dot(AMBER)),
-            RemoteControlState::On => Some(dot(EMERALD)),
+            RemoteControlState::Waiting | RemoteControlState::Connecting => Some(dot(waiting)),
+            RemoteControlState::On => Some(dot(live)),
             RemoteControlState::Failed => Some(
                 icon("alert-circle", 14.)
-                    .text_color(rgb(AMBER))
+                    .text_color(rgb(waiting))
                     .into_any_element(),
             ),
         };

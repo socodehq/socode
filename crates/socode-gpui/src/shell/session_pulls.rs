@@ -102,8 +102,6 @@ impl Shell {
             .flex()
             .flex_shrink_0()
             .child(anchor.probe())
-            // A press here is not one of the row around it.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 create
                     .debug_selector(move || format!("session-menu-create-pr-{host}"))
