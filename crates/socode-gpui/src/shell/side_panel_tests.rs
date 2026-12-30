@@ -562,7 +562,7 @@ fn a_narrow_list_cuts_the_detail_then_drops_the_shortcut(cx: &mut TestAppContext
     click(cx, side(chat));
     let short = bounds(cx, "side-panel-start-list".into()).unwrap();
     assert!(short.size.width < px(LIST_WIDTH));
-    assert!(bounds(cx, "side-panel-row-keys-emulator".into()).is_some());
+    assert!(bounds(cx, "side-panel-row-keys-browser".into()).is_some());
     let name = "a-very-long-name-of-a-page-that-does-not-fit-in-the-list-at-all";
     window
         .update(cx, |shell, _, cx| {
