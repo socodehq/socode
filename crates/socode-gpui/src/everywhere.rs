@@ -2286,7 +2286,7 @@ impl Everywhere {
                 content(0.65)
             })
             .whitespace_nowrap()
-            .tooltip(tip(tooltip_text))
+            .when(!open, |d| d.tooltip(tip(tooltip_text)))
             .child(self.language_anchor.probe())
             .child(label)
             .child(icon("chevron-down", 12.).text_color(if filtering {
