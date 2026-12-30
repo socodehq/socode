@@ -1,4 +1,4 @@
-//! The side menu lists what is open, and only while it is.
+//! The activity panel lists what is open, and only while it is.
 use super::*;
 use crate::shell::emulator_panes::panel_tests::{emulator_on, worktree};
 use crate::shell::session_changes::tests::{bounds, click, tipped, toggle_menu};
@@ -44,6 +44,7 @@ fn open_pages_have_rows_that_show_them_wherever_they_are(cx: &mut TestAppContext
         pages
     };
     let first = open(cx, 2);
+    toggle_menu(cx, window, chat);
     for page in &first {
         assert!(tipped(cx, format!("session-menu-page-{page}")));
     }
@@ -58,16 +59,8 @@ fn open_pages_have_rows_that_show_them_wherever_they_are(cx: &mut TestAppContext
             assert_eq!(shell.page_face(first[0], cx).0, "a.test/0");
             page.update(cx, |page, _| page.title = "Sample page".into());
             assert_eq!(shell.page_face(first[0], cx).0, "Sample page");
-            shell
-                .workspace
-                .session_panels
-                .get_mut(&chat)
-                .unwrap()
-                .hidden = true;
-            cx.notify();
         })
         .unwrap();
-    cx.run_until_parked();
     click(cx, format!("session-menu-page-{}", first[1]));
     window
         .update(cx, |shell, w, cx| {
@@ -83,6 +76,7 @@ fn open_pages_have_rows_that_show_them_wherever_they_are(cx: &mut TestAppContext
         .unwrap();
 
     let more = open(cx, 3);
+    toggle_menu(cx, window, chat);
     assert!(bounds(cx, format!("session-menu-page-{}", more[0])).is_some());
     assert!(bounds(cx, format!("session-menu-page-{}", more[1])).is_none());
     click(cx, format!("session-menu-pages-{chat}"));
@@ -113,7 +107,7 @@ fn an_open_emulator_has_a_row_in_every_chat_of_its_worktree(cx: &mut TestAppCont
             shell.ensure_emulator_pane(&worktree(), Some(chat), false, w, cx)
         })
         .unwrap();
-    cx.run_until_parked();
+    toggle_menu(cx, window, chat);
     assert!(tipped(cx, format!("session-menu-emulator-{chat}")));
     let (pane, other) = window
         .update(cx, |shell, w, cx| {
@@ -121,12 +115,6 @@ fn an_open_emulator_has_a_row_in_every_chat_of_its_worktree(cx: &mut TestAppCont
             let view = shell.emulator_view(pane, cx).unwrap().read(cx);
             assert_eq!(view.device_name().as_deref(), Some("iPhone 17 Pro"));
             assert_eq!(view.state_text(), copy::CONNECTED);
-            shell
-                .workspace
-                .session_panels
-                .get_mut(&chat)
-                .unwrap()
-                .hidden = true;
             let project = shell.workspace.project.clone();
             let summary = locked(&shell.store)
                 .unwrap()

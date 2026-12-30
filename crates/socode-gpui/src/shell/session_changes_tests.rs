@@ -270,7 +270,7 @@ fn the_totals_row_opens_the_apps_changes(cx: &mut TestAppContext) {
     window
         .update(cx, |shell, _, cx| {
             assert!(changes_shown(shell, cx));
-            assert!(!shell.session_menu_open(chat, cx));
+            assert!(!shell.session_menu_open(chat));
         })
         .unwrap();
     assert!(bounds(cx, "right-panel".into()).is_some());
@@ -293,17 +293,17 @@ fn an_overlaid_menu_also_comes_back_from_the_changes(cx: &mut TestAppContext) {
         .unwrap();
     toggle_menu(cx, window, chat);
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    cx.simulate_resize(size(px(900.), px(700.)));
+    cx.simulate_resize(size(px(860.), px(700.)));
     cx.run_until_parked();
     cx.refresh().unwrap();
     click(cx, format!("session-menu-totals-{chat}"));
     window
         .update(cx, |shell, w, cx| {
-            assert!(!shell.session_menu_open(chat, cx));
+            assert!(!shell.session_menu_open(chat));
             assert!(changes_shown(shell, cx));
             shell.set_right_panel_open(false, w, cx);
-            assert!(shell.session_menu_open(chat, cx));
-            assert!(!shell.menu_docked(chat, cx));
+            assert!(shell.session_menu_open(chat));
+            assert!(!shell.menu_docked(chat));
         })
         .unwrap();
     cx.run_until_parked();

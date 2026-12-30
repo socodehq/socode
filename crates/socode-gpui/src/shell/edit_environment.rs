@@ -121,7 +121,7 @@ pub(crate) struct EditEnvironment {
     rows: Vec<Row>,
     next_row: usize,
     files: Vec<PathBuf>,
-    /// The agent's memory, where the side menu shows it.
+    /// The agent's memory, where the activity panel shows it.
     memory: Option<Memory>,
     menu: Option<OpenMenu>,
     variables_open: bool,

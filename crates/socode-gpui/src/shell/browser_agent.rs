@@ -188,7 +188,7 @@ impl Shell {
             state.project = project;
         }
         if let Some(host) = self.agent_panel_host(session, cx) {
-            self.add_agent_panel_tab(host, pane, cx);
+            self.add_agent_panel_tab(host, pane);
             self.browser_page(pane, cx);
             self.persist(cx);
             cx.notify();

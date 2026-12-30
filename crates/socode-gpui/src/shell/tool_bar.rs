@@ -63,6 +63,7 @@ fn button(
 impl Shell {
     pub(super) fn tool_bar_shown(&self, cx: &App) -> bool {
         self.workspace.preferences.tool_window_bar
+            && !self.session_panel_on()
             && !self.settings_fill_window()
             && !self.workspace.in_chats()
             && !self.mono_active(cx)
@@ -78,7 +79,7 @@ impl Shell {
         let Some(panel) = self.right_panel.clone() else {
             return;
         };
-        if self.workspace.right_panel_open && panel.read(cx).tab() == tab {
+        if self.tool_in_front(tab, cx) {
             self.set_right_panel_open(false, window, cx);
         } else {
             panel.update(cx, |panel, cx| panel.select(tab, cx));
@@ -90,7 +91,10 @@ impl Shell {
     }
     /// Every tool the bar can show, in its order, by key: the built-in
     /// tabs, the ones features are showing, Changes and the terminal.
-    fn tools(&self, cx: &App) -> Vec<(&'static str, &'static str, &'static str, Option<RightTab>)> {
+    pub(super) fn tools(
+        &self,
+        cx: &App,
+    ) -> Vec<(&'static str, &'static str, &'static str, Option<RightTab>)> {
         let mut tools = vec![
             ("files", "Explorer", "file-script", Some(RightTab::Files)),
             ("graph", "History", "clock", Some(RightTab::Graph)),

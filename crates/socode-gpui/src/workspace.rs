@@ -197,9 +197,10 @@ pub(crate) struct SessionPanel {
     pub expanded: bool,
     /// The tab the next preview open replaces.
     pub preview: Option<i64>,
-    /// The session's side menu is open.
+    /// The chat's activity panel is open, or waits for the side panel in its
+    /// place to close.
     pub menu: bool,
-    /// The side menu's sections folded shut, by name.
+    /// The activity panel's sections folded shut, by name.
     pub folded: Vec<String>,
 }
 
@@ -293,6 +294,16 @@ pub(crate) struct Workspace {
     pub right_panel_tab: crate::right_panel::RightTab,
     pub right_panel_width: f32,
     pub right_panel_tabs: Vec<crate::right_panel::RightTab>,
+    /// The project's tools open as tabs of the side panel. `right_panel_open`
+    /// without any is the panel's start view.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub side_tools: Vec<crate::right_panel::RightTab>,
+    /// The pane whose side panel they last opened in.
+    #[serde(skip)]
+    pub side_host: Option<i64>,
+    /// `side_host`'s panel had a tool or the start view in front when it closed.
+    #[serde(skip)]
+    pub side_tool_last: bool,
     /// Each tab's file/review pane beside its chat.
     pub reviews: std::collections::HashMap<i64, crate::review::ReviewState>,
     /// Independent file panes use negative IDs in the layout tree. Their
@@ -790,6 +801,9 @@ impl Default for Workspace {
             right_panel_tab: Default::default(),
             right_panel_width: crate::right_panel::WIDTH_DEFAULT,
             right_panel_tabs: crate::right_panel::RightTab::normalize(&[]),
+            side_tools: Vec::new(),
+            side_host: None,
+            side_tool_last: false,
             reviews: Default::default(),
             review_owners: Default::default(),
             terminal_panes: Default::default(),
@@ -1264,6 +1278,8 @@ impl Workspace {
             .clamp(crate::right_panel::WIDTH_MIN, crate::right_panel::WIDTH_MAX)
             .round();
         state.right_panel_tabs = crate::right_panel::RightTab::normalize(&state.right_panel_tabs);
+        let mut tools = HashSet::new();
+        state.side_tools.retain(|tab| tools.insert(*tab));
         state
             .reviews
             .retain(|id, review| known.contains(id) && !review.tabs.is_empty());
@@ -2241,6 +2257,18 @@ impl Workspace {
             .find(|(_, panel)| panel.tabs.contains(&id))
             .map(|(host, _)| *host)
     }
+    /// The pane whose side panel shows a tool of the project or the start view:
+    /// the one it opened in, else the focused one. A Mono has its details at
+    /// the window's edge instead, and Chats has no tools.
+    pub fn tools_host(&self) -> Option<i64> {
+        if !self.preferences.session_side_panel || !self.right_panel_open {
+            return None;
+        }
+        let active = (self.active).filter(|id| !self.mono_panes.contains_key(id))?;
+        let leaves = self.layout(self.tab_of(active)?).leaf_ids();
+        (self.side_host.filter(|host| leaves.contains(host)))
+            .or_else(|| self.visible_of(active).filter(|_| !self.in_chats()))
+    }
     /// Files, Dev mode's pages and emulators without a window of their own.
     fn fits_panel(&self, id: i64) -> bool {
         self.review_owners.contains_key(&id)
@@ -2267,22 +2295,31 @@ impl Workspace {
         }
         true
     }
-    /// Makes `id` its panel's shown tab, and the panel visible.
+    /// Makes `id` its panel's shown tab, and the panel visible, in the place
+    /// of a tool shown there.
     pub fn show_in_panel(&mut self, id: i64) -> bool {
-        let mut panels = self.session_panels.values_mut();
-        let Some(panel) = panels.find(|panel| panel.tabs.contains(&id)) else {
+        let tools = self.tools_host();
+        let mut panels = self.session_panels.iter_mut();
+        let Some((host, panel)) = panels.find(|(_, panel)| panel.tabs.contains(&id)) else {
             return false;
         };
         panel.visible = id;
         panel.hidden = false;
+        if tools == Some(*host) {
+            self.right_panel_open = false;
+        }
         true
     }
     /// Takes `id` out of its panel. Its right neighbour, else its left one,
-    /// is shown; an empty panel keeps only its width and the menu.
+    /// is shown, else a tool of the project still open there; an empty panel
+    /// keeps only its width and the activity panel's state.
     pub fn remove_from_panel(&mut self, id: i64) -> bool {
         let Some(host) = self.panel_of(id) else {
             return false;
         };
+        let tool = !self.side_tools.is_empty()
+            && !self.in_chats()
+            && (self.active_tab()).is_some_and(|tab| self.layout(tab).leaf_ids().contains(&host));
         let Some(panel) = self.session_panels.get_mut(&host) else {
             return false;
         };
@@ -2295,6 +2332,10 @@ impl Workspace {
             Some(next) if panel.visible == id => panel.visible = *next,
             Some(_) => {}
             None => {
+                if tool && !panel.hidden {
+                    self.side_host = Some(host);
+                    self.right_panel_open = true;
+                }
                 let kept = SessionPanel {
                     ratio: panel.ratio,
                     menu: panel.menu,

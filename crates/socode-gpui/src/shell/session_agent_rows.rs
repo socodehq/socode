@@ -1,4 +1,4 @@
-//! The side menu's rows for what Claude Code keeps for a chat: its memory of
+//! The activity panel's rows for what Claude Code keeps for a chat: its memory of
 //! the project, and Remote Control.
 use super::session_menu::{menu_row, pressable, row_tip};
 use super::*;

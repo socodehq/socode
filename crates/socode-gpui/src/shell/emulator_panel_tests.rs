@@ -127,7 +127,7 @@ fn the_panels_screen_takes_touches_and_the_keyboard(cx: &mut TestAppContext) {
         .update(cx, |shell, w, cx| {
             shell.new_emulator_pane(w, cx);
             assert_eq!(shell.panel_tab(), Some(only_pane(shell)));
-            shell.uncover_chat(chat, cx);
+            shell.uncover_chat(chat);
             shell.focus_panel(w, cx);
         })
         .unwrap();

@@ -6,6 +6,7 @@ use super::group_strip::{STRIP_TAB_MIN_WIDTH, lit_plate};
 use super::session_menu::MENU_WIDTH;
 use super::sidebar_peek::PEEK_INSET;
 use super::*;
+use crate::right_panel::{RightTab, WIDTH_DEFAULT};
 use crate::theme::{icon_button, tip};
 use crate::workspace::SessionPanel;
 
@@ -26,11 +27,14 @@ pub(super) struct PanelResize {
 #[derive(Default)]
 pub(super) struct PanelScroll {
     scroll: ScrollHandle,
-    shown: i64,
+    shown: Option<PanelTab>,
 }
 
-fn panel_width(ratio: f32, pane: f32) -> f32 {
-    (ratio * pane).round().min(pane - CHAT_MIN).max(PANEL_MIN)
+/// A tab of the panel: something opened there, or one of the project's tools.
+#[derive(Clone, Copy, PartialEq)]
+enum PanelTab {
+    Pane(i64),
+    Tool(RightTab),
 }
 
 // ---- Which panel, and who has the keyboard ----
@@ -67,15 +71,11 @@ impl Shell {
             .then_some(session)
     }
 
-    fn shown_panel(&self, host: i64) -> Option<&SessionPanel> {
+    /// `host`'s panel, while one of its own tabs is in front there.
+    pub(super) fn shown_panel(&self, host: i64) -> Option<&SessionPanel> {
         (self.workspace.session_panels.get(&host))
             .filter(|panel| self.session_panel_on() && !panel.hidden && !panel.tabs.is_empty())
-    }
-
-    fn hidden_panel(&self, host: i64) -> bool {
-        self.session_panel_on()
-            && (self.workspace.session_panels.get(&host))
-                .is_some_and(|panel| panel.hidden && !panel.tabs.is_empty())
+            .filter(|_| self.workspace.tools_host() != Some(host))
     }
 
     /// The tabs the panels of the title tab in front show.
@@ -105,45 +105,23 @@ impl Shell {
         room * leaf.map_or(1., |leaf| leaf.rect.w)
     }
 
-    /// Whether `host`'s side menu has a column of its own. In a pane without
-    /// room for it beside the chat and its panel, it lies over them.
-    pub(super) fn menu_docked(&self, host: i64, cx: &App) -> bool {
-        if !self.session_menu_open(host, cx) {
-            return false;
-        }
-        if let Some(menu) = self.menu_slides.get(&host) {
-            return menu.docked;
-        }
-        let beside = if self.shown_panel(host).is_some() {
-            CHAT_MIN + PANEL_MIN
-        } else {
-            CHAT_MIN
-        };
-        self.panel_pane_width(host) - MENU_WIDTH >= beside
-    }
-
-    /// The width the side menu's column takes, mid-slide included.
-    fn menu_column(&self, host: i64, cx: &App) -> f32 {
+    /// Whether `host`'s activity panel has a column of its own. In a pane
+    /// without room for it beside the chat, it lies over the chat.
+    pub(super) fn menu_docked(&self, host: i64) -> bool {
         match self.menu_slides.get(&host) {
-            Some(menu) if menu.docked => menu.width,
-            None if self.menu_docked(host, cx) => MENU_WIDTH,
-            _ => 0.,
+            Some(menu) => menu.docked,
+            None => self.panel_pane_width(host) - MENU_WIDTH >= CHAT_MIN,
         }
     }
 
-    /// The width the chat and its panel share.
-    fn panel_room(&self, host: i64, cx: &App) -> f32 {
-        self.panel_pane_width(host) - self.menu_column(host, cx)
+    fn panel_fits_beside(&self, host: i64) -> bool {
+        self.panel_pane_width(host) >= CHAT_MIN + PANEL_MIN
     }
 
-    fn panel_fits_beside(&self, host: i64, cx: &App) -> bool {
-        self.panel_room(host, cx) >= CHAT_MIN + PANEL_MIN
-    }
-
-    /// Whether `host`'s panel is drawn instead of the chat.
-    pub(super) fn panel_covers(&self, host: i64, cx: &App) -> bool {
-        self.shown_panel(host)
-            .is_some_and(|panel| panel.expanded || !self.panel_fits_beside(host, cx))
+    /// Whether `host`'s side panel is drawn instead of the pane.
+    pub(super) fn panel_covers(&self, host: i64) -> bool {
+        let expanded = (self.workspace.session_panels.get(&host)).is_some_and(|p| p.expanded);
+        self.side_shown(host) && (expanded || !self.panel_fits_beside(host))
     }
 
     /// The keyboard to the panel's tab, or to the chat once it has none.
@@ -173,12 +151,16 @@ impl Shell {
     }
 
     /// `host`'s chat, on screen and without the keyboard in its panel.
-    pub(super) fn uncover_chat(&mut self, host: i64, cx: &App) {
+    pub(super) fn uncover_chat(&mut self, host: i64) {
         self.panel_focus = false;
-        let fits = self.panel_fits_beside(host, cx);
-        if self.panel_covers(host, cx)
-            && let Some(panel) = self.workspace.session_panels.get_mut(&host)
-        {
+        if !self.panel_covers(host) {
+            return;
+        }
+        let fits = self.panel_fits_beside(host);
+        if !fits && self.workspace.tools_host() == Some(host) {
+            self.workspace.right_panel_open = false;
+        }
+        if let Some(panel) = self.workspace.session_panels.get_mut(&host) {
             panel.expanded = false;
             panel.hidden = !fits;
         }
@@ -212,12 +194,13 @@ impl Shell {
 
     /// A page or emulator `host`'s agent opened, in the background. The first
     /// tab shows the panel, unless it would cover the chat; the keyboard stays.
-    pub(super) fn add_agent_panel_tab(&mut self, host: i64, id: i64, cx: &App) -> bool {
-        let first = (self.workspace.session_panels.get(&host)).is_none_or(|p| p.tabs.is_empty());
+    pub(super) fn add_agent_panel_tab(&mut self, host: i64, id: i64) -> bool {
+        let first = (self.workspace.session_panels.get(&host)).is_none_or(|p| p.tabs.is_empty())
+            && self.workspace.tools_host() != Some(host);
         if first && self.workspace.active == Some(host) {
             self.panel_focus = false;
         }
-        let show = first && self.panel_fits_beside(host, cx);
+        let show = first && self.panel_fits_beside(host);
         self.workspace.add_to_panel(host, id, show)
     }
 
@@ -232,17 +215,24 @@ impl Shell {
         let Some(host) = self.workspace.panel_of(pane) else {
             return false;
         };
-        let fits = self.panel_fits_beside(host, cx);
+        let fits = self.panel_fits_beside(host);
         let typing = self.panel_tab().is_some_and(|tab| tab != pane);
+        let tool = self.workspace.tools_host() == Some(host);
+        let tool_typing = tool && self.tools_focused(window, cx);
         if let Some(panel) = self.workspace.session_panels.get_mut(&host) {
             panel.visible = pane;
-            if panel.hidden {
+            if tool {
+                panel.hidden = false;
+            } else if panel.hidden {
                 panel.expanded = false;
                 panel.hidden = !fits;
             }
         }
+        if tool {
+            self.workspace.right_panel_open = false;
+        }
         // The panel's tab that had the keyboard gives way to this one.
-        if typing && self.panel_tab() == Some(pane) {
+        if tool_typing || (typing && self.panel_tab() == Some(pane)) {
             self.focus_panel(window, cx);
         }
         self.persist(cx);
@@ -292,36 +282,25 @@ impl Shell {
         }
     }
 
-    /// Without the setting no panel is drawn, so none keeps its tabs.
+    /// Without the setting no panel is drawn, so none keeps its tabs. A tool
+    /// open when it is turned on moves into the side panel.
     pub(super) fn apply_session_panel(&mut self, cx: &mut Context<Self>) {
         if self.session_panel_on() {
+            let ws = &mut self.workspace;
+            if !self.side_was_on && ws.right_panel_open && ws.side_tools.is_empty() {
+                ws.side_tools.push(ws.right_panel_tab);
+            }
+            self.side_was_on = true;
             return;
         }
+        self.side_was_on = false;
+        self.workspace.side_tools.clear();
         self.panel_focus = false;
         let mut hosts: Vec<i64> = self.workspace.session_panels.keys().copied().collect();
         hosts.sort_unstable();
         for host in hosts {
             self.release_panel(host, cx);
         }
-    }
-
-    fn set_panel_hidden(
-        &mut self,
-        host: i64,
-        hidden: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(panel) = self.workspace.session_panels.get_mut(&host) else {
-            return;
-        };
-        panel.hidden = hidden;
-        if self.workspace.active == Some(host) && (hidden || self.panel_covers(host, cx)) {
-            self.panel_focus = false;
-            self.focus_panel(window, cx);
-        }
-        self.persist(cx);
-        cx.notify();
     }
 
     fn toggle_panel_expanded(&mut self, host: i64, window: &mut Window, cx: &mut Context<Self>) {
@@ -335,60 +314,36 @@ impl Shell {
         self.persist(cx);
         cx.notify();
     }
-
-    pub(super) fn panel_add_menu(&self) -> (SharedString, Vec<MenuItem>, f32, MenuStyle) {
-        (
-            "New tab".into(),
-            vec![
-                MenuAction::new("browser", "New Browser Page")
-                    .icon("globe")
-                    .into(),
-                MenuAction::new("file", "Open File\u{2026}")
-                    .icon("search")
-                    .into(),
-            ],
-            200.,
-            MenuStyle::Explorer,
-        )
-    }
-
-    pub(super) fn run_panel_add_menu(
-        &mut self,
-        host: i64,
-        action: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match action {
-            "browser" => {
-                let pane = self.create_browser_pane(host, String::new());
-                self.workspace.add_to_panel(host, pane, true);
-                self.open_panel_tab(pane, window, cx);
-            }
-            "file" => {
-                // The file goes to the panel of the chat in front.
-                self.focus_pane(host, window, cx);
-                self.open_everywhere(Some(crate::everywhere::Tab::Files), None, window, cx);
-            }
-            _ => {}
-        }
-    }
 }
 
 // ---- Its width ----
 
 impl Shell {
-    pub(super) fn panel_extent(&self, host: i64, cx: &App) -> Option<(f32, f32, f32, f32)> {
-        let pane = self.panel_room(host, cx);
-        let panel = self.shown_panel(host)?;
-        let max = pane - CHAT_MIN;
-        (max >= PANEL_MIN).then(|| (panel_width(panel.ratio, pane), PANEL_MIN, max, 1.))
+    /// Beside a chat the panel keeps its share of the pane, beside anything
+    /// else the width the right panel has.
+    fn panel_width(&self, host: i64) -> f32 {
+        let pane = self.panel_pane_width(host);
+        let width = if self.is_chat(host) {
+            let panel = self.workspace.session_panels.get(&host);
+            panel.map_or(SessionPanel::DEFAULT_RATIO, |panel| panel.ratio) * pane
+        } else {
+            self.workspace.right_panel_width
+        };
+        width.round().min(pane - CHAT_MIN).max(PANEL_MIN)
     }
 
-    pub(super) fn set_panel_width(&mut self, host: i64, width: f32, cx: &App) {
-        let pane = self.panel_room(host, cx);
-        if let Some(panel) = self.workspace.session_panels.get_mut(&host) {
-            panel.ratio = width / pane;
+    pub(super) fn panel_extent(&self, host: i64) -> Option<(f32, f32, f32, f32)> {
+        let max = self.panel_pane_width(host) - CHAT_MIN;
+        (max >= PANEL_MIN && self.side_shown(host))
+            .then(|| (self.panel_width(host), PANEL_MIN, max, 1.))
+    }
+
+    pub(super) fn set_panel_width(&mut self, host: i64, width: f32) {
+        if self.is_chat(host) {
+            let pane = self.panel_pane_width(host);
+            self.workspace.session_panels.entry(host).or_default().ratio = width / pane;
+        } else {
+            self.workspace.right_panel_width = width;
         }
     }
 
@@ -409,8 +364,8 @@ impl Shell {
 // ---- Drawing ----
 
 impl Shell {
-    /// A pane's body: `session_surface`, and for a chat its panel beside or
-    /// over it and its side menu at the right edge.
+    /// A pane's body: `session_surface`, and at its right edge the side panel
+    /// or the chat's activity panel.
     pub(super) fn session_body(
         &mut self,
         id: i64,
@@ -420,11 +375,11 @@ impl Shell {
     ) -> AnyElement {
         // A menu sliding shut is still drawn.
         let slide = (self.menu_slides.get(&id)).map(|menu| (menu.docked, menu.width));
-        if slide.is_none() && !self.session_menu_open(id, cx) {
-            return self.chat_and_panel(id, split, window, cx);
+        if self.side_shown(id) || (slide.is_none() && !self.session_menu_open(id)) {
+            return self.pane_and_side(id, split, window, cx);
         }
-        let (docked, width) = slide.unwrap_or_else(|| (self.menu_docked(id, cx), MENU_WIDTH));
-        let body = self.chat_and_panel(id, split || docked, window, cx);
+        let (docked, width) = slide.unwrap_or_else(|| (self.menu_docked(id), MENU_WIDTH));
+        let body = self.session_surface(id, split || docked, window, cx);
         let menu = self.session_menu(id, docked, cx);
         let frame = div().size_full().min_h_0().relative().flex();
         let body = div()
@@ -481,28 +436,39 @@ impl Shell {
             .into_any_element()
     }
 
-    fn chat_and_panel(
+    fn pane_and_side(
         &mut self,
         id: i64,
         split: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(panel) = self.shown_panel(id).cloned() else {
+        if !self.side_shown(id) {
             return self.session_surface(id, split, window, cx);
-        };
+        }
+        let visible = self.shown_panel(id).map(|panel| panel.visible);
         // A press in a native page reaches GPUI only as the focus it gets.
         if self.workspace.active == Some(id)
-            && let Some((page, _)) = self.browser_pages.get(&panel.visible)
+            && let Some((page, _)) = visible.and_then(|visible| self.browser_pages.get(&visible))
             && page.focus_handle(cx).contains_focused(window, cx)
         {
             self.panel_focus = true;
         }
-        let covers = self.panel_covers(id, cx);
-        let width = panel_width(panel.ratio, self.panel_room(id, cx));
+        let covers = self.panel_covers(id);
+        let width = self.panel_width(id);
         let chat = (!covers).then(|| self.session_surface(id, true, window, cx));
-        let strip = self.panel_strip(id, &panel, cx);
-        let content = self.session_surface(panel.visible, true, window, cx);
+        let strip = self.panel_strip(id, cx);
+        let content = match visible {
+            Some(visible) => self.session_surface(visible, true, window, cx),
+            None => {
+                let drawn = if covers {
+                    self.panel_pane_width(id)
+                } else {
+                    width
+                };
+                self.tools_surface(id, drawn, window, cx)
+            }
+        };
         div()
             .size_full()
             .min_h_0()
@@ -548,8 +514,16 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
-                                this.enter_panel(id, window, cx)
+                                if visible.is_some() {
+                                    this.enter_panel(id, window, cx);
+                                } else if this.workspace.active != Some(id) {
+                                    this.focus_pane(id, window, cx);
+                                }
                             }))
+                            // The pane would take the keyboard back from a tool.
+                            .when(visible.is_none(), |d| {
+                                d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            })
                             .child(content),
                     )
                     .when(!covers, |d| d.child(self.panel_divider(id, width, cx))),
@@ -586,10 +560,11 @@ impl Shell {
                 }),
             )
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                if event.click_count() == 2
-                    && let Some(panel) = this.workspace.session_panels.get_mut(&host)
-                {
-                    panel.ratio = SessionPanel::DEFAULT_RATIO;
+                if event.click_count() == 2 {
+                    match this.workspace.session_panels.get_mut(&host) {
+                        Some(panel) => panel.ratio = SessionPanel::DEFAULT_RATIO,
+                        None => this.workspace.right_panel_width = WIDTH_DEFAULT,
+                    }
                     this.persist(cx);
                     cx.notify();
                 }
@@ -597,21 +572,49 @@ impl Shell {
             .into_any_element()
     }
 
-    fn panel_strip(
-        &mut self,
-        host: i64,
-        panel: &SessionPanel,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn panel_strip(&mut self, host: i64, cx: &mut Context<Self>) -> AnyElement {
+        let panel = (self.workspace.session_panels.get(&host).cloned()).unwrap_or_default();
+        let tools = if self.side_at_start() {
+            Vec::new()
+        } else {
+            self.tools(cx)
+        };
+        let mut tabs: Vec<(PanelTab, group_strip::TabFace)> = (panel.tabs.iter())
+            .map(|id| {
+                let face = self.tab_face(*id, cx);
+                let face = face.unwrap_or(group_strip::TabFace {
+                    title: String::new(),
+                    mark: PaneMark::View("file"),
+                    dirty: false,
+                });
+                (PanelTab::Pane(*id), face)
+            })
+            .collect();
+        tabs.extend(self.workspace.side_tools.iter().filter_map(|open| {
+            let (_, title, icon, _) = tools.iter().find(|tool| tool.3 == Some(*open))?;
+            let face = group_strip::TabFace {
+                title: (*title).to_owned(),
+                mark: PaneMark::View(icon),
+                dirty: false,
+            };
+            Some((PanelTab::Tool(*open), face))
+        }));
+        let visible = self.shown_panel(host).map(|panel| panel.visible);
+        let shown = match visible {
+            Some(visible) => Some(PanelTab::Pane(visible)),
+            None => (self.right_panel.as_ref())
+                .filter(|_| !self.side_at_start())
+                .map(|tools| PanelTab::Tool(tools.read(cx).tab())),
+        };
         let row = self.panel_scrolls.entry(host).or_default();
-        if row.shown != panel.visible {
-            let ix = panel.tabs.iter().position(|id| *id == panel.visible);
+        if row.shown != shown {
+            let ix = tabs.iter().position(|(tab, _)| Some(*tab) == shown);
             row.scroll.scroll_to_item(ix.unwrap_or(0));
-            row.shown = panel.visible;
+            row.shown = shown;
         }
         let scroll = row.scroll.clone();
-        let tabs: Vec<AnyElement> = (panel.tabs.iter())
-            .map(|id| self.panel_strip_tab(*id, panel, cx))
+        let tabs: Vec<AnyElement> = (tabs.into_iter())
+            .map(|(tab, face)| self.panel_strip_tab(tab, face, Some(tab) == shown, &panel, cx))
             .collect();
         let target = MenuTarget::PanelAdd(host);
         let anchor = AnchorSlot::default();
@@ -627,7 +630,6 @@ impl Shell {
                     this.open_menu(target.clone(), Anchor::Slot(anchor.clone()), window, cx);
                 }
             }));
-        let visible = panel.visible;
         let (expand, glyph) = if panel.expanded {
             ("Restore Panel", "minimize-2")
         } else {
@@ -643,6 +645,7 @@ impl Shell {
             .pr(px(STRIP_TRAIL))
             .border_b_1()
             .border_color(crate::right_panel::stroke())
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::open_tools_menu))
             .child(
                 div()
                     .id("session-panel-tabs")
@@ -660,14 +663,14 @@ impl Shell {
                     .children(tabs)
                     .child(add),
             )
-            .child(
+            .children(visible.map(|visible| {
                 icon_button("session-panel-move", "Move to Tab", "app-window")
                     .debug_selector(move || format!("session-panel-move-{host}"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.move_panel_tab_to_group(visible, window, cx)
-                    })),
-            )
-            .when(self.panel_fits_beside(host, cx), |d| {
+                    }))
+            }))
+            .when(self.is_chat(host) && self.panel_fits_beside(host), |d| {
                 d.child(
                     icon_button("session-panel-expand", expand, glyph)
                         .debug_selector(move || format!("session-panel-expand-{host}"))
@@ -676,28 +679,32 @@ impl Shell {
                         })),
                 )
             })
-            .child(
-                icon_button("session-panel-hide", "Hide Panel", "panel-right")
-                    .debug_selector(move || format!("session-panel-hide-{host}"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_panel_hidden(host, true, window, cx)
-                    })),
-            )
             .into_any_element()
     }
 
-    fn panel_strip_tab(&self, id: i64, panel: &SessionPanel, cx: &mut Context<Self>) -> AnyElement {
-        let active = id == panel.visible;
-        let lit = active && self.panel_tab() == Some(id);
-        let preview = panel.preview == Some(id);
-        let (title, mark, dirty) = match self.tab_face(id, cx) {
-            Some(face) => (face.title, face.mark, face.dirty),
-            None => (String::new(), PaneMark::View("file"), false),
+    fn panel_strip_tab(
+        &self,
+        tab: PanelTab,
+        face: group_strip::TabFace,
+        active: bool,
+        panel: &SessionPanel,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let group_strip::TabFace { title, mark, dirty } = face;
+        let (id, lit, preview) = match tab {
+            PanelTab::Pane(id) => (
+                id.to_string(),
+                active && self.panel_tab() == Some(id),
+                panel.preview == Some(id),
+            ),
+            PanelTab::Tool(tool) => (tool.key().to_owned(), false, false),
         };
+        let id = SharedString::from(id);
+        let close_id = id.clone();
         let (tile, mark) = self.pane_tile(&mark, true);
         let top = (self.strip_height() - 20.) / 2.;
         div()
-            .id(("session-panel-tab", id as usize))
+            .id(SharedString::from(format!("session-panel-tab-{id}")))
             .debug_selector(move || format!("session-panel-tab-{id}"))
             .group("session-panel-tab")
             .role(Role::Tab)
@@ -741,7 +748,7 @@ impl Shell {
             .child(
                 div()
                     .id("session-panel-tab-close")
-                    .debug_selector(move || format!("session-panel-tab-close-{id}"))
+                    .debug_selector(move || format!("session-panel-tab-close-{close_id}"))
                     .group("session-panel-tab-close")
                     .role(Role::Button)
                     .aria_label(format!("Close {title}"))
@@ -783,44 +790,37 @@ impl Shell {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.close_group_tab(id, window, cx);
+                        this.close_side_tab(tab, window, cx);
                     })),
             )
             .on_mouse_up(
                 MouseButton::Middle,
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.close_group_tab(id, window, cx);
+                    this.close_side_tab(tab, window, cx);
                 }),
             )
-            .on_click(
-                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    if event.click_count() == 2 {
+            .on_click(cx.listener(
+                move |this, event: &gpui::ClickEvent, window, cx| match tab {
+                    PanelTab::Tool(tool) => this.show_tool(tool, window, cx),
+                    PanelTab::Pane(id) if event.click_count() == 2 => {
                         this.keep_preview(id, cx);
                         this.persist(cx);
                         cx.notify();
-                        return;
                     }
-                    this.open_panel_tab(id, window, cx);
-                }),
-            )
+                    PanelTab::Pane(id) => {
+                        this.open_panel_tab(id, window, cx);
+                    }
+                },
+            ))
             .into_any_element()
     }
 
-    /// The group strip's button for a chat whose panel is hidden.
-    pub(super) fn show_panel_button(
-        &self,
-        visible: i64,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::Stateful<gpui::Div>> {
-        self.hidden_panel(visible).then(|| {
-            icon_button("session-panel-show", "Show Panel", "panel-right")
-                .debug_selector(move || format!("session-panel-show-{visible}"))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_panel_hidden(visible, false, window, cx)
-                }))
-        })
+    fn close_side_tab(&mut self, tab: PanelTab, window: &mut Window, cx: &mut Context<Self>) {
+        match tab {
+            PanelTab::Pane(id) => self.close_group_tab(id, window, cx),
+            PanelTab::Tool(tool) => self.close_tool(tool, window, cx),
+        }
     }
 }
 

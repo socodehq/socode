@@ -1,4 +1,4 @@
-//! The side menu's Changes: how much a chat's checkout differs from the
+//! The activity panel's Changes: how much a chat's checkout differs from the
 //! default branch, and the pull requests linked to the chat or its branch.
 //! Read off the UI thread, and only while the menu is drawn.
 use super::session_menu::{menu_row, pressable, row_tip};
@@ -188,7 +188,7 @@ fn under_row() -> gpui::Div {
     div().flex().items_center().pl(px(TAB_TILE.w + 16.)).pr_2()
 }
 
-fn line_counts(additions: i64, deletions: i64) -> gpui::Div {
+pub(super) fn line_counts(additions: i64, deletions: i64) -> gpui::Div {
     div()
         .flex_shrink_0()
         .flex()
@@ -211,10 +211,10 @@ fn line_counts(additions: i64, deletions: i64) -> gpui::Div {
 
 impl Shell {
     /// A menu that is shut reads anew when it opens next.
-    pub(super) fn expire_closed_changes(&mut self, cx: &App) {
+    pub(super) fn expire_closed_changes(&mut self) {
         let mut cached = std::mem::take(&mut self.session_changes);
         cached.retain(|host, changes| {
-            changes.stale |= !self.session_menu_open(*host, cx);
+            changes.stale |= !self.session_menu_open(*host);
             self.session_summaries.contains_key(host)
         });
         self.session_changes = cached;
@@ -224,7 +224,7 @@ impl Shell {
     /// folder, old, or from before the chat's last turn ended.
     fn refresh_changes(&mut self, host: i64, folder: &str, cx: &mut Context<Self>) {
         // A menu sliding shut is still drawn.
-        if !self.session_menu_open(host, cx) {
+        if !self.session_menu_open(host) {
             return;
         }
         let session = self.session_metadata(host, cx);
@@ -269,7 +269,7 @@ impl Shell {
             changes._wake = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(REFRESH).await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.session_menu_open(host, cx) {
+                    if this.session_menu_open(host) {
                         cx.notify();
                     }
                 });

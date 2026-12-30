@@ -91,6 +91,9 @@ pub(super) struct GroupStrips {
     faces: HashMap<i64, TabFace>,
     /// The strips were drawn last frame, so their bounds are live.
     drawn: bool,
+    /// The strip in the window's top-right corner, when it holds the corner's
+    /// search button.
+    pub(super) corner: Option<i64>,
     /// Where an explorer file dragged over the panes would land.
     pub(super) file_drop: Option<DropPreview>,
 }
@@ -475,11 +478,13 @@ impl Shell {
             })
             .sum();
         let pin = Self::pinned_tab_width();
-        let show_panel = self.show_panel_button(visible, cx);
-        let menu = self.session_menu_button(visible, cx);
-        let extra = usize::from(show_panel.is_some()) + usize::from(menu.is_some());
+        let mut buttons = self.side_buttons(visible, cx);
+        if self.strips.corner == Some(visible) {
+            buttons.insert(0, self.file_search_button(cx));
+        }
+        let extra = buttons.len();
         let avail = (width
-            - extra as f32 * STRIP_BUTTON
+            - extra as f32 * (STRIP_BUTTON + 2.)
             - lead
             - trail
             - STRIP_PAD
@@ -732,9 +737,9 @@ impl Shell {
             .when(!add_inline, |d| {
                 d.child(self.strip_button(visible, false, cx))
             })
-            .children(show_panel)
-            .children(menu)
-            .child(self.strip_button(visible, true, cx).mr(px(STRIP_TRAIL)))
+            .child(self.strip_button(visible, true, cx))
+            .children(buttons.into_iter().map(|button| button.ml_0p5()))
+            .child(div().w(px(STRIP_TRAIL)).flex_shrink_0())
             .when(trail > 0., |d| {
                 d.child(titlebar_drag_area().w(px(trail)).flex_shrink_0())
             })

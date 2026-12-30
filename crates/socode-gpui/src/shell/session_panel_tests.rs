@@ -174,7 +174,7 @@ fn each_chat_keeps_a_panel_of_its_own(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     assert!(bounds(cx, format!("session-panel-{second}")).is_none());
-    click(cx, format!("session-panel-hide-{first}"));
+    click(cx, format!("side-panel-toggle-{first}"));
     assert!(bounds(cx, format!("session-panel-{first}")).is_none());
     window
         .update(cx, |shell, w, cx| {
@@ -184,9 +184,8 @@ fn each_chat_keeps_a_panel_of_its_own(cx: &mut TestAppContext) {
             assert!(composer_focused(shell, first, w, cx));
         })
         .unwrap();
-    click(cx, format!("session-panel-show-{first}"));
+    click(cx, format!("side-panel-toggle-{first}"));
     assert!(bounds(cx, format!("session-panel-{first}")).is_some());
-    assert!(bounds(cx, format!("session-panel-show-{first}")).is_none());
     window
         .update(cx, |shell, w, cx| {
             // The file of the first chat's panel comes to the second's.
@@ -256,7 +255,7 @@ fn an_agents_first_page_shows_its_chats_panel_without_the_keyboard(cx: &mut Test
         .unwrap();
     cx.run_until_parked();
     assert!(bounds(cx, format!("browser-pane-{page}")).is_some());
-    let hide = format!("session-panel-hide-{chat}");
+    let hide = format!("side-panel-toggle-{chat}");
     let second = window
         .update(cx, |shell, w, cx| {
             assert_eq!(shell.workspace.panel_of(page), Some(chat));
@@ -313,7 +312,7 @@ fn an_agents_page_does_not_cover_a_chat_without_room_beside_it(cx: &mut TestAppC
     window
         .update(cx, |shell, _, cx| {
             agent_page(shell, chat, cx);
-            assert!(shell.hidden_panel(chat));
+            assert!(shell.workspace.session_panels[&chat].hidden);
         })
         .unwrap();
 }
@@ -365,7 +364,7 @@ fn a_link_clicked_in_the_chat_opens_in_its_panel(cx: &mut TestAppContext) {
             let page = shell.focused_browser_pane().unwrap();
             assert_eq!(shell.workspace.panel_of(page), Some(chat));
             // A mention of a page shows it where it is.
-            shell.set_panel_hidden(chat, true, w, cx);
+            shell.close_side(chat, w, cx);
             shell.open_browser_pane(page, w, cx);
             assert!(shell.agent_page_shown(page));
         })

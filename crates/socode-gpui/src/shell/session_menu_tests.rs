@@ -1,4 +1,4 @@
-//! The side menu lists only what belongs to its own session.
+//! The activity panel lists only what belongs to its own session.
 use super::super::session_changes::tests::tipped;
 use super::*;
 use crate::shell::tests::window;
@@ -116,7 +116,7 @@ fn tool_row(name: &str, input: serde_json::Value, output: &str) -> Row {
     }
 }
 
-fn publish_row(path: &str, url: &str) -> Row {
+pub(in crate::shell) fn publish_row(path: &str, url: &str) -> Row {
     tool_row(
         "Artifact",
         serde_json::json!({"file_path": path}),
@@ -125,7 +125,12 @@ fn publish_row(path: &str, url: &str) -> Row {
 }
 
 /// Adds `rows` to the chat as a finished turn does.
-fn finish_turn(shell: &mut Shell, chat: i64, mut rows: Vec<Row>, cx: &mut Context<Shell>) {
+pub(in crate::shell) fn finish_turn(
+    shell: &mut Shell,
+    chat: i64,
+    mut rows: Vec<Row>,
+    cx: &mut Context<Shell>,
+) {
     let prompt = Row {
         role: "user".into(),
         text: "Make it".into(),
@@ -284,12 +289,12 @@ fn each_session_opens_its_own_menu(cx: &mut TestAppContext) {
     window
         .update(cx, |shell, w, cx| {
             let other = add_session(shell, w, cx);
-            assert!(shell.session_menu_button(chat, cx).is_some());
+            assert!(shell.side_buttons(chat, cx).len() == 2);
             shell.toggle_session_menu(chat, w, cx);
-            assert!(shell.session_menu_open(chat, cx));
-            assert!(!shell.session_menu_open(other, cx));
+            assert!(shell.session_menu_open(chat));
+            assert!(!shell.session_menu_open(other));
             shell.toggle_session_menu(chat, w, cx);
-            assert!(!shell.session_menu_open(chat, cx));
+            assert!(!shell.session_menu_open(chat));
         })
         .unwrap();
 }
@@ -301,8 +306,8 @@ fn without_the_setting_there_is_no_menu(cx: &mut TestAppContext) {
         .update(cx, |shell, w, cx| {
             shell.open(chat, w, cx);
             shell.toggle_session_menu(chat, w, cx);
-            assert!(!shell.session_menu_open(chat, cx));
-            assert!(shell.session_menu_button(chat, cx).is_none());
+            assert!(!shell.session_menu_open(chat));
+            assert!(shell.side_buttons(chat, cx).is_empty());
         })
         .unwrap();
 }
@@ -318,36 +323,20 @@ fn the_menu_has_a_column_in_a_wide_pane_and_lies_over_a_narrow_one(cx: &mut Test
     assert_eq!(menu.size.width, px(MENU_WIDTH));
     assert_eq!(menu.right(), pane.right());
     window
-        .update(cx, |shell, _, cx| assert!(shell.menu_docked(chat, cx)))
+        .update(cx, |shell, _, _| assert!(shell.menu_docked(chat)))
         .unwrap();
 
-    // A page beside the chat: the three still fit side by side.
-    window.update(cx, new_page).unwrap();
-    cx.run_until_parked();
-    let panel = bounds(cx, format!("session-panel-{chat}")).unwrap();
-    let menu = bounds(cx, format!("session-menu-{chat}")).unwrap();
-    assert_eq!(panel.right(), menu.left());
-
-    cx.simulate_resize(size(px(900.), px(700.)));
+    cx.simulate_resize(size(px(860.), px(700.)));
     cx.run_until_parked();
     cx.refresh().unwrap();
     let pane = bounds(cx, format!("pane-{chat}")).unwrap();
-    let panel = bounds(cx, format!("session-panel-{chat}")).unwrap();
     let card = bounds(cx, format!("session-menu-card-{chat}")).unwrap();
     window
-        .update(cx, |shell, _, cx| assert!(!shell.menu_docked(chat, cx)))
+        .update(cx, |shell, _, _| assert!(!shell.menu_docked(chat)))
         .unwrap();
-    assert_eq!(panel.right(), pane.right());
     assert_eq!(pane.right() - card.right(), px(6.));
     assert!(card.left() > pane.left() && card.top() > pane.top());
     assert!(card.bottom() < pane.bottom());
-    // Lying over the panel, it gets out of the way of what a row opens.
-    window
-        .update(cx, |shell, w, cx| {
-            shell.open_menu_url(chat, "about:blank".into(), w, cx);
-            assert!(!shell.session_menu_open(chat, cx));
-        })
-        .unwrap();
 }
 
 #[gpui::test]
@@ -486,7 +475,7 @@ fn the_branch_menu_copies_the_full_name(cx: &mut TestAppContext) {
             shell.run_menu(target, "copy-branch", None, w, cx);
             assert_eq!(copied(cx).as_deref(), Some(name));
             // In a column of its own, the menu stays.
-            assert!(shell.session_menu_open(chat, cx));
+            assert!(shell.session_menu_open(chat));
         })
         .unwrap();
 }
@@ -502,17 +491,17 @@ fn an_overlaid_menu_stays_for_a_row_menu_and_closes_on_its_item(cx: &mut TestApp
         .unwrap();
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     cx.run_until_parked();
-    cx.simulate_resize(size(px(900.), px(700.)));
+    cx.simulate_resize(size(px(860.), px(700.)));
     cx.run_until_parked();
     cx.refresh().unwrap();
     click(cx, format!("session-menu-folder-{chat}"));
     window
         .update(cx, |shell, w, cx| {
             let target = MenuTarget::SessionFolder(chat);
-            assert!(!shell.menu_docked(chat, cx));
-            assert!(shell.menu_open(&target) && shell.session_menu_open(chat, cx));
+            assert!(!shell.menu_docked(chat));
+            assert!(shell.menu_open(&target) && shell.session_menu_open(chat));
             shell.run_menu(target, "copy-path", None, w, cx);
-            assert!(!shell.session_menu_open(chat, cx));
+            assert!(!shell.session_menu_open(chat));
         })
         .unwrap();
 }
@@ -531,7 +520,7 @@ fn the_menu_slides_unless_motion_is_reduced(cx: &mut TestAppContext) {
     window
         .update(cx, |shell, w, cx| {
             shell.toggle_session_menu(chat, w, cx);
-            assert!(!shell.session_menu_open(chat, cx));
+            assert!(!shell.session_menu_open(chat));
             let menu = &shell.menu_slides[&chat];
             assert_eq!(menu.slide.to, 0.);
             menu.slide.freeze_elapsed(Duration::ZERO);
@@ -541,164 +530,6 @@ fn the_menu_slides_unless_motion_is_reduced(cx: &mut TestAppContext) {
         .unwrap();
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     assert!(bounds(cx, format!("session-menu-{chat}")).is_some());
-}
-
-fn set_right_panel(cx: &mut VisualTestContext, window: WindowHandle<Shell>, open: bool) {
-    window
-        .update(cx, |shell, w, cx| shell.set_right_panel_open(open, w, cx))
-        .unwrap();
-    cx.run_until_parked();
-}
-
-#[gpui::test]
-fn a_tool_of_the_bar_takes_the_menus_place_until_it_closes(cx: &mut TestAppContext) {
-    let (window, chat) = on(cx);
-    window
-        .update(cx, |shell, w, cx| {
-            shell.workspace.preferences.tool_window_bar = true;
-            shell.layout_changed(cx);
-            let rows = vec![publish_row("/work/plan.html", PAGE)];
-            finish_turn(shell, chat, rows, cx);
-            shell.toggle_session_menu(chat, w, cx);
-        })
-        .unwrap();
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    cx.run_until_parked();
-    let menu = || format!("session-menu-{chat}");
-    click(cx, format!("session-menu-outputs-header-{chat}"));
-    let before = bounds(cx, menu()).unwrap();
-
-    click(cx, "tool-bar-graph".into());
-    assert!(bounds(cx, "right-panel".into()).is_some());
-    assert!(bounds(cx, menu()).is_none());
-    window
-        .update(cx, |shell, _, cx| {
-            assert!(!shell.session_menu_open(chat, cx));
-            // Saved while the panel is open, the menu is still the chat's.
-            let project = shell.workspace.project.clone();
-            let saved = shell.workspace.saved_json();
-            let back = Workspace::restore(Some(&saved), &[(chat, project.clone())], &project);
-            assert!(back.right_panel_open && back.session_panels[&chat].menu);
-        })
-        .unwrap();
-
-    click(cx, "tool-bar-graph".into());
-    assert_eq!(bounds(cx, menu()), Some(before));
-    assert!(bounds(cx, format!("session-menu-outputs-header-{chat}")).is_some());
-    assert!(bounds(cx, "session-menu-output-0".into()).is_none());
-
-    // One that was not open does not appear.
-    click(cx, format!("session-menu-toggle-{chat}"));
-    click(cx, "tool-bar-graph".into());
-    click(cx, "tool-bar-graph".into());
-    assert!(bounds(cx, menu()).is_none());
-}
-
-#[gpui::test]
-fn the_list_icon_brings_the_menu_in_the_right_panels_place(cx: &mut TestAppContext) {
-    let (window, chat) = on(cx);
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    let menu = || format!("session-menu-{chat}");
-    for was_open in [false, true] {
-        if was_open {
-            click(cx, format!("session-menu-toggle-{chat}"));
-        }
-        set_right_panel(cx, window, true);
-        assert!(bounds(cx, menu()).is_none());
-        click(cx, format!("session-menu-toggle-{chat}"));
-        assert!(bounds(cx, menu()).is_some());
-        assert!(bounds(cx, "right-panel".into()).is_none());
-        click(cx, format!("session-menu-toggle-{chat}"));
-        assert!(bounds(cx, menu()).is_none());
-        assert!(bounds(cx, "right-panel".into()).is_none());
-    }
-}
-
-#[gpui::test]
-fn each_split_chat_gets_its_own_menu_back(cx: &mut TestAppContext) {
-    let (window, chat) = on(cx);
-    let other = window
-        .update(cx, |shell, w, cx| {
-            let summary = locked(&shell.store)
-                .unwrap()
-                .create("codex", &shell.workspace.project)
-                .unwrap();
-            let other = summary.id;
-            shell.add(summary, cx);
-            shell.workspace.split(other, SplitDir::Right);
-            shell.toggle_session_menu(chat, w, cx);
-            other
-        })
-        .unwrap();
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    cx.run_until_parked();
-    let shown = |cx: &mut VisualTestContext| {
-        [chat, other].map(|id| bounds(cx, format!("session-menu-{id}")).is_some())
-    };
-    assert_eq!(shown(cx), [true, false]);
-    set_right_panel(cx, window, true);
-    assert_eq!(shown(cx), [false, false]);
-    set_right_panel(cx, window, false);
-    assert_eq!(shown(cx), [true, false]);
-
-    click(cx, format!("session-menu-toggle-{other}"));
-    set_right_panel(cx, window, true);
-    assert_eq!(shown(cx), [false, false]);
-    set_right_panel(cx, window, false);
-    assert_eq!(shown(cx), [true, true]);
-}
-
-#[gpui::test]
-fn the_menu_slides_out_as_the_right_panel_slides_in(cx: &mut TestAppContext) {
-    let (window, chat) = on(cx);
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    click(cx, format!("session-menu-toggle-{chat}"));
-    let pane = |cx: &mut VisualTestContext| {
-        let pane = bounds(cx, format!("pane-{chat}")).unwrap();
-        pane.size.width.as_f32()
-    };
-    let with_menu = pane(cx) - MENU_WIDTH;
-    set_right_panel(cx, window, true);
-    let with_panel = pane(cx);
-    set_right_panel(cx, window, false);
-    let (least, most) = (with_menu.min(with_panel), with_menu.max(with_panel));
-
-    cx.update(|_, cx| cx.set_reduce_motion(false));
-    for open in [true, false] {
-        for step in 0..12 {
-            window
-                .update(cx, |shell, w, cx| {
-                    if step == 0 {
-                        shell.set_right_panel_open(open, w, cx);
-                    }
-                    let elapsed = Duration::from_millis(step * 15);
-                    let menu = &shell.menu_slides[&chat];
-                    assert!(menu.docked);
-                    assert_eq!(menu.slide.to, if open { 0. } else { MENU_WIDTH });
-                    menu.slide.freeze_elapsed(elapsed);
-                    (shell.right_slide.as_ref().unwrap()).freeze_elapsed(elapsed);
-                    cx.notify();
-                })
-                .unwrap();
-            cx.update(|w, cx| w.draw(cx).clear(cx));
-            let menu = window
-                .update(cx, |shell, _, _| shell.menu_slides[&chat].width)
-                .unwrap();
-            let chat = pane(cx) - menu;
-            // What closes is a little quicker than what opens.
-            assert!(
-                (least - 16. ..=most + 16.).contains(&chat),
-                "open {open}, step {step}: {chat} is not in {least}..{most}"
-            );
-        }
-        // Reduced motion ends both slides.
-        cx.update(|_, cx| cx.set_reduce_motion(true));
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-        let menu = bounds(cx, format!("session-menu-{chat}"));
-        assert_eq!(menu.is_some(), !open);
-        cx.update(|_, cx| cx.set_reduce_motion(false));
-    }
 }
 
 #[gpui::test]

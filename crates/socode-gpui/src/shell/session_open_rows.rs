@@ -1,4 +1,4 @@
-//! The side menu's rows for what is open now: the chat's browser pages and its
+//! The activity panel's rows for what is open now: the chat's browser pages and its
 //! worktree's mobile emulator. Nothing open, no section.
 use super::session_menu::{menu_row, pressable, row_tip, without_user_info};
 use super::*;
@@ -34,12 +34,21 @@ impl Shell {
         pages
     }
 
-    fn session_emulator(&self, host: i64, cx: &App) -> Option<i64> {
+    pub(super) fn session_emulator(&self, host: i64, cx: &App) -> Option<i64> {
         if self.workspace.emulator_panes.is_empty() {
             return None;
         }
         let folder = Path::new(self.session_working_copy(host, cx));
         self.emulator_pane_of(&socode_core::emulator_bridge::worktree_key(folder), cx)
+    }
+
+    /// The device an emulator shows, or its title without one.
+    pub(super) fn emulator_name(&self, pane: i64, cx: &App) -> String {
+        (self.emulator_views.get(&pane))
+            .and_then(|slot| slot.view.read(cx).device_name())
+            .or_else(|| Some(self.workspace.emulator_panes.get(&pane)?.label.clone()))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| copy::TITLE.into())
     }
 
     /// A page's title and address, as its row and the menu show them.
@@ -94,16 +103,9 @@ impl Shell {
             );
         }
         if let Some(pane) = self.session_emulator(host, cx) {
-            let view = self
-                .emulator_views
-                .get(&pane)
-                .map(|slot| slot.view.read(cx));
-            let name = view
-                .and_then(|view| view.device_name())
-                .or_else(|| Some(self.workspace.emulator_panes.get(&pane)?.label.clone()))
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| copy::TITLE.into());
-            let state = view.map_or(copy::NOT_CONNECTED, |view| view.state_text());
+            let name = self.emulator_name(pane, cx);
+            let state = (self.emulator_views.get(&pane))
+                .map_or(copy::NOT_CONNECTED, |slot| slot.view.read(cx).state_text());
             let row = menu_row(
                 ("session-menu-emulator", host as usize),
                 format!("session-menu-emulator-{host}"),
@@ -140,12 +142,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.menu_chose(host, cx);
         if self.workspace.emulator_panes.contains_key(&pane) {
             self.open_emulator_pane(pane, window, cx);
         } else if self.workspace.is_open(pane) {
             self.open_in_workspace(pane, OpenIn::default(), window, cx);
         }
+        self.menu_chose(host, cx);
     }
 
     pub(super) fn session_pages_menu(

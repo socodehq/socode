@@ -415,7 +415,7 @@ impl Shell {
             .and_then(|session| self.agent_panel_host(session, cx));
         if let Some(host) = agent {
             focus = false;
-            self.add_agent_panel_tab(host, pane, cx);
+            self.add_agent_panel_tab(host, pane);
         } else if self.workspace.tab_of(opener).is_some() {
             self.workspace.place_tab_after(pane, opener);
         } else if let Some(host) = self.workspace.panel_of(opener) {

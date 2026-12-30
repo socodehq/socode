@@ -1,4 +1,4 @@
-//! A chat's side menu: where it runs, what it produced and its changes.
+//! A chat's activity panel: where it runs, what it produced and its changes.
 use super::*;
 use crate::{
     explorer::{ENTRY_FONT_SIZE, ROW},
@@ -17,7 +17,7 @@ use std::{path::Path, sync::LazyLock, time::Instant};
 
 pub(super) const MENU_WIDTH: f32 = 264.;
 
-/// A side menu on its way in or out.
+/// An activity panel on its way in or out.
 pub(super) struct MenuSlide {
     slide: PaneSlide,
     /// It had a column of its own when the move began.
@@ -27,8 +27,8 @@ pub(super) struct MenuSlide {
 }
 
 /// Something the session produced: a document it wrote, a visual it showed at
-/// transcript row `row`, or a page it published.
-enum Output {
+/// transcript row `row`, or a page it published there.
+pub(super) enum Output {
     File {
         path: String,
         kind: &'static str,
@@ -40,9 +40,19 @@ enum Output {
     },
     Artifact {
         url: String,
+        row: usize,
         title: String,
         tooltip: String,
     },
+}
+
+impl Output {
+    pub(super) fn title(&self) -> String {
+        match self {
+            Self::File { path, .. } => project_name(path),
+            Self::Visual { title, .. } | Self::Artifact { title, .. } => title.clone(),
+        }
+    }
 }
 
 fn output_kind(path: &str) -> Option<&'static str> {
@@ -321,8 +331,8 @@ impl Shell {
         outputs.extend(
             (visuals.into_iter().rev()).map(|(id, title, row)| Output::Visual { id, row, title }),
         );
-        let mut artifacts: Vec<(String, String, String)> = Vec::new();
-        for row in rows.iter().filter(|row| row.role == "tool") {
+        let mut artifacts: Vec<(usize, (String, String, String))> = Vec::new();
+        for (at, row) in (rows.iter().enumerate()).filter(|(_, row)| row.role == "tool") {
             // The name is near the start, so other calls' long results are
             // not read on every draw.
             let named = (row.text.split_once("\"name\":\""))
@@ -338,29 +348,45 @@ impl Shell {
             else {
                 continue;
             };
-            artifacts.retain(|(url, ..)| *url != artifact.0);
-            artifacts.push(artifact);
+            artifacts.retain(|(_, (url, ..))| *url != artifact.0);
+            artifacts.push((at, artifact));
         }
-        outputs.extend((artifacts.into_iter().rev()).map(|(url, title, tooltip)| {
-            Output::Artifact {
+        outputs.extend(
+            (artifacts.into_iter().rev()).map(|(row, (url, title, tooltip))| Output::Artifact {
                 url,
+                row,
                 title,
                 tooltip,
-            }
-        }));
+            }),
+        );
         outputs
+    }
+
+    /// The output the chat made last.
+    pub(super) fn newest_output(&self, host: i64, cx: &App) -> Option<Output> {
+        let view = self.sessions.get(&host)?;
+        let rows = view.read(cx).transcript.read(cx).history_rows();
+        let made = |output: &Output| match output {
+            Output::File { path, .. } => {
+                let name = project_name(path);
+                (rows.iter()).rposition(|row| row.role == "tool" && row.text.contains(&name))
+            }
+            Output::Visual { row, .. } | Output::Artifact { row, .. } => Some(*row),
+        };
+        // Of two made at once, the one listed first.
+        (self.menu_outputs(host, cx).into_iter().rev()).max_by_key(made)
     }
 }
 
 // ---- What a row does ----
 
 impl Shell {
-    /// Never while the app's right panel has the menus' place; what is saved
-    /// stays, so the menu is back once that closes.
-    pub(super) fn session_menu_open(&self, host: i64, cx: &App) -> bool {
+    /// Never while the side panel has its place; `SessionPanel::menu` stays, so
+    /// it is back once that closes.
+    pub(super) fn session_menu_open(&self, host: i64) -> bool {
         self.session_panel_on()
             && (self.workspace.session_panels.get(&host)).is_some_and(|panel| panel.menu)
-            && !self.right_panel_replaces_menus(cx)
+            && !self.side_shown(host)
     }
 
     pub(super) fn toggle_session_menu(
@@ -369,24 +395,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.right_panel_replaces_menus(cx) {
+        if self.side_shown(host) {
             self.workspace.session_panels.entry(host).or_default().menu = true;
-            self.set_right_panel_open(false, window, cx);
+            self.close_side(host, window, cx);
             return;
         }
-        let panel = self.workspace.session_panels.get(&host);
-        let open = !panel.is_some_and(|panel| panel.menu);
+        let open = !self.session_menu_open(host);
         self.set_session_menu(host, open, cx);
     }
 
     fn set_session_menu(&mut self, host: i64, open: bool, cx: &mut Context<Self>) {
-        let was_docked = self.menu_docked(host, cx);
+        let docked = self.menu_docked(host);
         self.workspace.session_panels.entry(host).or_default().menu = open;
-        let docked = if open {
-            self.menu_docked(host, cx)
-        } else {
-            was_docked
-        };
         self.slide_menu(host, open, docked, cx);
         self.persist(cx);
         cx.notify();
@@ -413,36 +433,7 @@ impl Shell {
         self.menu_slides.insert(host, menu);
     }
 
-    /// The side menus on screen, and whether each has a column of its own.
-    pub(super) fn menus_shown(&self, cx: &App) -> Vec<(i64, bool)> {
-        let leaves = (self.workspace.active_tab()).map(|tab| self.workspace.layout(tab).leaf_ids());
-        (leaves.unwrap_or_default().into_iter())
-            .filter(|host| self.session_menu_open(*host, cx))
-            .map(|host| (host, self.menu_docked(host, cx)))
-            .collect()
-    }
-
-    /// The app's right panel just opened or closed: the menus that were there
-    /// `before` make room for it, or come back.
-    pub(super) fn swap_menus(&mut self, before: Vec<(i64, bool)>, cx: &App) {
-        if !self.workspace.right_panel_open
-            && let Some(mut panes) = self.pane_bounds.get()
-        {
-            // Whether a menu fits is a matter of the room the panel leaves.
-            panes.size.width += px(self.right_drawn);
-            self.pane_bounds.set(Some(panes));
-        }
-        let now = self.menus_shown(cx);
-        if now.is_empty() == before.is_empty() {
-            return;
-        }
-        let open = before.is_empty();
-        for (host, docked) in if open { now } else { before } {
-            self.slide_menu(host, open, docked, cx);
-        }
-    }
-
-    /// Moves the sliding side menus on for this frame.
+    /// Moves the sliding activity panels on for this frame.
     pub(super) fn advance_menu_slides(&mut self, window: &mut Window) {
         let now = Instant::now();
         self.menu_slides.retain(|_, menu| {
@@ -455,10 +446,10 @@ impl Shell {
         }
     }
 
-    /// A row was chosen: a menu lying over the chat and its panel gets out
-    /// of the way of what the row opens.
+    /// A row was chosen: an activity panel lying over the chat gets out of the
+    /// way, unless the side panel has just taken its place.
     pub(super) fn menu_chose(&mut self, host: i64, cx: &mut Context<Self>) {
-        if self.session_menu_open(host, cx) && !self.menu_docked(host, cx) {
+        if self.session_menu_open(host) && !self.menu_docked(host) {
             self.set_session_menu(host, false, cx);
         }
     }
@@ -471,7 +462,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let cwd = self.session_working_copy(host, cx).to_owned();
-        self.menu_chose(host, cx);
         self.focus_pane(host, window, cx);
         self.open_review_tab(ReviewTab::File { cwd, path }, OpenIn::default(), window, cx);
     }
@@ -486,7 +476,7 @@ impl Shell {
     ) {
         self.menu_chose(host, cx);
         self.focus_pane(host, window, cx);
-        self.uncover_chat(host, cx);
+        self.uncover_chat(host);
         self.focus_panel(window, cx);
         if let Some(view) = self.sessions.get(&host) {
             let transcript = view.read(cx).transcript.clone();
@@ -510,7 +500,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.menu_chose(host, cx);
         let pane = self.create_browser_pane(host, url);
         self.workspace.add_to_panel(host, pane, true);
         self.open_panel_tab(pane, window, cx);
@@ -614,24 +603,6 @@ impl Shell {
 // ---- Drawing ----
 
 impl Shell {
-    /// The group strip's toggle for the chat `visible`.
-    pub(super) fn session_menu_button(
-        &self,
-        visible: i64,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::Stateful<gpui::Div>> {
-        (self.session_panel_on() && visible > 0 && self.session_summaries.contains_key(&visible))
-            .then(|| {
-                icon_button("session-menu-toggle", "Session Menu", "list-bullet")
-                    .debug_selector(move || format!("session-menu-toggle-{visible}"))
-                    .when(self.session_menu_open(visible, cx), |d| d.bg(content(0.07)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.toggle_session_menu(visible, window, cx)
-                    }))
-            })
-    }
-
     /// Draws no surface of its own: docked it is part of the pane, else it
     /// sits on the card around it.
     pub(super) fn session_menu(
@@ -653,7 +624,7 @@ impl Shell {
             .id(("session-menu", host as usize))
             .debug_selector(move || format!("session-menu-{host}"))
             .role(Role::Region)
-            .aria_label("Session menu")
+            .aria_label("Activity panel")
             .size_full()
             .min_h_0()
             .overflow_y_scroll()
@@ -822,6 +793,20 @@ impl Shell {
         section(host, "environment", section_label("Environment"), rows)
     }
 
+    pub(super) fn open_output(
+        &mut self,
+        host: i64,
+        output: Output,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match output {
+            Output::File { path, .. } => self.open_menu_file(host, path, window, cx),
+            Output::Visual { id, row, .. } => self.reveal_menu_visual(host, &id, row, window, cx),
+            Output::Artifact { url, .. } => self.open_menu_url(host, url, window, cx),
+        }
+    }
+
     fn menu_output_section(&self, host: i64, cx: &mut Context<Self>) -> Option<AnyElement> {
         let outputs = self.menu_outputs(host, cx);
         if outputs.is_empty() {
@@ -869,6 +854,7 @@ impl Shell {
                     url,
                     title,
                     tooltip,
+                    ..
                 } => pressable(
                     menu_row(id, selector, icon("internet", 16.), title.clone()),
                     format!("Open {title}"),
@@ -888,4 +874,4 @@ impl Shell {
 
 #[cfg(test)]
 #[path = "session_menu_tests.rs"]
-mod tests;
+pub(super) mod tests;

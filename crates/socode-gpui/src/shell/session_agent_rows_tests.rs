@@ -56,7 +56,7 @@ fn on(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64) {
     (window, chat)
 }
 
-/// As `on`, with the chat's side menu open.
+/// As `on`, with the chat's activity panel open.
 fn with_menu(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64) {
     let (window, chat) = on(cx);
     window
@@ -248,9 +248,9 @@ fn the_index_opens_in_the_chats_panel_and_nothing_is_written(cx: &mut TestAppCon
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     click(cx, format!("session-menu-memory-{chat}"));
     window
-        .update(cx, |shell, _, cx| {
+        .update(cx, |shell, _, _| {
             assert_opened(shell, chat, &memory.join("MEMORY.md"));
-            assert!(shell.session_menu_open(chat, cx));
+            assert!(!shell.session_menu_open(chat));
         })
         .unwrap();
     assert_eq!(contents(&memory), before);
@@ -380,9 +380,9 @@ fn the_switch_leaves_the_side_menu_open(cx: &mut TestAppContext) {
     let view = conversation(window, chat, cx);
     let stays = |docked: bool, cx: &mut VisualTestContext| {
         window
-            .update(cx, |shell, _, cx| {
-                assert!(shell.session_menu_open(chat, cx));
-                assert_eq!(shell.menu_docked(chat, cx), docked);
+            .update(cx, |shell, _, _| {
+                assert!(shell.session_menu_open(chat));
+                assert_eq!(shell.menu_docked(chat), docked);
                 assert!(!shell.menu_open(&MenuTarget::SessionRemote(chat)));
             })
             .unwrap();
@@ -398,13 +398,7 @@ fn the_switch_leaves_the_side_menu_open(cx: &mut TestAppContext) {
     assert_eq!(state(&view, cx), RemoteControlState::Off);
     stays(true, cx);
 
-    window
-        .update(cx, |shell, w, cx| {
-            shell.new_browser_pane(Some("about:blank".into()), w, cx)
-        })
-        .unwrap();
-    cx.run_until_parked();
-    cx.simulate_resize(size(px(900.), px(700.)));
+    cx.simulate_resize(size(px(860.), px(700.)));
     cx.run_until_parked();
     cx.refresh().unwrap();
     click(cx, switch.clone());

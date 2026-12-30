@@ -1,4 +1,4 @@
-//! Made-up totals and pull requests for pictures of the side menu:
+//! Made-up totals and pull requests for pictures of the activity panel:
 //! `SOCODE_MENU_FIXTURE` in a `selftest` build. Nothing is asked of `git` or
 //! `gh`, and a merge is refused.
 use super::session_changes::ChangesHost;

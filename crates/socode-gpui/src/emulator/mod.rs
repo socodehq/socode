@@ -345,7 +345,7 @@ impl EmulatorView {
             .unwrap_or_else(|| copy::TITLE.into())
     }
 
-    /// What the device is doing, for the side menu's row.
+    /// What the device is doing, for the activity panel's row.
     pub(crate) fn state_text(&self) -> &'static str {
         match (self.busy, self.session.as_ref().map(|s| s.state)) {
             (Some(Busy::ShuttingDown), _) => copy::SHUTTING_DOWN,

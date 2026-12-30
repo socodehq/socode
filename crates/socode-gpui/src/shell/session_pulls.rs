@@ -1,4 +1,4 @@
-//! What the side menu's Changes section does to pull requests: Create PR,
+//! What the activity panel's Changes section does to pull requests: Create PR,
 //! through the app's own dialog, and Merge, after a confirmation.
 use super::session_changes::{ChangesHost, Reading, unless_testing};
 use super::*;

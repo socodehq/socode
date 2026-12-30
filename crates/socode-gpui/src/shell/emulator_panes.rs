@@ -421,7 +421,7 @@ impl Shell {
                 if placement == EmulatorPlacement::Pane {
                     match session.and_then(|id| self.agent_panel_host(id, cx)) {
                         Some(host) => {
-                            self.add_agent_panel_tab(host, pane, cx);
+                            self.add_agent_panel_tab(host, pane);
                         }
                         None => self.place_emulator_pane(pane, false, cx),
                     }
