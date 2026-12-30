@@ -388,6 +388,9 @@ pub(crate) struct Workspace {
     /// variables, an environment file, a virtual environment, commands.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub project_terminal_setups: HashMap<String, socode_core::terminal_setup::TerminalSetup>,
+    /// Projects whose new chats start in a new worktree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_new_worktree: Vec<String>,
     /// Each project's run configurations, last run and test runner
     /// (`project_path -> runs`); resolved per checkout when something runs.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -825,6 +828,7 @@ impl Default for Workspace {
             session_filters: Default::default(),
             project_appearance: Default::default(),
             project_terminal_setups: Default::default(),
+            project_new_worktree: Vec::new(),
             project_runs: Default::default(),
             project_code_settings: Default::default(),
             browser_isolated_projects: Default::default(),
@@ -842,6 +846,19 @@ impl Default for Workspace {
     }
 }
 impl Workspace {
+    /// Whether the project's new chats start in a new worktree.
+    pub fn starts_in_worktree(&self, project: &str) -> bool {
+        let key = socode_core::files::path_key(project);
+        (self.project_new_worktree.iter()).any(|known| socode_core::files::path_key(known) == key)
+    }
+    pub fn set_starts_in_worktree(&mut self, project: &str, on: bool) {
+        let key = socode_core::files::path_key(project);
+        self.project_new_worktree
+            .retain(|known| socode_core::files::path_key(known) != key);
+        if on {
+            self.project_new_worktree.push(project.to_owned());
+        }
+    }
     /// Lists the Chats folder as the first project. It is never archived,
     /// pinned or grouped: the rail draws it above every section.
     pub(crate) fn set_chats(&mut self, folder: String) {
@@ -1327,6 +1344,9 @@ impl Workspace {
             *setup = std::mem::take(setup).normalized();
             !project.trim().is_empty() && !setup.is_empty()
         });
+        state
+            .project_new_worktree
+            .retain(|project| !project.trim().is_empty());
         state.migrate_actions();
         state.project_runs.retain(|project, runs| {
             *runs = std::mem::take(runs).normalized();
@@ -4081,6 +4101,24 @@ mod tests {
         // Nothing is written for a workspace without setups.
         let plain = serde_json::to_string(&Workspace::default()).unwrap();
         assert!(!plain.contains("project_terminal_setups"));
+    }
+
+    #[test]
+    fn a_projects_new_worktree_default_round_trips() {
+        let mut state = Workspace::default();
+        state.add_project("/p");
+        assert!(!state.starts_in_worktree("/p"));
+        state.set_starts_in_worktree("/p", true);
+        state.set_starts_in_worktree("/p/", true);
+        state.project_new_worktree.push(" ".into());
+        let saved = state.saved_json();
+        let mut restored = Workspace::restore(Some(&saved), &[(1, "/p".into())], "/p");
+        assert_eq!(restored.project_new_worktree, ["/p/"]);
+        assert!(restored.starts_in_worktree("/p"));
+        assert!(!restored.starts_in_worktree("/other"));
+        restored.set_starts_in_worktree("/p", false);
+        // Nothing is written while no project asks for it.
+        assert!(!restored.saved_json().contains("project_new_worktree"));
     }
 
     #[test]

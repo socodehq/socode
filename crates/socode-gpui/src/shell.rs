@@ -4366,7 +4366,8 @@ impl Shell {
             self.explicit_choice(kind),
             &self.workspace.project,
             cx,
-        );
+        )
+        .in_new_worktree(self.workspace.starts_in_worktree(&self.workspace.project));
         let navigation_revision = self.navigation_revision;
         let target = self.workspace.active;
         let store = self.store.clone();
@@ -5620,7 +5621,9 @@ impl Shell {
         }
         let navigation_revision = self.navigation_revision;
         let resumed = resume.as_ref().map(|resume| resume.id.clone());
-        let defaults = session_loading::NewSessionDefaults::read(choice, &cwd, cx).resuming(resume);
+        let defaults = session_loading::NewSessionDefaults::read(choice, &cwd, cx)
+            .in_new_worktree(self.workspace.starts_in_worktree(&cwd))
+            .resuming(resume);
         let work = cx.background_executor().spawn({
             let cwd = cwd.clone();
             let worktree_cwd = copy.as_ref().map(|f| f.path.clone());

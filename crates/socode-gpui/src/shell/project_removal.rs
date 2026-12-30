@@ -121,6 +121,7 @@ impl Shell {
         self.workspace.project_rail_assignments.remove(path);
         self.workspace.project_appearance.remove(path);
         self.set_project_terminal_setup(path, None, cx);
+        self.workspace.set_starts_in_worktree(path, false);
         self.save_project_runs(path, Default::default(), cx);
         self.workspace.project_focus.remove(path);
         self.workspace.collapsed.remove(path);
