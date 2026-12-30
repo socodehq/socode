@@ -56,18 +56,18 @@ pub(crate) fn owning_root<'a>(roots: &'a [String], path: &str) -> Option<&'a Str
         .max_by_key(|root| root.len())
 }
 
-/// "☐ All open projects": the checkbox both panels show.
-pub(crate) fn toggle(id: &'static str, on: bool, count: usize) -> Stateful<gpui::Div> {
-    let label: SharedString = if count > 1 {
-        format!("All open projects ({count})").into()
-    } else {
-        "All open projects".into()
-    };
+/// Shared checkbox + clickable label used by "All open projects" and "File mask:".
+pub(crate) fn checkbox_toggle(
+    id: &'static str,
+    aria: &'static str,
+    label: impl Into<SharedString>,
+    on: bool,
+) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_owned())
         .role(Role::CheckBox)
-        .aria_label("All open projects")
+        .aria_label(aria)
         .aria_selected(on)
         .flex_shrink_0()
         .min_w_0()
@@ -85,7 +85,17 @@ pub(crate) fn toggle(id: &'static str, on: bool, count: usize) -> Stateful<gpui:
                 crate::commit_form::Check::None
             },
         ))
-        .child(div().min_w_0().truncate().child(label))
+        .child(div().min_w_0().truncate().child(label.into()))
+}
+
+/// "☐ All open projects": the checkbox both panels show.
+pub(crate) fn toggle(id: &'static str, on: bool, count: usize) -> Stateful<gpui::Div> {
+    let label: SharedString = if count > 1 {
+        format!("All open projects ({count})").into()
+    } else {
+        "All open projects".into()
+    };
+    checkbox_toggle(id, "All open projects", label, on)
 }
 
 #[cfg(test)]

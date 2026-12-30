@@ -320,6 +320,7 @@ struct ContentFlags {
 pub(crate) struct Everywhere {
     pub(crate) input: Entity<Input>,
     include: Entity<Input>,
+    pub(crate) mask: Entity<Input>,
     cwd: String,
     store: Database,
     summaries: Vec<Session>,
@@ -332,8 +333,12 @@ pub(crate) struct Everywhere {
 
     tab: Tab,
     flags: ContentFlags,
-    /// Selected language ids in `languages::LANGUAGES` order; empty means all.
-    languages: Vec<String>,
+    /// Whether the File mask checkbox is ticked; the text in `mask` is the
+    /// sole source of truth for which patterns apply.
+    mask_on: bool,
+    /// Guard while updating `mask` from code so `input::Changed` does not
+    /// trigger a second search or loop.
+    setting_mask: bool,
     /// Languages present in the searched projects, most files first.
     language_counts: Vec<(&'static Language, usize)>,
     language_anchor: AnchorSlot,
@@ -453,6 +458,11 @@ impl Everywhere {
             field.set_font_size(12.);
             field
         });
+        let mask = cx.new(|cx| {
+            let mut field = Input::field("File mask", "*.rs, *.ts", content(0.32), cx);
+            field.set_font_size(12.);
+            field
+        });
         let subscriptions = vec![
             cx.observe_global::<crate::open_projects::OpenProjects>(|this: &mut Self, cx| {
                 if this.all_projects {
@@ -471,11 +481,24 @@ impl Everywhere {
                     this.refresh(cx);
                 }
             }),
+            cx.subscribe(&mask, |this, _, _: &input::Changed, cx| {
+                if this.setting_mask {
+                    return;
+                }
+                if !this.mask_on && !this.mask.read(cx).content.trim().is_empty() {
+                    this.mask_on = true;
+                }
+                this.sync_language_menu(cx);
+                if this.effective(cx).0 == Tab::Content {
+                    this.refresh(cx);
+                }
+            }),
         ];
         let index = fast::cached_index(&sources.cwd, sources.include_ignored);
         let mut this = Self {
             input,
             include,
+            mask,
             cwd: sources.cwd,
             store: sources.store,
             summaries: sources.summaries,
@@ -487,7 +510,8 @@ impl Everywhere {
             include_ignored: sources.include_ignored,
             tab,
             flags: ContentFlags::default(),
-            languages: Vec::new(),
+            mask_on: false,
+            setting_mask: false,
             language_counts: Vec::new(),
             language_anchor: AnchorSlot::default(),
             language_menu_surface: AnchorSlot::default(),
@@ -546,31 +570,62 @@ impl Everywhere {
         self.sync_language_menu(cx);
     }
 
-    fn language_menu_items(&self) -> Vec<MenuItem> {
+    /// Active file mask when the checkbox is ticked and the field is non-blank.
+    fn active_mask(&self, cx: &App) -> Option<String> {
+        if !self.mask_on {
+            return None;
+        }
+        let text = self.mask.read(cx).content.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
+    fn set_mask_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.setting_mask = true;
+        self.mask.update(cx, |input, cx| input.set_text(text, cx));
+        self.setting_mask = false;
+    }
+
+    fn toggle_mask(&mut self, cx: &mut Context<Self>) {
+        self.mask_on = !self.mask_on;
+        self.sync_language_menu(cx);
+        if self.effective(cx).0 == Tab::Content {
+            self.refresh(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn language_menu_items(&self, cx: &App) -> Vec<MenuItem> {
+        let active = self.active_mask(cx);
         let mut items = vec![
-            MenuAction::new("all", "All languages")
-                .checked(self.languages.is_empty())
+            MenuAction::new("all", "All files")
+                .checked(active.is_none())
                 .keep_open()
                 .into(),
         ];
-        // Found languages first (most files first), then any ticked language
-        // with no files in the currently searched projects (count 0).
+        // Found languages first (most files first), then any language currently
+        // ticked by the mask that has no files in the searched projects (count 0).
         let mut rows: Vec<(&'static Language, usize)> = self.language_counts.clone();
-        for id in &self.languages {
-            if let Some(language) = languages::by_id(id)
-                && !rows.iter().any(|(existing, _)| existing.id == language.id)
-            {
-                rows.push((language, 0));
+        if let Some(mask) = active.as_deref() {
+            for language in languages::LANGUAGES {
+                if languages::language_in_mask(language, mask)
+                    && !rows.iter().any(|(existing, _)| existing.id == language.id)
+                {
+                    rows.push((language, 0));
+                }
             }
         }
         if !rows.is_empty() {
             items.push(MenuItem::Separator);
             for (language, count) in rows {
+                let checked = active
+                    .as_deref()
+                    .is_some_and(|mask| languages::language_in_mask(language, mask));
                 items.push(
                     MenuAction::new(language.id, language.label)
                         .file_icon(language.sample_file)
                         .value(count.to_string())
-                        .checked(self.languages.iter().any(|id| id == language.id))
+                        .checked(checked)
                         .keep_open()
                         .into(),
                 );
@@ -583,7 +638,7 @@ impl Everywhere {
 
     fn sync_language_menu(&self, cx: &mut Context<Self>) {
         if let Some((menu, _)) = &self.language_menu {
-            let items = self.language_menu_items();
+            let items = self.language_menu_items(cx);
             menu.update(cx, |menu, cx| menu.replace_items(items, cx));
         }
     }
@@ -612,7 +667,7 @@ impl Everywhere {
             });
             return;
         }
-        let items = self.language_menu_items();
+        let items = self.language_menu_items(cx);
         let menu = cx.new(|cx| Menu::new("Languages", items, window, cx).style(MenuStyle::Filter));
         let sub = cx.subscribe_in(
             &menu,
@@ -630,34 +685,35 @@ impl Everywhere {
 
     fn pick_language(&mut self, id: &str, cx: &mut Context<Self>) {
         if id == "all" {
-            if self.languages.is_empty() {
+            if self.mask.read(cx).content.is_empty() && !self.mask_on {
                 return;
             }
-            self.languages.clear();
-        } else if languages::by_id(id).is_some() {
-            if self.languages.iter().any(|known| known == id) {
-                self.languages.retain(|known| known != id);
-            } else {
-                self.languages = languages::ordered_ids(
-                    self.languages
-                        .iter()
-                        .map(String::as_str)
-                        .chain(std::iter::once(id)),
-                );
+            let was_active = self.active_mask(cx).is_some();
+            if !self.mask.read(cx).content.is_empty() {
+                self.set_mask_text(String::new(), cx);
             }
-        } else {
+            self.sync_language_menu(cx);
+            if was_active {
+                self.refresh(cx);
+            } else {
+                cx.notify();
+            }
             return;
         }
+        let Some(language) = languages::by_id(id) else {
+            return;
+        };
+        let current = self.mask.read(cx).content.to_string();
+        let ticked = self.mask_on && languages::language_in_mask(language, &current);
+        let next = if ticked {
+            languages::remove_language_from_mask(language, &current)
+        } else {
+            self.mask_on = true;
+            languages::add_language_to_mask(language, &current)
+        };
+        self.set_mask_text(next, cx);
         self.sync_language_menu(cx);
         self.refresh(cx);
-    }
-
-    fn language_tooltip_text(&self) -> String {
-        if self.languages.is_empty() {
-            "Filter by language".to_owned()
-        } else {
-            languages::patterns_for_ids(&self.languages)
-        }
     }
 
     /// Reads the project's files into memory while the query is typed, so
@@ -802,7 +858,10 @@ impl Everywhere {
         if self.tab == tab && self.effective(cx).0 == was_effective {
             return;
         }
-        if self.close_language_menu(cx) || self.include.focus_handle(cx).is_focused(window) {
+        if self.close_language_menu(cx)
+            || self.include.focus_handle(cx).is_focused(window)
+            || self.mask.focus_handle(cx).is_focused(window)
+        {
             window.focus(&self.input.focus_handle(cx), cx);
         }
         self.tab = tab;
@@ -981,11 +1040,9 @@ impl Everywhere {
             regex: self.flags.regex,
             include: (!include.is_empty()).then_some(include),
             exclude: None,
-            languages: if tab == Tab::Content {
-                self.languages.clone()
-            } else {
-                Vec::new()
-            },
+            mask: (tab == Tab::Content)
+                .then(|| self.active_mask(cx))
+                .flatten(),
             search_id: String::new(),
             include_ignored: self.include_ignored,
         }
@@ -1610,16 +1667,12 @@ impl Everywhere {
         self.pick(ix, cx)
     }
     #[cfg(test)]
-    pub(crate) fn selected_languages(&self) -> &[String] {
-        &self.languages
+    pub(crate) fn mask_enabled(&self) -> bool {
+        self.mask_on
     }
     #[cfg(test)]
-    pub(crate) fn language_button_label(&self) -> String {
-        languages::summary_label(&self.languages)
-    }
-    #[cfg(test)]
-    pub(crate) fn language_tooltip(&self) -> String {
-        self.language_tooltip_text()
+    pub(crate) fn mask_text(&self, cx: &App) -> String {
+        self.mask.read(cx).content.to_string()
     }
     #[cfg(test)]
     pub(crate) fn language_menu(&self) -> Option<&Entity<Menu>> {
@@ -1635,7 +1688,7 @@ impl Everywhere {
     #[cfg(test)]
     pub(crate) fn empty_message_text(&self, cx: &App) -> String {
         let (tab, query) = self.effective(cx);
-        self.empty_text(tab, &query)
+        self.empty_text(tab, &query, cx)
     }
 }
 
@@ -2018,7 +2071,7 @@ impl Everywhere {
             .into_any_element()
     }
 
-    fn empty_text(&self, tab: Tab, query: &str) -> String {
+    fn empty_text(&self, tab: Tab, query: &str, cx: &App) -> String {
         if let Some(error) = match tab {
             Tab::Content => self.content_error.clone(),
             Tab::Agents => self.agent_error.clone(),
@@ -2031,27 +2084,27 @@ impl Everywhere {
         {
             return hint.into();
         }
+        let mask = (tab == Tab::Content)
+            .then(|| self.active_mask(cx))
+            .flatten()
+            .map(|m| short_mask(&m));
         if query.is_empty() {
             return match tab {
                 Tab::All => "Type to search files, code, agents, projects and actions".into(),
                 Tab::Files if self.index.is_none() => "Indexing project files…".into(),
                 Tab::Files => "No recent files — type to search by name".into(),
-                Tab::Content if !self.languages.is_empty() => format!(
-                    "Type to search in {}",
-                    languages::names_list(&self.languages)
-                ),
-                Tab::Content => "Type to search inside the files".into(),
+                Tab::Content => match mask {
+                    Some(mask) => format!("Type to search in files matching {mask}"),
+                    None => "Type to search inside the files".into(),
+                },
                 Tab::Symbols => "Type to search symbols".into(),
                 Tab::Agents => "No conversations yet".into(),
                 Tab::Projects => "No projects yet".into(),
                 Tab::Actions => "No actions".into(),
             };
         }
-        if tab == Tab::Content && !self.languages.is_empty() {
-            return format!(
-                "No results for “{query}” in {}",
-                languages::names_list(&self.languages)
-            );
+        if let Some(mask) = mask {
+            return format!("No results for “{query}” in files matching {mask}");
         }
         format!("No results for “{query}”")
     }
@@ -2236,66 +2289,74 @@ impl Everywhere {
                     .child(icon("folder", 12.).text_color(content(0.4)))
                     .child(div().flex_1().min_w_0().child(self.include.clone())),
             )
-            .child(self.language_button(cx))
+            .child(self.file_mask_toggle(cx))
+            .child(self.file_mask_field(cx))
             .into_any_element()
     }
 
-    fn language_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let filtering = !self.languages.is_empty();
+    fn file_mask_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+        crate::open_projects::checkbox_toggle(
+            "everywhere-mask-toggle",
+            "File mask",
+            "File mask:",
+            self.mask_on,
+        )
+        .ml(px(6.))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_mask(cx)))
+        .into_any_element()
+    }
+
+    fn file_mask_field(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.language_menu.is_some();
-        let label = languages::summary_label(&self.languages);
-        let tooltip_text = self.language_tooltip_text();
         div()
-            .id("everywhere-languages")
-            .debug_selector(|| "everywhere-languages".into())
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .aria_expanded(open)
-            .relative()
-            .ml(px(2.))
-            .flex_shrink_0()
-            .cursor_pointer()
+            .id("everywhere-mask-box")
+            .debug_selector(|| "everywhere-mask-box".into())
+            .w(px(170.))
+            .flex_shrink(1.)
+            .min_w_0()
             .h(px(26.))
-            .px(px(9.))
+            .pl(px(8.))
+            .pr(px(3.))
             .flex()
             .items_center()
-            .gap(px(5.))
+            .gap(px(4.))
             .rounded(px(7.))
+            .bg(content(if self.mask_on { 0.04 } else { 0.025 }))
             .border_1()
-            .border_color(if filtering {
-                accent_color().opacity(0.45)
-            } else {
-                content(0.07)
-            })
-            .bg(if filtering {
-                accent_color().opacity(0.14)
-            } else {
-                content(0.04)
-            })
-            .hover(|s| {
-                s.bg(if filtering {
-                    accent_color().opacity(0.2)
-                } else {
-                    content(0.07)
-                })
-            })
-            .text_size(px(12.))
-            .text_color(if filtering {
-                accent_color()
-            } else {
-                content(0.65)
-            })
-            .whitespace_nowrap()
-            .when(!open, |d| d.tooltip(tip(tooltip_text)))
-            .child(self.language_anchor.probe())
-            .child(label)
-            .child(icon("chevron-down", 12.).text_color(if filtering {
-                accent_color()
-            } else {
-                content(0.45)
-            }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_language_menu(window, cx)))
+            .border_color(content(if self.mask_on { 0.07 } else { 0.05 }))
+            .child(
+                div()
+                    .debug_selector(|| "everywhere-mask-field".into())
+                    .flex_1()
+                    .min_w_0()
+                    .when(!self.mask_on, |d| d.opacity(0.5))
+                    .child(self.mask.clone()),
+            )
+            .child(
+                div()
+                    .id("everywhere-mask-chevron")
+                    .debug_selector(|| "everywhere-mask-chevron".into())
+                    .role(Role::Button)
+                    .aria_label("Choose languages")
+                    .aria_expanded(open)
+                    .relative()
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .size(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .hover(|s| s.bg(content(0.07)))
+                    .when(!open, |d| d.tooltip(tip("Choose languages")))
+                    .child(self.language_anchor.probe())
+                    .child(icon("chevron-down", 12.).text_color(content(0.55)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_language_menu(window, cx)),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -2507,7 +2568,10 @@ impl Render for Everywhere {
                 }
             }))
             .on_action(cx.listener(|this, _: &crate::shell::DismissMenu, _, cx| {
-                if !this.input.read(cx).is_composing() {
+                if !this.input.read(cx).is_composing()
+                    && !this.include.read(cx).is_composing()
+                    && !this.mask.read(cx).is_composing()
+                {
                     cx.emit(Event::Close);
                 }
                 cx.stop_propagation();
@@ -2586,7 +2650,7 @@ impl Render for Everywhere {
                             .track_scroll(&self.scroll)
                             .children(list)
                             .when(count == 0 && !loading, |d| {
-                                d.child(empty_message(self.empty_text(tab, &query)))
+                                d.child(empty_message(self.empty_text(tab, &query, cx)))
                             }),
                     )
                     .children(preview),
@@ -2659,6 +2723,19 @@ impl Render for Everywhere {
                 d.children(self.language_menu_popover(cx))
             })
     }
+}
+
+fn short_mask(mask: &str) -> String {
+    const MAX: usize = 48;
+    let mask = mask.trim();
+    if mask.chars().count() <= MAX {
+        return mask.to_owned();
+    }
+    let head: String = mask.chars().take(MAX - 1).collect();
+    format!(
+        "{}…",
+        head.trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == ';')
+    )
 }
 
 /// The modal's width for the viewport: wide enough for the preview when it

@@ -277,7 +277,7 @@ impl ReplaceInFilesDialog {
             } else {
                 None
             },
-            languages: Vec::new(),
+            mask: None,
             search_id: String::new(),
             include_ignored: false,
         }
