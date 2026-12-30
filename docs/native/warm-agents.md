@@ -39,8 +39,9 @@ only what it read when it started ([sessions](tab-groups.md)).
 These still start a new process, because only a launch sets them: read-only
 access (it narrows the tools), full access (it allows bypassing
 permissions), going from no effort level to one or back (ultrathink counts
-as none: it only prefixes the prompt), always-on thinking, hooks, Claude in
-Chrome, the account, the folder, and SOCode's tools for the conversation.
+as none: it only prefixes the prompt), always-on thinking, the
+[auto-compact size](context-window.md), hooks, Claude in Chrome, the account,
+the folder, and SOCode's tools for the conversation.
 
 If Claude Code turns a change down or does not answer it within 4 seconds,
 the warm process is stopped and the turn starts a fresh one with the new

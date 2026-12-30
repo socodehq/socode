@@ -302,7 +302,8 @@ lists reported, as saved (a running turn counts once it has finished).
 runs (in conversations from before SOCode saved turn receipts, the user's
 prompts). Numbers no turn reported are 0; `model` is the last turn's;
 `contextUsed` and `contextWindow` are the context window's use at the last
-turn, when the provider said. SOCode keeps no cost yet, so `costUsd` is left
+turn, when the provider said; `contextWindow` is the model's window, not the
+size the chat auto-compacts at. SOCode keeps no cost yet, so `costUsd` is left
 out. An unknown or hidden session fails with `not_found`.
 
 `agents.limits` gives the plan limits SOCode's usage view shows (Claude,

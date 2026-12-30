@@ -122,6 +122,13 @@ An agent that answered keeps running so the next message starts at once.
 stay ready and for how long; changing a Claude Code session's model, effort,
 Fast mode or plan mode keeps its agent. See [Warm agents](warm-agents.md).
 
+## Context window
+
+Click the gauge under the message box for what fills the context, how much is
+left until the agent compacts it, and **Compact session**. For Claude Code,
+**Auto-compact at** sets the limit of this chat, and the gauge is measured
+against it. See [Context window](context-window.md).
+
 ## Sleeping projects
 
 Right-click a project, or a rail group's header, and choose **Sleep** to stop
