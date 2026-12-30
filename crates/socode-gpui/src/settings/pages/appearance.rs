@@ -324,7 +324,11 @@ impl SettingsView {
                 Some("tool-windows"),
                 false,
                 "Tool windows",
-                Some("Where Explorer, History, Worktrees, Changes and the other project tools open from: tabs in the title bar, or a bar of icons along the window's right edge with the terminal at its foot. Right-click the bar to choose its icons.".into()),
+                Some(if p.session_side_panel {
+                    "Has no effect while Settings, Chat, \"Open in a side panel\" is on: Explorer, History, Worktrees, Changes and the other project tools open from the side panel then. Your choice is kept for when it is off.".into()
+                } else {
+                    "Where Explorer, History, Worktrees, Changes and the other project tools open from: tabs in the title bar, or a bar of icons along the window's right edge with the terminal at its foot. Right-click the bar to choose its icons.".into()
+                }),
                 vec![self.segmented(
                     "tool-windows",
                     "Tool windows",

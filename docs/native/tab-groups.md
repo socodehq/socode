@@ -209,7 +209,37 @@ is drawn, and only on change (`scripts/perf/README.md`, `SOCODE_PERF_DETACH`).
 
 With **Settings → Chat → Open in a side panel** on (`session_side_panel`, off
 by default) a chat's pane splits in two: the chat on the left and, on the
-right, a panel with tabs of its own. Without the setting nothing here applies.
+right, one place for two things, its side panel with tabs of its own or its
+activity panel. Without the setting nothing here applies.
+
+- **Two buttons, one place** (`shell/side_panel.rs`). At the right end of the
+  chat's strip **Activity Panel** and **Side Panel** open and close the two; the
+  open one is lit. Only one shows at a time:
+  - Opening the activity panel closes the side panel, whose tabs stay. Opening
+    the side panel, or anything that opens in it (a row, a diff, a page, a
+    device), takes the activity panel's place.
+  - Closing the side panel brings the activity panel back if it was open
+    before. Closing the activity panel only closes it.
+  - `SessionPanel::menu` stays set while the side panel covers the activity
+    panel, and `Shell::session_menu_open` says whether it shows. A workspace
+    saved with both open comes back with the side panel.
+- **The project's tools are there too.** Explorer, History, Worktrees, Changes
+  and the extra tabs open as tabs of the side panel, never in the app's right
+  panel beside it, and stay until closed. They are the window's one
+  `RightPanel`, drawn in the pane that `Workspace::tools_host` names: the one
+  they were opened in while it is on screen, else the focused one. The open
+  ones are saved (`Workspace::side_tools`). Every command and shortcut that
+  opens a tool or toggles the right panel does it here.
+- **The tool window bar is away** while the setting is on, whatever
+  **Appearance → Tool windows** says; that choice is kept and counts again once
+  the setting is off. The tools hidden from the bar and the Scratches choice
+  count for the side panel; a right click on its strip or start view changes
+  them.
+- **A pane without a chat** (a file, a terminal, a page, a database) has only
+  the Side Panel button, for the tools. Its width is the right panel's.
+- Where no pane is on screen (nothing open yet, a sleeping project, a Mono in
+  front) the app's right panel and its button work as they do without the
+  setting, so the Explorer can always be reached.
 
 - **What opens there.** A file, diff, commit, browser page or mobile emulator
   opened while a chat is the focused pane (a link in an answer, a tool row, the
@@ -225,22 +255,28 @@ right, a panel with tabs of its own. Without the setting nothing here applies.
   set to open in a separate window it never joins a panel.
 - **One panel per chat.** `Workspace::session_panels` keeps, by chat, the
   panel's tabs, the one shown, its share of the pane's width, whether it is
-  hidden or expanded, its preview tab and whether the side menu is open. A
+  hidden or expanded, its preview tab and whether the activity panel is open. A
   panel is a third place a tab can be, after the main layout and a detached
   window: `tab_of` answers for neither, `panel_of` names the chat, and
   `is_open` and `open_sessions` count all three. Showing another chat in the
   group shows that chat's panel; closing a chat's tab keeps its panel for the
   next time it opens. The panels are saved with the workspace and restored
   (`restore_panels` drops tabs that are gone or open elsewhere).
-- **The strip.** Tabs with icon, title (`Shell::tab_face`) and close; the
-  preview tab in italics, kept by a double click. `+` offers New Browser Page
-  and Open File…. At the right: Move to Tab (the shown tab becomes a tab of
-  the chat's group), Expand Panel / Restore Panel (the panel takes the whole
-  pane) and Hide Panel. A hidden panel with tabs puts a Show Panel button in
-  the group's strip.
+- **The strip.** `+`, then the tabs with icon, title (`Shell::tab_face`) and
+  close: the chat's own, then the tools; the preview tab in italics, kept by a
+  double click. At the right: Move to Tab (the shown tab becomes a tab of the
+  chat's group; not for a tool) and Expand Panel / Restore Panel (the panel
+  takes the whole pane). Closing the last tab closes the panel.
+- **The start view.** Opened with no tabs, the panel lists what it can open:
+  Changes with its totals, Browser, Explorer, Terminal (the terminal dock),
+  History, Worktrees, Artifacts (the chat's newest output, only when it has
+  one), Emulator (the open device's name) and the extra tabs. `+` offers the
+  same rows (`Shell::side_rows`). A shortcut shows only when the keymap has
+  one. In a narrow panel the detail is shortened first, then the shortcut goes;
+  the name is never cut. The arrow keys, Return and Space work in it.
 - **Widths.** The divider drags; a double click on it restores the default
   share. The chat keeps at least 360 points and the panel 320. In a pane
-  without room for both, the panel covers the chat until it is hidden;
+  without room for both, the panel covers the chat until it is closed;
   writing to the chat from elsewhere (Add to Chat, a composer focus) brings
   the chat back.
 - **Focus.** The chat stays the active pane (`Workspace::active`) while its
@@ -251,10 +287,10 @@ right, a panel with tabs of its own. Without the setting nothing here applies.
 - **Agents.** A page or emulator an agent opens (`browser_tab_open`, a popup of
   a page it is driving, `emulator_attach`) joins its own chat's panel
   (`add_agent_panel_tab`), also when that chat is not on screen. The first tab
-  shows the panel; the next ones wait behind the tab shown, and a panel the
-  user hid stays hidden. `browser_tab_show` and `emulator_attach` with `show`
-  bring the tab forward and show a hidden panel. None of it takes the keyboard,
-  and in a pane without room for both the panel stays hidden rather than cover
+  shows the panel, unless a tool is open in it; the next ones wait behind the
+  tab shown, and a panel the user closed stays closed. `browser_tab_show` and `emulator_attach` with `show`
+  bring the tab forward and open a closed panel. None of it takes the keyboard,
+  and in a pane without room for both the panel stays closed rather than cover
   the chat.
 - Deleting a chat, moving it to a window of its own and turning the setting
   off give the panel's tabs back to the chat's group (`release_panel`).
@@ -262,25 +298,15 @@ right, a panel with tabs of its own. Without the setting nothing here applies.
   that chat as a background tab of its host chat's group, or as a tab of its
   own when the host has none (`restore_panels`).
 
-### Side menu (`shell/session_menu.rs`)
+### Activity panel (`shell/session_menu.rs`)
 
-The Session Menu button in a chat's group strip (only with the setting on)
-opens a menu at the pane's right edge, per chat.
-
-- **Where it sits.** While the chat (and its panel) keep their minimum widths
-  beside it, it is a column that is part of the pane: no fill of its own, only
-  a hairline. In a narrower pane it is a floating card over them, inset from
-  the pane's edges with the popover surface, and closes once a row opens
-  something or a row menu's item is chosen. It slides in and out like the
-  right panel, and not at all with reduced motion.
-- **It shares its place with the app's right panel** (Explorer, History,
-  Changes and the other tools). While that panel is open, however it was
-  opened, no chat shows its menu; once it closes, the menus that were open are
-  back as they were, folds included. Only `Shell::session_menu_open` decides
-  this: `SessionPanel::menu` stays set and is saved that way. The Session Menu
-  button closes the right panel and shows the menu; it is lit only while the
-  menu shows. The two slide past each other. A dialog opened from the menu
-  (Create PR, Commit…, Push) does not open the panel.
+What a chat works with and what it made, per chat, in the side panel's place.
+While the chat keeps its minimum width beside it, it is a column that is part of
+the pane: no fill of its own, only a hairline. In a narrower pane it is a
+floating card over the chat, inset from the pane's edges with the popover
+surface, and closes once a row opens something or a row menu's item is chosen.
+It slides in and out like the right panel, and not at all with reduced motion.
+A dialog opened from it (Create PR, Commit…, Push) does not open the side panel.
 
 A row's tooltip has two lines (`theme::tip_with`): what the row is, then the
 rest of it, such as the full path, the whole branch name or what the totals
@@ -318,7 +344,7 @@ Its sections show only what there is:
 - **Open** (`shell/session_open_rows.rs`): what is open now, and no section when
   nothing is. The chat's browser pages (three rows, the rest in a menu under
   "N more"), then the mobile emulator of its worktree, whichever chat opened
-  it. A row shows the page or device where it is: a panel, hidden or not, a
+  it. A row shows the page or device where it is: a panel, open or not, a
   group or a window. The tooltip has the page's address without a login, query
   or fragment, or the device's state.
 - **Outputs**: documents the chat wrote (Markdown, pages, images, PDF, text
@@ -333,7 +359,7 @@ Its sections show only what there is:
   view for that checkout. Then the pull requests of its branch, the one the
   chat is linked to and those it opened, each with its lines, how its checks
   ended (a failing count opens the checks page) and a menu to open or copy
-  it. They are read off the main thread, only while the menu is drawn: when
+  it. They are read off the main thread, only while the panel is drawn: when
   it opens, after a turn, and once a minute. Without `gh`, a login or a
   GitHub remote there are simply none.
   - **Create PR** (`shell/session_pulls.rs`) opens the app's own pull request
@@ -357,7 +383,7 @@ refuses to merge (`shell/session_changes_fixture.rs`).
 
 ### Edit environment (`shell/edit_environment.rs`)
 
-The gear of the side menu's project row edits the chat's project. Everything is
+The gear of the activity panel's project row edits the chat's project. Everything is
 a draft until Save; Cancel, Escape and a press outside ask first when there are
 edits.
 
@@ -368,7 +394,7 @@ edits.
   (`instruction_files::list`: the user's own, then `CLAUDE.md`, `AGENTS.md` and
   their variants from the outermost folder in) drop down as a menu, and one
   opens in the chat's panel. They are found by name and never written.
-- **Agent memory**: how many notes there are; opens what the menu's row opens.
+- **Agent memory**: how many notes there are; opens what the activity panel's row opens.
 - **Environment variables**: the `environment` of the project's terminal setup
   (`TerminalSetup`), as rows. Lines that were not touched, comments and the rest
   of the setup stay as they were. Values are masked until a row's eye is

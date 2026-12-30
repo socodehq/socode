@@ -16,8 +16,8 @@ at most one active device, and its emulator tab belongs to that worktree.
 an emulator opened from a chat, by you or by its agent, is a tab of that chat's
 panel ([tab-groups.md](tab-groups.md)). Chats that share a worktree share its
 one emulator: it is shown where it is already open. **Move to Tab** in the
-panel makes it a tab of the group. The chat's side menu lists it while it is
-open.
+panel makes it a tab of the group. The chat's activity panel lists it while it
+is open.
 
 **The device picker** lists iOS Simulators and Android virtual devices
 (AVDs) and devices connected over USB or Wi-Fi, grouped into the devices you

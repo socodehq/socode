@@ -125,7 +125,7 @@ impl SettingsView {
             Some("session-side-panel"),
             true,
             "Open in a side panel",
-            Some("Files, diffs and browser pages opened from a chat open in a panel beside it, with tabs of their own, instead of as tabs of the group.".into()),
+            Some("Files, diffs and browser pages opened from a chat, and the project tools, open in a panel beside it, with tabs of their own, instead of as tabs of the group and in the right panel.".into()),
             vec![self.toggle(
                 "session-side-panel",
                 "Open in a side panel",
