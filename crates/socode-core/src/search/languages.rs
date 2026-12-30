@@ -3,8 +3,8 @@
 //! Covers every file-type language from [`crate::notes::LANGUAGES`] (with TSX
 //! folded into TypeScript) plus Svelte. Matching is case-insensitive on the
 //! file name only.
+use super::project::mask_tokens;
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,14 +197,7 @@ impl Language {
             })
     }
 
-    /// Whether the file name of `path` belongs to this language.
-    pub fn matches_path(&self, path: &Path) -> bool {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| self.matches_file_name(name))
-    }
-
-    /// File-name patterns matched by this language, for tooltips.
+    /// File-name patterns matched by this language, for file-mask editing.
     pub fn patterns(&self) -> Vec<String> {
         let mut out =
             Vec::with_capacity(self.names.len() + self.prefixes.len() + self.extensions.len());
@@ -274,52 +267,72 @@ pub fn count_files<'a>(
     found
 }
 
-/// Returns the known ids from `ids`, deduplicated and in [`LANGUAGES`] order.
-pub fn ordered_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let chosen: Vec<&str> = ids.into_iter().collect();
-    LANGUAGES
-        .iter()
-        .filter(|language| chosen.contains(&language.id))
-        .map(|language| language.id.to_owned())
-        .collect()
+/// Whether every pattern of `language` is present in `mask`, ignoring case.
+pub fn language_in_mask(language: &Language, mask: &str) -> bool {
+    let tokens = mask_tokens(mask);
+    let patterns = language.patterns();
+    !patterns.is_empty()
+        && patterns.iter().all(|pattern| {
+            tokens
+                .iter()
+                .any(|token| token.eq_ignore_ascii_case(pattern))
+        })
 }
 
-/// Button label for `ids`: `"All languages"`, one or two names, or `"N languages"`.
-pub fn summary_label(ids: &[String]) -> String {
-    let labels: Vec<&str> = ids
-        .iter()
-        .filter_map(|id| by_id(id).map(|language| language.label))
-        .collect();
-    match labels.as_slice() {
-        [] => "All languages".to_owned(),
-        [one] => (*one).to_owned(),
-        [first, second] => format!("{first}, {second}"),
-        many => format!("{} languages", many.len()),
-    }
-}
-
-/// Comma-separated language names for empty-state messages.
-pub fn names_list(ids: &[String]) -> String {
-    ids.iter()
-        .filter_map(|id| by_id(id).map(|language| language.label))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Deduplicated file-name patterns across `ids`, joined with `", "`.
-pub fn patterns_for_ids(ids: &[String]) -> String {
-    let mut patterns = Vec::new();
-    for id in ids {
-        let Some(language) = by_id(id) else {
-            continue;
-        };
-        for pattern in language.patterns() {
-            if !patterns.contains(&pattern) {
-                patterns.push(pattern);
-            }
+/// Adds `language`'s patterns to `mask` (comma-space separated), preserving
+/// existing tokens in their order and avoiding case-insensitive duplicates.
+pub fn add_language_to_mask(language: &Language, mask: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for token in mask_tokens(mask) {
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(token))
+        {
+            out.push(token.to_owned());
         }
     }
-    patterns.join(", ")
+    for pattern in language.patterns() {
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&pattern))
+        {
+            out.push(pattern);
+        }
+    }
+    out.join(", ")
+}
+
+/// Removes `language`'s patterns from `mask`, keeping any pattern that still
+/// belongs to another language fully present in `mask` (such as `*.h` shared by
+/// C and C++) and keeping hand-written masks in their order.
+pub fn remove_language_from_mask(language: &Language, mask: &str) -> String {
+    let protected: Vec<String> = LANGUAGES
+        .iter()
+        .filter(|other| other.id != language.id && language_in_mask(other, mask))
+        .flat_map(|other| other.patterns())
+        .collect();
+    let remove: Vec<String> = language
+        .patterns()
+        .into_iter()
+        .filter(|pattern| {
+            !protected
+                .iter()
+                .any(|kept| kept.eq_ignore_ascii_case(pattern))
+        })
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    for token in mask_tokens(mask) {
+        if remove.iter().any(|r| r.eq_ignore_ascii_case(token)) {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(token))
+        {
+            out.push(token.to_owned());
+        }
+    }
+    out.join(", ")
 }
 
 #[cfg(test)]
@@ -397,30 +410,33 @@ mod tests {
     }
 
     #[test]
-    fn counts_labels_and_patterns() {
+    fn counts_and_mask_editing() {
         let counted = count_files(["a.rs", "b.rs", "c.py", "d.h", "unknown.xyz"]);
         assert_eq!(
             counted.iter().map(|(l, n)| (l.id, *n)).collect::<Vec<_>>(),
             [("rust", 2), ("c", 1), ("cpp", 1), ("python", 1)]
         );
-        assert_eq!(summary_label(&[]), "All languages");
-        assert_eq!(summary_label(&["rust".into()]), "Rust");
-        assert_eq!(
-            summary_label(&["javascript".into(), "python".into()]),
-            "JavaScript, Python"
-        );
-        assert_eq!(
-            summary_label(&["javascript".into(), "python".into(), "rust".into()]),
-            "3 languages"
-        );
-        assert_eq!(
-            patterns_for_ids(&["c".into(), "cpp".into()]),
-            "*.c, *.h, *.cpp, *.cc, *.cxx, *.hpp, *.hh, *.hxx"
-        );
-        assert_eq!(
-            patterns_for_ids(&["dockerfile".into()]),
-            "Dockerfile, Dockerfile.*, *.dockerfile"
-        );
+
+        let js = by_id("javascript").unwrap();
+        let c = by_id("c").unwrap();
+        let cpp = by_id("cpp").unwrap();
+
+        // Adding preserves hand-written masks and avoids duplicates.
+        let m = add_language_to_mask(js, "*custom, *.JS");
+        assert_eq!(m, "*custom, *.JS, *.jsx, *.mjs, *.cjs");
+        assert!(language_in_mask(js, &m));
+        assert_eq!(remove_language_from_mask(js, &m), "*custom");
+
+        // C and C++ share *.h: removing one keeps *.h while the other is ticked.
+        let both = add_language_to_mask(cpp, &add_language_to_mask(c, "*custom"));
+        assert!(language_in_mask(c, &both) && language_in_mask(cpp, &both));
+        let only_cpp = remove_language_from_mask(c, &both);
+        assert!(!language_in_mask(c, &only_cpp) && language_in_mask(cpp, &only_cpp));
+        assert_eq!(remove_language_from_mask(cpp, &only_cpp), "*custom");
+
+        let only_c = remove_language_from_mask(cpp, &both);
+        assert!(language_in_mask(c, &only_c) && !language_in_mask(cpp, &only_c));
+        assert_eq!(remove_language_from_mask(c, &only_c), "*custom");
     }
 
     #[test]

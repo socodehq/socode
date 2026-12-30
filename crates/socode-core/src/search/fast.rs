@@ -815,7 +815,7 @@ fn same_except_query(a: &SearchOptions, b: &SearchOptions) -> bool {
         && a.include == b.include
         && a.exclude == b.exclude
         && a.include_ignored == b.include_ignored
-        && a.languages == b.languages
+        && a.mask == b.mask
 }
 
 /// `m` narrowed to `matcher` (the refined literal query), or None.
@@ -1412,7 +1412,7 @@ mod tests {
             regex: false,
             include: None,
             exclude: None,
-            languages: Vec::new(),
+            mask: None,
             search_id: String::new(),
             include_ignored: false,
         }
@@ -1682,7 +1682,7 @@ mod tests {
     }
 
     #[test]
-    fn content_cache_does_not_reuse_across_languages() {
+    fn content_cache_does_not_reuse_across_masks() {
         let dir = repo(&[
             ("a.rs", "hello world\n".to_owned()),
             ("b.py", "hello world\n".to_owned()),
@@ -1690,18 +1690,18 @@ mod tests {
         let root = dir.path();
         let searcher = ContentSearcher::new();
         let rust_opts = |query: &str| SearchOptions {
-            languages: vec!["rust".into()],
+            mask: Some("*.rs".into()),
             ..options(query)
         };
         let py_opts = |query: &str| SearchOptions {
-            languages: vec!["python".into()],
+            mask: Some("*.py".into()),
             ..options(query)
         };
 
         let rust_hits = searcher.search(root, &rust_opts("hello"), &go()).unwrap();
         assert_eq!(lines(&rust_hits), [("a.rs".into(), 1, 1)]);
 
-        // Same query with different languages or no languages must not reuse the Rust entry.
+        // Same query with different masks or no mask must not reuse the Rust entry.
         let py_hits = searcher.search(root, &py_opts("hello"), &go()).unwrap();
         assert_eq!(lines(&py_hits), [("b.py".into(), 1, 1)]);
         let all_hits = searcher.search(root, &options("hello"), &go()).unwrap();
@@ -1711,13 +1711,13 @@ mod tests {
         std::fs::remove_file(root.join("a.rs")).unwrap();
         std::fs::remove_file(root.join("b.py")).unwrap();
 
-        // Longer query with the same language refines its own cache entry.
+        // Longer query with the same mask refines its own cache entry.
         let rust_refined = searcher.search(root, &rust_opts("hello w"), &go()).unwrap();
         assert_eq!(lines(&rust_refined), [("a.rs".into(), 1, 1)]);
 
-        // Longer query with a different language set must not refine any other language's cache.
+        // Longer query with a different mask must not refine any other mask's cache.
         let both_opts = SearchOptions {
-            languages: vec!["python".into(), "rust".into()],
+            mask: Some("*.py, *.rs".into()),
             ..options("hello w")
         };
         assert!(searcher
