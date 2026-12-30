@@ -32,6 +32,7 @@ fn operator_launch_applies_validated_overrides_without_transferring_app_access()
         orchestrator: true,
         plan: true,
         worktree_cwd: Some("/existing".into()),
+        auto_compact: Some(crate::auto_compact::AutoCompact::Auto),
         ..Default::default()
     };
     inherited
@@ -47,6 +48,7 @@ fn operator_launch_applies_validated_overrides_without_transferring_app_access()
     assert_eq!(settings.worktree_cwd.as_deref(), Some("/existing"));
     assert!(!settings.operator && !settings.orchestrator && !settings.plan);
     assert!(!settings.operator_enabled);
+    assert_eq!(settings.auto_compact, None);
     assert!(settings.environment.is_empty());
     for bad in [
         json!({"model":"unknown"}),

@@ -369,7 +369,7 @@ fn managed_plugin_setting_from_root(root: &Path, plugin_id: &str) -> Option<bool
     value
 }
 
-fn managed_settings_root() -> Option<PathBuf> {
+pub(crate) fn managed_settings_root() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         return Some(PathBuf::from("/Library/Application Support/ClaudeCode"));

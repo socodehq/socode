@@ -144,6 +144,7 @@ impl Store {
                 fast: settings.fast,
                 service_tier: settings.service_tier,
                 thinking: settings.thinking,
+                auto_compact: settings.auto_compact,
                 model_settings: settings.model_settings,
                 worktree_cwd: settings.worktree_cwd,
                 worktree_removed: settings.worktree_removed,
@@ -353,6 +354,7 @@ mod tests {
         store.provider_id(session.id, "thread").unwrap();
         let mut settings = Settings {
             operator_enabled: true,
+            auto_compact: Some(crate::auto_compact::AutoCompact::Tokens(300_000)),
             ..Default::default()
         };
         for (row, id, joined_turn) in [
@@ -401,6 +403,10 @@ mod tests {
             let settings = store.agent_settings(made.id).unwrap().unwrap();
             assert_eq!(settings.turns.keys().collect::<Vec<_>>(), [&1]);
             assert!(!settings.operator_enabled);
+            assert_eq!(
+                settings.auto_compact,
+                Some(crate::auto_compact::AutoCompact::Tokens(300_000))
+            );
             let Some(PendingFork::Point(point)) = store.pending_fork(made.id).unwrap() else {
                 panic!("no fork point");
             };

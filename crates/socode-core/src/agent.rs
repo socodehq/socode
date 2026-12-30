@@ -161,6 +161,8 @@ pub struct Settings {
     pub fast: bool,
     pub service_tier: Option<String>,
     pub thinking: Option<bool>,
+    /// This chat's own auto-compact size; `None` follows Claude Code's settings.
+    pub auto_compact: Option<crate::auto_compact::AutoCompact>,
     /// Provider-advertised controls beyond the common effort/speed switches.
     pub model_settings: std::collections::HashMap<String, String>,
     pub plan: bool,
@@ -301,4 +303,29 @@ pub struct Question {
 pub struct Control {
     pub id: String,
     pub decision: Decision,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auto_compact::AutoCompact;
+
+    #[test]
+    fn settings_keep_the_auto_compact_size_and_load_without_one() {
+        let old: Settings = serde_json::from_str(r#"{"model":"opus"}"#).unwrap();
+        assert_eq!(old.auto_compact, None);
+        for size in [
+            None,
+            Some(AutoCompact::Auto),
+            Some(AutoCompact::Tokens(300_000)),
+        ] {
+            let settings = Settings {
+                auto_compact: size,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_string(&settings).unwrap();
+            let read: Settings = serde_json::from_str(&saved).unwrap();
+            assert_eq!(read.auto_compact, size);
+        }
+    }
 }

@@ -355,6 +355,7 @@ pub fn launch_settings(
     settings.text_only = false;
     settings.worktree_removed = false;
     settings.new_worktree = false;
+    settings.auto_compact = None;
     if workspace == "worktree" {
         settings.worktree_cwd = None;
     }
