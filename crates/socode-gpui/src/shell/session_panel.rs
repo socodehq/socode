@@ -107,37 +107,43 @@ impl Shell {
 
     /// Whether `host`'s side menu has a column of its own. In a pane without
     /// room for it beside the chat and its panel, it lies over them.
-    pub(super) fn menu_docked(&self, host: i64) -> bool {
+    pub(super) fn menu_docked(&self, host: i64, cx: &App) -> bool {
+        if !self.session_menu_open(host, cx) {
+            return false;
+        }
+        if let Some(menu) = self.menu_slides.get(&host) {
+            return menu.docked;
+        }
         let beside = if self.shown_panel(host).is_some() {
             CHAT_MIN + PANEL_MIN
         } else {
             CHAT_MIN
         };
-        self.session_menu_open(host) && self.panel_pane_width(host) - MENU_WIDTH >= beside
+        self.panel_pane_width(host) - MENU_WIDTH >= beside
     }
 
     /// The width the side menu's column takes, mid-slide included.
-    fn menu_column(&self, host: i64) -> f32 {
+    fn menu_column(&self, host: i64, cx: &App) -> f32 {
         match self.menu_slides.get(&host) {
             Some(menu) if menu.docked => menu.width,
-            None if self.menu_docked(host) => MENU_WIDTH,
+            None if self.menu_docked(host, cx) => MENU_WIDTH,
             _ => 0.,
         }
     }
 
     /// The width the chat and its panel share.
-    fn panel_room(&self, host: i64) -> f32 {
-        self.panel_pane_width(host) - self.menu_column(host)
+    fn panel_room(&self, host: i64, cx: &App) -> f32 {
+        self.panel_pane_width(host) - self.menu_column(host, cx)
     }
 
-    fn panel_fits_beside(&self, host: i64) -> bool {
-        self.panel_room(host) >= CHAT_MIN + PANEL_MIN
+    fn panel_fits_beside(&self, host: i64, cx: &App) -> bool {
+        self.panel_room(host, cx) >= CHAT_MIN + PANEL_MIN
     }
 
     /// Whether `host`'s panel is drawn instead of the chat.
-    pub(super) fn panel_covers(&self, host: i64) -> bool {
+    pub(super) fn panel_covers(&self, host: i64, cx: &App) -> bool {
         self.shown_panel(host)
-            .is_some_and(|panel| panel.expanded || !self.panel_fits_beside(host))
+            .is_some_and(|panel| panel.expanded || !self.panel_fits_beside(host, cx))
     }
 
     /// The keyboard to the panel's tab, or to the chat once it has none.
@@ -167,10 +173,10 @@ impl Shell {
     }
 
     /// `host`'s chat, on screen and without the keyboard in its panel.
-    pub(super) fn uncover_chat(&mut self, host: i64) {
+    pub(super) fn uncover_chat(&mut self, host: i64, cx: &App) {
         self.panel_focus = false;
-        let fits = self.panel_fits_beside(host);
-        if self.panel_covers(host)
+        let fits = self.panel_fits_beside(host, cx);
+        if self.panel_covers(host, cx)
             && let Some(panel) = self.workspace.session_panels.get_mut(&host)
         {
             panel.expanded = false;
@@ -215,7 +221,7 @@ impl Shell {
         let Some(host) = self.workspace.panel_of(pane) else {
             return false;
         };
-        let fits = self.panel_fits_beside(host);
+        let fits = self.panel_fits_beside(host, cx);
         let typing = self.panel_tab().is_some_and(|tab| tab != pane);
         if let Some(panel) = self.workspace.session_panels.get_mut(&host) {
             panel.visible = pane;
@@ -299,7 +305,7 @@ impl Shell {
             return;
         };
         panel.hidden = hidden;
-        if self.workspace.active == Some(host) && (hidden || self.panel_covers(host)) {
+        if self.workspace.active == Some(host) && (hidden || self.panel_covers(host, cx)) {
             self.panel_focus = false;
             self.focus_panel(window, cx);
         }
@@ -361,15 +367,15 @@ impl Shell {
 // ---- Its width ----
 
 impl Shell {
-    pub(super) fn panel_extent(&self, host: i64) -> Option<(f32, f32, f32, f32)> {
-        let pane = self.panel_room(host);
+    pub(super) fn panel_extent(&self, host: i64, cx: &App) -> Option<(f32, f32, f32, f32)> {
+        let pane = self.panel_room(host, cx);
         let panel = self.shown_panel(host)?;
         let max = pane - CHAT_MIN;
         (max >= PANEL_MIN).then(|| (panel_width(panel.ratio, pane), PANEL_MIN, max, 1.))
     }
 
-    pub(super) fn set_panel_width(&mut self, host: i64, width: f32) {
-        let pane = self.panel_room(host);
+    pub(super) fn set_panel_width(&mut self, host: i64, width: f32, cx: &App) {
+        let pane = self.panel_room(host, cx);
         if let Some(panel) = self.workspace.session_panels.get_mut(&host) {
             panel.ratio = width / pane;
         }
@@ -403,10 +409,10 @@ impl Shell {
     ) -> AnyElement {
         // A menu sliding shut is still drawn.
         let slide = (self.menu_slides.get(&id)).map(|menu| (menu.docked, menu.width));
-        if slide.is_none() && !self.session_menu_open(id) {
+        if slide.is_none() && !self.session_menu_open(id, cx) {
             return self.chat_and_panel(id, split, window, cx);
         }
-        let (docked, width) = slide.unwrap_or_else(|| (self.menu_docked(id), MENU_WIDTH));
+        let (docked, width) = slide.unwrap_or_else(|| (self.menu_docked(id, cx), MENU_WIDTH));
         let body = self.chat_and_panel(id, split || docked, window, cx);
         let menu = self.session_menu(id, docked, cx);
         let frame = div().size_full().min_h_0().relative().flex();
@@ -481,8 +487,8 @@ impl Shell {
         {
             self.panel_focus = true;
         }
-        let covers = self.panel_covers(id);
-        let width = panel_width(panel.ratio, self.panel_room(id));
+        let covers = self.panel_covers(id, cx);
+        let width = panel_width(panel.ratio, self.panel_room(id, cx));
         let chat = (!covers).then(|| self.session_surface(id, true, window, cx));
         let strip = self.panel_strip(id, &panel, cx);
         let content = self.session_surface(panel.visible, true, window, cx);
@@ -650,7 +656,7 @@ impl Shell {
                         this.move_panel_tab_to_group(visible, window, cx)
                     })),
             )
-            .when(self.panel_fits_beside(host), |d| {
+            .when(self.panel_fits_beside(host, cx), |d| {
                 d.child(
                     icon_button("session-panel-expand", expand, glyph)
                         .debug_selector(move || format!("session-panel-expand-{host}"))

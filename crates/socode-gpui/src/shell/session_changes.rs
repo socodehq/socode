@@ -173,10 +173,10 @@ fn line_counts(additions: i64, deletions: i64) -> gpui::Div {
 
 impl Shell {
     /// A menu that is shut reads anew when it opens next.
-    pub(super) fn expire_closed_changes(&mut self) {
+    pub(super) fn expire_closed_changes(&mut self, cx: &App) {
         let mut cached = std::mem::take(&mut self.session_changes);
         cached.retain(|host, changes| {
-            changes.stale |= !self.session_menu_open(*host);
+            changes.stale |= !self.session_menu_open(*host, cx);
             self.session_summaries.contains_key(host)
         });
         self.session_changes = cached;
@@ -186,7 +186,7 @@ impl Shell {
     /// folder, old, or from before the chat's last turn ended.
     fn refresh_changes(&mut self, host: i64, folder: &str, cx: &mut Context<Self>) {
         // A menu sliding shut is still drawn.
-        if !self.session_menu_open(host) {
+        if !self.session_menu_open(host, cx) {
             return;
         }
         let session = self.session_metadata(host, cx);
@@ -231,7 +231,7 @@ impl Shell {
             changes._wake = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(REFRESH).await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.session_menu_open(host) {
+                    if this.session_menu_open(host, cx) {
                         cx.notify();
                     }
                 });
@@ -250,7 +250,6 @@ impl Shell {
 
 impl Shell {
     fn open_menu_changes(&mut self, host: i64, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu_chose(host, cx);
         self.focus_pane(host, window, cx);
         self.show_changes(window, cx);
     }

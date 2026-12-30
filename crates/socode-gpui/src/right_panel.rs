@@ -872,6 +872,7 @@ impl Render for RightPanel {
         };
         div()
             .id("right-panel")
+            .debug_selector(|| "right-panel".into())
             .track_focus(&self.focus)
             .role(Role::Group)
             .aria_label("Project tools")

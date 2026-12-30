@@ -309,48 +309,91 @@ impl Shell {
 // ---- What a row does ----
 
 impl Shell {
-    pub(super) fn session_menu_open(&self, host: i64) -> bool {
+    /// Never while the app's right panel has the menus' place; what is saved
+    /// stays, so the menu is back once that closes.
+    pub(super) fn session_menu_open(&self, host: i64, cx: &App) -> bool {
         self.session_panel_on()
             && (self.workspace.session_panels.get(&host)).is_some_and(|panel| panel.menu)
+            && !self.right_panel_replaces_menus(cx)
     }
 
-    pub(super) fn toggle_session_menu(&mut self, host: i64, cx: &mut Context<Self>) {
+    pub(super) fn toggle_session_menu(
+        &mut self,
+        host: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.right_panel_replaces_menus(cx) {
+            self.workspace.session_panels.entry(host).or_default().menu = true;
+            self.set_right_panel_open(false, window, cx);
+            return;
+        }
         let panel = self.workspace.session_panels.get(&host);
         let open = !panel.is_some_and(|panel| panel.menu);
         self.set_session_menu(host, open, cx);
     }
 
     fn set_session_menu(&mut self, host: i64, open: bool, cx: &mut Context<Self>) {
-        let panel = self.workspace.session_panels.get(&host);
-        if panel.is_some_and(|panel| panel.menu) == open {
-            return;
-        }
-        let was_docked = self.menu_docked(host);
+        let was_docked = self.menu_docked(host, cx);
         self.workspace.session_panels.entry(host).or_default().menu = open;
         let docked = if open {
-            self.menu_docked(host)
+            self.menu_docked(host, cx)
         } else {
             was_docked
         };
-        let previous = self.menu_slides.remove(&host);
-        if !cx.reduce_motion() && self.session_panel_on() {
-            let to = if open { MENU_WIDTH } else { 0. };
-            let (slide, width) = match previous {
-                Some(menu) => (menu.slide.retarget(to, Instant::now()), menu.width),
-                None => (
-                    PaneSlide::new(MENU_WIDTH - to, to, MENU_WIDTH),
-                    MENU_WIDTH - to,
-                ),
-            };
-            let menu = MenuSlide {
-                slide,
-                docked,
-                width,
-            };
-            self.menu_slides.insert(host, menu);
-        }
+        self.slide_menu(host, open, docked, cx);
         self.persist(cx);
         cx.notify();
+    }
+
+    fn slide_menu(&mut self, host: i64, open: bool, docked: bool, cx: &App) {
+        let previous = self.menu_slides.remove(&host);
+        if cx.reduce_motion() || !self.session_panel_on() {
+            return;
+        }
+        let to = if open { MENU_WIDTH } else { 0. };
+        let (slide, width) = match previous {
+            Some(menu) => (menu.slide.retarget(to, Instant::now()), menu.width),
+            None => (
+                PaneSlide::new(MENU_WIDTH - to, to, MENU_WIDTH),
+                MENU_WIDTH - to,
+            ),
+        };
+        let menu = MenuSlide {
+            slide,
+            docked,
+            width,
+        };
+        self.menu_slides.insert(host, menu);
+    }
+
+    /// The side menus on screen, and whether each has a column of its own.
+    pub(super) fn menus_shown(&self, cx: &App) -> Vec<(i64, bool)> {
+        let leaves = (self.workspace.active_tab()).map(|tab| self.workspace.layout(tab).leaf_ids());
+        (leaves.unwrap_or_default().into_iter())
+            .filter(|host| self.session_menu_open(*host, cx))
+            .map(|host| (host, self.menu_docked(host, cx)))
+            .collect()
+    }
+
+    /// The app's right panel just opened or closed: the menus that were there
+    /// `before` make room for it, or come back.
+    pub(super) fn swap_menus(&mut self, before: Vec<(i64, bool)>, cx: &App) {
+        if !self.workspace.right_panel_open
+            && let Some(mut panes) = self.pane_bounds.get()
+        {
+            // Whether a menu fits is a matter of the room the panel leaves.
+            panes.size.width += px(self.right_drawn);
+            self.pane_bounds.set(Some(panes));
+        }
+        let now = self.menus_shown(cx);
+        if now.is_empty() == before.is_empty() {
+            return;
+        }
+        let open = before.is_empty();
+        for (host, docked) in if open { now } else { before } {
+            self.slide_menu(host, open, docked, cx);
+        }
     }
 
     /// Moves the sliding side menus on for this frame.
@@ -369,7 +412,7 @@ impl Shell {
     /// A row was chosen: a menu lying over the chat and its panel gets out
     /// of the way of what the row opens.
     pub(super) fn menu_chose(&mut self, host: i64, cx: &mut Context<Self>) {
-        if !self.menu_docked(host) {
+        if self.session_menu_open(host, cx) && !self.menu_docked(host, cx) {
             self.set_session_menu(host, false, cx);
         }
     }
@@ -397,7 +440,7 @@ impl Shell {
     ) {
         self.menu_chose(host, cx);
         self.focus_pane(host, window, cx);
-        self.uncover_chat(host);
+        self.uncover_chat(host, cx);
         self.focus_panel(window, cx);
         if let Some(view) = self.sessions.get(&host) {
             let transcript = view.read(cx).transcript.clone();
@@ -530,11 +573,11 @@ impl Shell {
             .then(|| {
                 icon_button("session-menu-toggle", "Session Menu", "list-bullet")
                     .debug_selector(move || format!("session-menu-toggle-{visible}"))
-                    .when(self.session_menu_open(visible), |d| d.bg(content(0.07)))
+                    .when(self.session_menu_open(visible, cx), |d| d.bg(content(0.07)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.toggle_session_menu(visible, cx)),
-                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.toggle_session_menu(visible, window, cx)
+                    }))
             })
     }
 

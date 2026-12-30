@@ -60,7 +60,7 @@ fn on(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64) {
 fn with_menu(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64) {
     let (window, chat) = on(cx);
     window
-        .update(cx, |shell, _, cx| shell.toggle_session_menu(chat, cx))
+        .update(cx, |shell, w, cx| shell.toggle_session_menu(chat, w, cx))
         .unwrap();
     cx.run_until_parked();
     (window, chat)
@@ -143,7 +143,7 @@ fn only_a_claude_chat_has_the_rows(cx: &mut TestAppContext) {
             let id = summary.id;
             shell.add(summary, cx);
             shell.open(id, w, cx);
-            shell.toggle_session_menu(id, cx);
+            shell.toggle_session_menu(id, w, cx);
             id
         })
         .unwrap();
@@ -228,9 +228,9 @@ fn the_index_opens_in_the_chats_panel_and_nothing_is_written(cx: &mut TestAppCon
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     click(cx, format!("session-menu-memory-{chat}"));
     window
-        .update(cx, |shell, _, _| {
+        .update(cx, |shell, _, cx| {
             assert_opened(shell, chat, &memory.join("MEMORY.md"));
-            assert!(shell.session_menu_open(chat));
+            assert!(shell.session_menu_open(chat, cx));
         })
         .unwrap();
     assert_eq!(contents(&memory), before);
@@ -333,7 +333,7 @@ fn remote_control_never_turns_on_by_itself(cx: &mut TestAppContext) {
     off(cx);
     for _ in 0..2 {
         window
-            .update(cx, |shell, _, cx| shell.toggle_session_menu(chat, cx))
+            .update(cx, |shell, w, cx| shell.toggle_session_menu(chat, w, cx))
             .unwrap();
         cx.run_until_parked();
         off(cx);
@@ -360,9 +360,9 @@ fn the_switch_leaves_the_side_menu_open(cx: &mut TestAppContext) {
     let view = conversation(window, chat, cx);
     let stays = |docked: bool, cx: &mut VisualTestContext| {
         window
-            .update(cx, |shell, _, _| {
-                assert!(shell.session_menu_open(chat));
-                assert_eq!(shell.menu_docked(chat), docked);
+            .update(cx, |shell, _, cx| {
+                assert!(shell.session_menu_open(chat, cx));
+                assert_eq!(shell.menu_docked(chat, cx), docked);
                 assert!(!shell.menu_open(&MenuTarget::SessionRemote(chat)));
             })
             .unwrap();

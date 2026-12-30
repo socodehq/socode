@@ -101,7 +101,7 @@ fn on(cx: &mut TestAppContext, fake: &Arc<Fake>) -> (WindowHandle<Shell>, i64) {
 
 pub(crate) fn toggle_menu(cx: &mut TestAppContext, window: WindowHandle<Shell>, chat: i64) {
     window
-        .update(cx, |shell, _, cx| shell.toggle_session_menu(chat, cx))
+        .update(cx, |shell, w, cx| shell.toggle_session_menu(chat, w, cx))
         .unwrap();
     cx.run_until_parked();
 }
@@ -218,12 +218,22 @@ fn the_totals_row_opens_the_apps_changes(cx: &mut TestAppContext) {
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     click(cx, format!("session-menu-totals-{chat}"));
     window
-        .update(cx, |shell, _, cx| assert!(changes_shown(shell, cx)))
+        .update(cx, |shell, _, cx| {
+            assert!(changes_shown(shell, cx));
+            assert!(!shell.session_menu_open(chat, cx));
+        })
         .unwrap();
+    assert!(bounds(cx, "right-panel".into()).is_some());
+    assert!(bounds(cx, format!("session-menu-{chat}")).is_none());
+    window
+        .update(cx, |shell, w, cx| shell.set_right_panel_open(false, w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(bounds(cx, format!("session-menu-{chat}")).is_some());
 }
 
 #[gpui::test]
-fn an_overlaid_menu_closes_when_the_totals_row_is_clicked(cx: &mut TestAppContext) {
+fn an_overlaid_menu_also_comes_back_from_the_changes(cx: &mut TestAppContext) {
     let fake = Fake::new(Some(totals(None)), None);
     let (window, chat) = on(cx, &fake);
     window
@@ -238,11 +248,16 @@ fn an_overlaid_menu_closes_when_the_totals_row_is_clicked(cx: &mut TestAppContex
     cx.refresh().unwrap();
     click(cx, format!("session-menu-totals-{chat}"));
     window
-        .update(cx, |shell, _, cx| {
-            assert!(!shell.session_menu_open(chat));
+        .update(cx, |shell, w, cx| {
+            assert!(!shell.session_menu_open(chat, cx));
             assert!(changes_shown(shell, cx));
+            shell.set_right_panel_open(false, w, cx);
+            assert!(shell.session_menu_open(chat, cx));
+            assert!(!shell.menu_docked(chat, cx));
         })
         .unwrap();
+    cx.run_until_parked();
+    assert!(bounds(cx, format!("session-menu-card-{chat}")).is_some());
 }
 
 #[gpui::test]

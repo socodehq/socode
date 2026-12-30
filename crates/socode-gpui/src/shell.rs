@@ -2135,9 +2135,14 @@ impl Shell {
     /// project, and not covered by an app view.
     fn right_panel_shown(&self, cx: &App) -> bool {
         (self.workspace.right_panel_open || self.right_slide.is_some())
-            && (!self.workspace.classic_layout
-                || self.project_rail_tree_on()
-                || self.mono_active(cx))
+            && self.right_panel_has_place(cx)
+    }
+    /// The right panel is where the chats' side menus would be.
+    fn right_panel_replaces_menus(&self, cx: &App) -> bool {
+        self.workspace.right_panel_open && self.right_panel_has_place(cx)
+    }
+    fn right_panel_has_place(&self, cx: &App) -> bool {
+        (!self.workspace.classic_layout || self.project_rail_tree_on() || self.mono_active(cx))
             && !self.settings_fill_window()
             && (self.mono_active(cx)
                 || (self.git.read(cx).available() && !self.workspace.in_chats()))
@@ -2230,7 +2235,9 @@ impl Shell {
         }
         let full = self.right_panel_width();
         let to = if open { full } else { 0. };
+        let menus = self.menus_shown(cx);
         self.workspace.right_panel_open = open;
+        self.swap_menus(menus, cx);
         let previous = self.right_slide.take();
         self.right_slide = (!cx.reduce_motion()).then(|| match previous {
             Some(slide) => slide.retarget(to, std::time::Instant::now()),
@@ -4675,7 +4682,7 @@ impl Shell {
         })
     }
     /// The target's current size, the range it rests in, and pixels per unit.
-    fn resize_extent(&self, target: &ResizeTarget) -> Option<(f32, f32, f32, f32)> {
+    fn resize_extent(&self, target: &ResizeTarget, cx: &App) -> Option<(f32, f32, f32, f32)> {
         Some(match target {
             ResizeTarget::Projects => (
                 self.workspace.project_rail_width,
@@ -4692,7 +4699,7 @@ impl Shell {
                 let max = max.min((self.viewport_width * 0.5).floor()).max(min);
                 (self.right_panel_width(), min, max, 1.)
             }
-            ResizeTarget::Panel(host) => self.panel_extent(*host)?,
+            ResizeTarget::Panel(host) => self.panel_extent(*host, cx)?,
             ResizeTarget::ActionsMenuHeight => {
                 let max = self.actions_menu_max_height();
                 let min = crate::workspace::ACTIONS_MENU_MIN_HEIGHT.min(max);
@@ -4720,12 +4727,12 @@ impl Shell {
             }
         })
     }
-    fn set_resize(&mut self, target: &ResizeTarget, value: f32) {
+    fn set_resize(&mut self, target: &ResizeTarget, value: f32, cx: &App) {
         match target {
             ResizeTarget::Projects => self.workspace.project_rail_width = value,
             ResizeTarget::Sidebar => self.workspace.sidebar_width = value,
             ResizeTarget::RightPanel => self.workspace.right_panel_width = value,
-            ResizeTarget::Panel(host) => self.set_panel_width(*host, value),
+            ResizeTarget::Panel(host) => self.set_panel_width(*host, value, cx),
             ResizeTarget::ActionsMenuWidth => self.workspace.actions_menu_width = value,
             ResizeTarget::ActionsMenuHeight => self.workspace.actions_menu_height = Some(value),
             ResizeTarget::Dock(project) => {
@@ -4740,7 +4747,7 @@ impl Shell {
     }
     /// Follows the pointer to `value`, stopping at the target's limits.
     fn drag_resize(&mut self, target: ResizeTarget, value: f32, cx: &mut Context<Self>) {
-        let Some((_, min, max, _)) = self.resize_extent(&target) else {
+        let Some((_, min, max, _)) = self.resize_extent(&target, cx) else {
             return;
         };
         let clamped = value.clamp(min, max);
@@ -4749,7 +4756,7 @@ impl Shell {
         } else {
             clamped.round()
         };
-        self.set_resize(&target, to);
+        self.set_resize(&target, to, cx);
         cx.notify();
     }
     /// Ends every resize in progress.
@@ -4978,7 +4985,7 @@ impl Shell {
             monos.update(cx, |m, cx| m.focus_active(window, cx));
             return;
         }
-        if (self.workspace.active).is_some_and(|chat| self.panel_covers(chat)) {
+        if (self.workspace.active).is_some_and(|chat| self.panel_covers(chat, cx)) {
             self.panel_focus = true;
         }
         if self.focus_mono_pane(window, cx)
@@ -8800,7 +8807,7 @@ impl Render for Shell {
         {
             let focus = view.read(cx).input.focus_handle(cx);
             self.review_focused = false;
-            self.uncover_chat(id);
+            self.uncover_chat(id, cx);
             window.focus(&focus, cx);
         }
         if !std::mem::replace(&mut self.window_services_started, true) {
@@ -9066,7 +9073,7 @@ impl Render for Shell {
             None => full,
         };
         self.advance_menu_slides(window);
-        self.expire_closed_changes();
+        self.expire_closed_changes(cx);
         let right_shown = self.right_panel_shown(cx);
         self.right_drawn = if right_shown { right_width } else { 0. };
         let poll_git = self.window_active && !self.mono_active(cx);

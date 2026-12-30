@@ -266,6 +266,14 @@ opens a menu at the pane's right edge, per chat.
   the pane's edges with the popover surface, and closes once a row opens
   something or a row menu's item is chosen. It slides in and out like the
   right panel, and not at all with reduced motion.
+- **It shares its place with the app's right panel** (Explorer, History,
+  Changes and the other tools). While that panel is open, however it was
+  opened, no chat shows its menu; once it closes, the menus that were open are
+  back as they were, folds included. Only `Shell::session_menu_open` decides
+  this: `SessionPanel::menu` stays set and is saved that way. The Session Menu
+  button closes the right panel and shows the menu; it is lit only while the
+  menu shows. The two slide past each other. A dialog opened from the menu
+  (Create PR, Commit…, Push) does not open the panel and leaves the menu.
 
 Its sections show only what there is:
 
