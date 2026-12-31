@@ -965,6 +965,11 @@ impl ReviewPane {
             editor.update(cx, |editor, cx| editor.navigate(line, column, cx));
         }
     }
+    #[cfg(test)]
+    pub(crate) fn artifact(&self) -> Option<Entity<ArtifactView>> {
+        let (view, _) = self.sources[self.state.active].artifact.as_ref()?;
+        Some(view.clone())
+    }
     /// Whether the keyboard is somewhere inside this pane.
     pub(crate) fn holds_focus(&self, window: &Window, cx: &gpui::App) -> bool {
         self.focus.contains_focused(window, cx)

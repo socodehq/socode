@@ -1000,7 +1000,7 @@ impl BrowserPage {
         cx.emit(PageChanged);
     }
 
-    fn on_event(&mut self, event: socode_cef::BrowserEvent, cx: &mut Context<Self>) {
+    pub(crate) fn on_event(&mut self, event: socode_cef::BrowserEvent, cx: &mut Context<Self>) {
         use socode_cef::BrowserEvent;
         if let BrowserEvent::Address(url) = &event
             && self.follow_webkit_sites(url, cx)

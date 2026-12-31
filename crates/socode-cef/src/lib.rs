@@ -29,7 +29,7 @@ mod permissions;
 mod popup;
 mod profile;
 
-pub use cookies::{CookieWrite, NewCookie, SameSite as CookieSameSite, set_cookies};
+pub use cookies::{CookieWrite, NewCookie, SameSite as CookieSameSite, cookie_names, set_cookies};
 pub use devtools::{DevToolsAttachment, DevToolsSink};
 pub use runtime::{RuntimeConfig, StartError};
 pub use view::{

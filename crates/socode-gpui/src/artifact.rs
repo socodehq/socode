@@ -25,6 +25,7 @@ use std::{
 
 pub(crate) mod library;
 pub(crate) mod library_view;
+pub(crate) mod live;
 mod share;
 
 pub(crate) const ICON: &str = "sparkles";
@@ -191,6 +192,7 @@ enum Body {
 
 const MISSING: &str = "This artifact is not saved here.";
 const OTHER: &str = "This kind of artifact only opens on claude.ai.";
+const LIVE: &str = "live-version";
 const NEEDS_CLAUDE: &str = "Parts of this artifact only work on claude.ai.";
 
 /// The page has another title than its tab.
@@ -207,6 +209,9 @@ pub(crate) struct ArtifactView {
     source: Source,
     body: Body,
     page: IsolatedPage,
+    /// claude.ai's page, where there is no copy or the user prefers it.
+    live: Option<live::Live>,
+    prefers_live: bool,
     menu: Option<OpenMenu>,
     versions_at: AnchorSlot,
     share_at: AnchorSlot,
@@ -216,6 +221,7 @@ pub(crate) struct ArtifactView {
     /// Follows a click in the page, which GPUI does not see.
     _watch: Task<()>,
     _library: Subscription,
+    _claude: Subscription,
     window: Option<gpui::AnyWindowHandle>,
     keyboard_out: Option<Subscription>,
 }
@@ -235,6 +241,7 @@ impl ArtifactView {
     pub(crate) fn new(url: String, path: String, title: String, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this, cx| this.page.release(cx)).detach();
         let library = library(cx);
+        let claude = live::claude(cx);
         let mut this = Self {
             url,
             path,
@@ -243,6 +250,8 @@ impl ArtifactView {
             source: Source::Files(Vec::new()),
             body: Body::Loading,
             page: IsolatedPage::default(),
+            live: None,
+            prefers_live: false,
             menu: None,
             versions_at: AnchorSlot::default(),
             share_at: AnchorSlot::default(),
@@ -257,6 +266,7 @@ impl ArtifactView {
                 }
                 cx.notify();
             }),
+            _claude: cx.observe(&claude, |this, _, cx| this.follow_session(cx)),
             library,
             window: None,
             keyboard_out: None,
@@ -286,7 +296,7 @@ impl ArtifactView {
     }
 
     pub(crate) fn shows_page(&self) -> bool {
-        matches!(self.body, Body::Html { .. })
+        matches!(self.body, Body::Html { .. }) || self.live.as_ref().is_some_and(live::Live::drawn)
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -332,6 +342,7 @@ impl ArtifactView {
             Read::Missing => Body::Notice(MISSING),
             Read::Other(_) => Body::Notice(OTHER),
         };
+        self.look_for_session(cx);
         cx.notify();
     }
 
@@ -375,6 +386,9 @@ impl ArtifactView {
     }
 
     fn share(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if id == LIVE {
+            return self.toggle_live(cx);
+        }
         let private = (self.library.read(cx).find(&self.url)).is_some_and(|a| a.private);
         let shared = share::Shared {
             url: self.url.clone(),
@@ -390,7 +404,15 @@ impl ArtifactView {
         if self.menu.take().is_some() {
             return cx.notify();
         }
-        let items = share::items(&self.url, !matches!(self.body, Body::Notice(MISSING)));
+        let mut items = share::items(&self.url, !matches!(self.body, Body::Notice(MISSING)));
+        let connected = live::claude(cx).read(cx).connected() == Some(true);
+        if connected && is_address(&self.url) && !matches!(self.body, Body::Notice(_)) {
+            items.push(
+                MenuAction::new(LIVE, "Live Version")
+                    .icon("globe")
+                    .checked(self.prefers_live),
+            );
+        }
         let anchor = Anchor::Slot(self.share_at.clone());
         self.menu = Some(OpenMenu::new(
             "Share",
@@ -444,6 +466,42 @@ impl ArtifactView {
             .on_click(move |_, _, cx| cx.open_url(&url))
     }
 
+    /// What is instead of the artifact, with the ways to it.
+    fn notice(
+        &self,
+        text: &'static str,
+        first: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let copy = notice_button("artifact-notice-copy", "Copy Link")
+            .on_click(cx.listener(|this, _, window, cx| this.share("share-copy-link", window, cx)));
+        div()
+            .debug_selector(|| "artifact-notice".into())
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .p_6()
+            .text_size(px(13.))
+            .text_color(content(0.6))
+            .child(text)
+            .when(is_address(&self.url), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_center()
+                        .gap_2()
+                        .children(first)
+                        .child(self.open_on_claude())
+                        .child(copy),
+                )
+            })
+            .into_any_element()
+    }
+
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
         let files = match &self.source {
             Source::Files(files) if !matches!(self.body, Body::Notice(MISSING)) => files.clone(),
@@ -492,6 +550,9 @@ impl ArtifactView {
                 icon_button("artifact-reload", "Reload", "refresh")
                     .debug_selector(|| "artifact-reload".into())
                     .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(live) = &this.live {
+                            return live.page.update(cx, |page, _| page.reload_page());
+                        }
                         this.body = Body::Loading;
                         this.reload(cx);
                         cx.notify();
@@ -576,9 +637,11 @@ impl Render for ArtifactView {
             }));
         }
         let light = is_light();
-        let as_of = self.as_of(cx);
+        let live = self.page_body(window, cx);
+        let as_of = (live.is_none()).then(|| self.as_of(cx)).flatten();
         let mut notice = None;
         let body = match &mut self.body {
+            _ if live.is_some() => live.unwrap_or_else(|| div().into_any_element()),
             Body::Loading => div()
                 .size_full()
                 .flex()
@@ -597,32 +660,10 @@ impl Render for ArtifactView {
                 self.page.element(page.clone(), light)
             }
             Body::Markdown(view) => view.clone().into_any_element(),
-            Body::Notice(text) => div()
-                .debug_selector(|| "artifact-notice".into())
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .p_6()
-                .text_size(px(13.))
-                .text_color(content(0.6))
-                .child(*text)
-                .when(is_address(&self.url), |d| {
-                    let copy =
-                        notice_button("artifact-notice-copy", "Copy Link").on_click(cx.listener(
-                            |this, _, window, cx| this.share("share-copy-link", window, cx),
-                        ));
-                    d.child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(self.open_on_claude())
-                            .child(copy),
-                    )
-                })
-                .into_any_element(),
+            Body::Notice(text) => {
+                let text = *text;
+                self.notice(text, None, cx)
+            }
         };
         div()
             .id("artifact")
@@ -641,6 +682,7 @@ impl Render for ArtifactView {
             .flex_col()
             .child(self.header(cx))
             .children(self.note.bar())
+            .children(self.sign_in_bar(cx))
             .children((as_of).map(|text| bar("artifact-as-of", "clock", text)))
             .children(notice.map(|notice| {
                 bar("artifact-needs-claude", "alert-circle", notice.into())

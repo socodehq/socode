@@ -139,9 +139,11 @@ pub(crate) enum Opens {
     Project(String),
     Little,
     System,
-    /// An artifact's own tab, never its page: SOCode's browser may not be
-    /// signed in there.
+    /// An artifact's own tab.
     Artifact,
+    /// A window an artifact's page opened, which keeps its opener
+    /// ([`crate::browser::BrowserPage::adopt_popup`]).
+    Popup(u64),
     /// A local file's page (a file's "Open in Browser"): the project's tab
     /// already at it shows and reloads, else a new one opens.
     File,
@@ -250,7 +252,7 @@ pub(crate) fn open_link(url: &str, invert: bool, window: &Window, cx: &mut App) 
 
 /// Hands `url` to the shell of the window it was clicked in. A detached
 /// window's goes to the main window at once, which may not be drawing.
-fn queue(url: &str, opens: Opens, window: &Window, cx: &mut App) {
+pub(crate) fn queue(url: &str, opens: Opens, window: &Window, cx: &mut App) {
     if window.root::<super::DetachedRoot>().flatten().is_some() {
         let (from, url) = (window.window_handle(), url.to_owned());
         cx.defer(move |cx| {
@@ -525,6 +527,14 @@ impl Shell {
                 self.new_browser_pane(Some(url), window, cx);
             }
             Opens::Project(_) | Opens::Here => self.new_browser_pane(Some(url), window, cx),
+            Opens::Popup(id) => {
+                self.new_browser_pane(Some(url), window, cx);
+                if let Some(page) =
+                    (self.focused_browser_pane()).and_then(|pane| self.browser_page(pane, cx))
+                {
+                    page.update(cx, |page, cx| page.adopt_popup(id, cx));
+                }
+            }
             Opens::File => self.open_file_page(url, window, cx),
             Opens::Artifact => self.open_artifact(&url, window, cx),
         }

@@ -399,6 +399,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "browser password manager save sign in login autofill suggest 1password",
     ),
     (
+        "browser-claude",
+        Section::Browser,
+        "claude.ai connection",
+        "browser artifact document sign in sign out disconnect login cookies account",
+    ),
+    (
         "browser-site-permissions",
         Section::Browser,
         "Site permissions",

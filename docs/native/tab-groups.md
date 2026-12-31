@@ -275,11 +275,10 @@ activity panel. Without the setting nothing here applies.
   one. In a narrow panel the detail is shortened first, then the shortcut goes;
   the name is never cut. The arrow keys, Return and Space work in it.
 - **Artifacts** (`artifact.rs`, `shell/artifacts.rs`). The library and each
-  artifact are tabs like the others. An artifact opens in its own tab, never as
-  a claude.ai page, from the library, Outputs, the call's row in the chat and
-  its link there; one artifact, by its address, keeps one tab. A link to an
-  artifact SOCode does not know opens a tab that says so. See
-  [Artifacts](artifacts.md).
+  artifact are tabs like the others. An artifact opens in its own tab
+  from the library, Outputs, the call's row in the chat and its link there;
+  one artifact, by its address, keeps one tab. Without a saved copy the tab
+  shows it on claude.ai after one sign-in. See [Artifacts](artifacts.md).
 - **Widths.** The divider drags; a double click on it restores the default
   share. The chat keeps at least 360 points and the panel 320. In a pane
   without room for both, the panel covers the chat until it is closed;
@@ -353,10 +352,10 @@ Its sections show only what there is:
   it. A row shows the page or device where it is: a panel, open or not, a
   group or a window. The tooltip has the page's address without a login, query
   or fragment, or the device's state.
-- **Outputs**: documents the chat wrote (Markdown, pages, images, PDF, text
-  and data files among its edited files), the visuals it showed and the
-  artifacts it published: a finished `Artifact` tool call that names a file
-  and answers `Published … at` a claude.ai artifact link. A document or an
+- **Outputs**: the artifacts and Claude Docs documents the chat made, newest
+  first and as soon as their call has finished, then documents it wrote
+  (Markdown, pages, images, PDF, text and data files among its edited files)
+  and the visuals it showed. A document or an
   artifact opens in the panel; a visual scrolls the chat to it. **Library** in
   its header opens the artifacts of the project.
 - **Changes** (`shell/session_changes.rs`): what the chat's own checkout

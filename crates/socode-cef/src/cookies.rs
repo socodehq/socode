@@ -1,4 +1,4 @@
-//! Writing cookies into a profile: the
+//! The names of a site's cookies in a profile, and writing cookies into it: the
 //! cookies an import brought, through the profile's `CefCookieManager`.
 //! A cookie replaces the one with the same name, domain and path.
 //!
@@ -163,4 +163,104 @@ pub fn set_cookies(
         }
     }
     batch.borrow_mut().release();
+}
+
+struct Names {
+    host: String,
+    delete: bool,
+    found: Vec<String>,
+    manager: CookieManager,
+    done: Option<Box<dyn FnOnce(Vec<String>)>>,
+}
+
+// CEF lets go of the visitor after the last cookie, or at once without any.
+impl Drop for Names {
+    fn drop(&mut self) {
+        if self.delete {
+            self.manager.flush_store(None);
+        }
+        if let Some(done) = self.done.take() {
+            done(std::mem::take(&mut self.found));
+        }
+    }
+}
+
+wrap_cookie_visitor! {
+    struct NameVisitor {
+        names: Rc<RefCell<Names>>,
+    }
+
+    impl CookieVisitor {
+        fn visit(
+            &self,
+            cookie: Option<&Cookie>,
+            _count: ::std::os::raw::c_int,
+            _total: ::std::os::raw::c_int,
+            delete_cookie: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            let mut names = self.names.borrow_mut();
+            if let Some(cookie) = cookie
+                && of_host(&cookie.domain.to_string(), &names.host)
+            {
+                names.found.push(cookie.name.to_string());
+                if let Some(delete_cookie) = delete_cookie {
+                    *delete_cookie = names.delete as i32;
+                }
+            }
+            1
+        }
+    }
+}
+
+/// Whether a cookie of `domain` belongs to `host` or a host under it.
+fn of_host(domain: &str, host: &str) -> bool {
+    let domain = domain.trim_start_matches('.');
+    domain
+        .strip_suffix(host)
+        .is_some_and(|under| under.is_empty() || under.ends_with('.'))
+}
+
+/// The names of `profile`'s cookies of `host` and the hosts under it, never
+/// their values (on the main thread, with CEF running). `delete` removes them.
+pub fn cookie_names(
+    profile: &crate::Profile,
+    host: &str,
+    delete: bool,
+    done: impl FnOnce(Vec<String>) + 'static,
+) {
+    let manager = crate::runtime::is_started()
+        .then(|| {
+            crate::profile::request_context(profile)
+                .or_else(cef::request_context_get_global_context)
+        })
+        .flatten()
+        .and_then(|context| context.cookie_manager(None));
+    let Some(manager) = manager else {
+        return done(Vec::new());
+    };
+    let mut visitor = NameVisitor::new(Rc::new(RefCell::new(Names {
+        host: host.to_owned(),
+        delete,
+        found: Vec::new(),
+        manager: manager.clone(),
+        done: Some(Box::new(done)),
+    })));
+    manager.visit_all_cookies(Some(&mut visitor));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_host_has_its_own_cookies_and_those_of_hosts_under_it() {
+        for (domain, ours) in [
+            ("one.test", true),
+            (".one.test", true),
+            ("www.one.test", true),
+            ("someone.test", false),
+            ("one.test.other", false),
+            ("test", false),
+        ] {
+            assert_eq!(super::of_host(domain, "one.test"), ours, "{domain}");
+        }
+    }
 }

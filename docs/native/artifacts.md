@@ -9,8 +9,7 @@ Documents a chat makes with the Claude Docs connector are listed with them.
 
 A click on an artifact's claude.ai address opens its tab in SOCode, with "Open
 in a side panel" on or off, whatever the link rules say and whether or not SOCode
-knows the artifact. It never opens the page in SOCode's browser, which may only
-show a login there. This holds for replies, terminals, tool rows, Outputs, Mono
+knows the artifact. It never leads to a login page. This holds for replies, terminals, tool rows, Outputs, Mono
 documents and tabs in windows of their own. Shift-click still opens a link in
 the other browser. Not covered are a link inside a web page, and one that another
 app hands to SOCode as the default browser. If SOCode is the default browser, that
@@ -40,8 +39,8 @@ tab one.
 A click opens the artifact in a tab of its own; one artifact keeps one tab.
 Its header has a way back to the library, the title, the versions when there
 are several, Reload, View Source and Share. Published again, the tab shows the
-new version, unless an older one was picked. Without a copy it says so and
-offers Open on claude.ai, in the default browser, and Copy Link.
+new version, unless an older one was picked. Without a copy it shows the
+artifact on claude.ai, once that is connected.
 
 A Claude Docs document has no file. SOCode shows its text only when the call that
 made it holds all of it, with the date it is from, and drops that text when the
@@ -62,6 +61,46 @@ origin.
 Pages are drawn on macOS only; elsewhere the viewer offers Open on claude.ai. A
 page that uses `window.claude` is drawn with a line saying that parts of it
 only work there.
+
+## Outputs
+
+What a chat made is at the top of Outputs in the activity panel, newest first and
+before files and visuals, as soon as its call has finished, while the turn still
+runs. A click opens the tab. A closed activity panel stays closed.
+
+## Connecting claude.ai
+
+An artifact without a saved copy, or of a kind SOCode does not draw, is read on
+claude.ai itself, inside the artifact's tab (macOS only). That takes one sign-in:
+
+- **Not connected**, the tab offers **Connect claude.ai**, Open on claude.ai (in
+  the default browser) and Copy Link. No login page shows unless Connect is
+  pressed.
+- **Connect** opens claude.ai's own sign-in page in the tab, with the host of the
+  page above it and Cancel. The user signs in there; SOCode has no part in it.
+  Windows the sign-in opens are browser tabs. When it is done, the tab goes on
+  to the artifact.
+- **Connected**, such artifacts open directly. The page loads out of sight first:
+  if claude.ai asks for a sign-in instead, because the session expired, the tab
+  offers Connect again and does not show the login.
+- **Disconnect** is in Settings > Browser > claude.ai connection. After asking, it
+  deletes the cookies of claude.ai and the hosts under it, and no others.
+
+The page uses the shared default profile of SOCode's browser, whose cookies stay
+after a restart, whatever profile the project has. Who signed in to claude.ai in
+that browser, or imported the cookies from another one, is therefore connected
+already. SOCode stores no sign-in and no flag of its own: it looks whether the
+profile has claude.ai's session cookie, by its name and never its value, and at
+the address the page ends up at. It does not use the agents' own sign-in. The
+tab's page is not among the agents' browser tabs, and its visits are not in the
+browser's history. A sign-in in the shared profile does count for every tab that
+uses it, though, also for one that an agent opens; a project with an isolated
+browser profile keeps its agents out of it.
+
+A saved copy always opens from the copy, without a sign-in and without looking for
+one, in the isolated viewer that shares nothing with the browser's profile.
+Once SOCode knows that claude.ai is connected, the Share menu of a saved
+artifact has **Live Version**, which shows claude.ai's page instead.
 
 ## Share
 
@@ -119,4 +158,6 @@ own transcript files are not read.
 - `crates/socode-core/src/store/artifacts.rs`: the list and the copies.
 - `crates/socode-gpui/src/artifact.rs` and `artifact/`: the viewer, the
   library, its tab and the Share menu.
+- `crates/socode-gpui/src/artifact/live.rs`: the connection to claude.ai and its
+  page in the tab.
 - `crates/socode-gpui/src/shell/artifacts.rs`: opening them from everywhere.

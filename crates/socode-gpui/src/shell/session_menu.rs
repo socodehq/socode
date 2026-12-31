@@ -259,19 +259,20 @@ impl Shell {
         local_repo(Path::new(self.session_working_copy(host, cx)))?.remote
     }
 
-    fn menu_outputs(&self, host: i64, cx: &App) -> Vec<Output> {
+    pub(super) fn menu_outputs(&self, host: i64, cx: &App) -> Vec<Output> {
         let Some(view) = self.sessions.get(&host) else {
             return Vec::new();
         };
         let conversation = view.read(cx);
-        let mut outputs: Vec<Output> = (conversation.session_edits().iter().rev())
-            .filter_map(|path| {
+        let mut outputs = self.artifacts(host, cx);
+        outputs.extend(
+            (conversation.session_edits().iter().rev()).filter_map(|path| {
                 Some(Output::File {
                     kind: output_kind(path)?,
                     path: path.clone(),
                 })
-            })
-            .collect();
+            }),
+        );
         let rows = conversation.transcript.read(cx).history_rows();
         let mut visuals: Vec<(String, String, usize)> = Vec::new();
         for at in 0..rows.len() {
@@ -294,7 +295,6 @@ impl Shell {
         outputs.extend(
             (visuals.into_iter().rev()).map(|(id, title, row)| Output::Visual { id, row, title }),
         );
-        outputs.extend(self.artifacts(host, cx));
         outputs
     }
 }

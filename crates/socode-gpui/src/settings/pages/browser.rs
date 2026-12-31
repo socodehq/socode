@@ -17,6 +17,7 @@ impl SettingsView {
             let mut data = self.site_permission_rows(true, cx);
             let first = data.is_empty();
             data.extend(self.browser_import_rows(first, cx));
+            data.push(self.claude_row());
             page.push(self.group(None, false, "Sites and data", None, None, data));
         }
         let first = page.is_empty();
@@ -95,6 +96,22 @@ impl SettingsView {
             ),
             self.external_cdp_row(&p, cx),
         ]
+    }
+
+    fn claude_row(&self) -> AnyElement {
+        self.row(
+            Some("browser-claude"),
+            false,
+            "claude.ai connection",
+            Some("Artifacts without a saved copy open with your sign-in to claude.ai in SOCode's browser. Disconnecting signs out of claude.ai there and of nothing else.".into()),
+            vec![
+                secondary_button("browser-claude-disconnect", "Disconnect claude.ai", false, false)
+                    .debug_selector(|| "browser-claude-disconnect".into())
+                    .child("Disconnect")
+                    .on_click(|_, window, cx| crate::artifact::live::ask_disconnect(window, cx))
+                    .into_any_element(),
+            ],
+        )
     }
 
     /// "Allow external CDP connections" and its "Copy endpoint": what Playwright's `connectOverCDP`

@@ -7,6 +7,10 @@ use crate::shell::session_menu::tests::{finish_turn, on_in, publish_row, tool_ro
 use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 use tempfile::TempDir;
 
+#[cfg(target_os = "macos")]
+#[path = "artifact_live_tests.rs"]
+mod live;
+
 const PLAN: &str = "https://claude.ai/artifact/plan-1";
 const NOTES: &str = "https://claude.ai/artifact/notes-2";
 

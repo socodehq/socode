@@ -101,6 +101,11 @@ impl Library {
         library
     }
 
+    /// The data mode's folder, where the browser keeps its profiles too.
+    pub(super) fn data_dir(&self) -> Option<PathBuf> {
+        Some(locked(&self.store).ok()?.data_dir()?.to_path_buf())
+    }
+
     /// `prepared` starts at once; `work` waits for the changes before it.
     fn change<T: Send + 'static>(
         &mut self,
