@@ -268,6 +268,43 @@ fn every_tool_of_the_bar_opens_in_the_side_panel(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_git_tool_window_opens_in_the_dock_and_its_diffs_in_the_side_panel(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    click(cx, side(chat));
+    click(cx, row("graph"));
+    click(cx, "footer-git".into());
+    assert!(bounds(cx, "git-tool-window".into()).is_some());
+    assert_eq!(tab(window, cx), Some(RightTab::Graph));
+
+    window
+        .update(cx, |shell, _, cx| {
+            let view = shell.git_tool_window.clone().unwrap();
+            view.update(cx, |_, cx| {
+                cx.emit(crate::git_tool_window::OpenCommitFile {
+                    cwd: "/work/monocode".into(),
+                    sha: "abcdef1234".into(),
+                    short_sha: "abcdef1".into(),
+                    subject: "Fix".into(),
+                    path: "a.rs".into(),
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, _| {
+            let pane = shell.shown_panel(chat).unwrap().visible;
+            assert!(shell.workspace.review_owners.contains_key(&pane));
+        })
+        .unwrap();
+
+    click(cx, "footer-git".into());
+    assert!(bounds(cx, "git-tool-window".into()).is_none());
+    assert_eq!(shown(cx, chat), (false, true));
+}
+
+#[gpui::test]
 fn a_tool_stays_a_tab_beside_what_it_opened(cx: &mut TestAppContext) {
     let (window, chat) = on(cx);
     let cx = &mut VisualTestContext::from_window(window.into(), cx);

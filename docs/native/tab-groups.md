@@ -235,6 +235,9 @@ activity panel. Without the setting nothing here applies.
   the setting is off. The tools hidden from the bar and the Scratches choice
   count for the side panel; a right click on its strip or start view changes
   them.
+- **The Git tool window stays in the terminal dock**, opened by the footer's
+  **Git** button or its action as without the setting. A file picked in it opens
+  its diff by the rules below, in the side panel of the focused chat.
 - **A pane without a chat** (a file, a terminal, a page, a database) has only
   the Side Panel button, for the tools. Its width is the right panel's.
 - Where no pane is on screen (nothing open yet, a sleeping project, a Mono in
