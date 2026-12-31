@@ -10,22 +10,28 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request, or to master, replaces the run before it:
+# macOS machines are scarce, and only the latest state matters.
 concurrency:
-  group: native-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: native-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  MANIFEST: crates/socode-gpui/Cargo.toml
+  PACKAGES: -p socode-core -p socode-plugins -p socode-catalog -p socode-cef -p socode-gpui
+  # The app's own crate is most of the build, and optimizing it took most of
+  # the job. Its dependencies stay optimized, as in the native-dev profile.
+  UNOPTIMIZED: profile.native-dev.package.socode-gpui.opt-level=0
+  # Outside the target directory, whose loose files the cache leaves out.
+  CEF_PATH: /Users/runner/cef-sdk
+
 jobs:
-  core:
-    name: Core (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS only until the Linux and Windows builds start: socode-core
-        # does not build there yet (macOS-only code in mcp/login.rs, Unix
-        # file modes in socode-plugins/src/install.rs). Add ubuntu-latest and
-        # windows-latest back with those ports.
-        os: [macos-15]
-    runs-on: ${{ matrix.os }}
+  # One job for everything, so a push takes one macOS machine. macOS only
+  # until the Linux and Windows builds start: socode-core does not build there
+  # yet (macOS-only code in mcp/login.rs).
+  desktop:
+    name: SOCode (macOS)
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,33 +39,25 @@ jobs:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
-      - name: Install Linux core dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libdbus-1-dev pkg-config
+          components: rustfmt, clippy
+      # The quick checks first: they fail before anything is compiled.
+      - run: cargo fmt --manifest-path "$MANIFEST" --all --check
       - run: node --test scripts/native-dependencies.test.mjs scripts/appcast.test.mjs scripts/bundle-macos.test.mjs
-      - run: cargo clippy --manifest-path crates/socode-gpui/Cargo.toml --locked -p socode-core -p socode-plugins -p socode-catalog --all-targets --profile native-dev -- -D warnings
+      # Compiled dependencies and the Chromium SDK they build against. Only master
+      # saves them: pull requests read its cache, and copies of their own
+      # would push it out of the repository's 10 GB.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/socode-gpui
+          cache-directories: /Users/runner/cef-sdk
+          # A failed test does not make the dependencies any less good.
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      # cef-dll-sys builds Chromium's C++ wrapper with CMake and Ninja.
+      - run: command -v ninja || brew install ninja
+      - run: cargo clippy --manifest-path "$MANIFEST" --locked $PACKAGES --all-targets --profile native-dev -- -D warnings
       - uses: taiki-e/install-action@nextest
       # Each test in its own process: tests share process-wide services (the
       # run registry), so in one process one test's leftovers wake the next.
-      - run: cargo nextest run --manifest-path crates/socode-gpui/Cargo.toml --locked -p socode-core -p socode-plugins -p socode-catalog --cargo-profile native-dev
-
-  desktop:
-    name: SOCode (macOS)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      # cef-dll-sys builds Chromium's C++ wrapper with CMake and Ninja.
-      - run: command -v ninja || brew install ninja
-      - run: cargo fmt --manifest-path crates/socode-gpui/Cargo.toml --all --check
-      - run: cargo clippy --manifest-path crates/socode-gpui/Cargo.toml --locked -p socode-core -p socode-cef -p socode-gpui --all-targets --profile native-dev -- -D warnings
-      - uses: taiki-e/install-action@nextest
-      # Each test in its own process (see the core job).
-      - run: cargo nextest run --manifest-path crates/socode-gpui/Cargo.toml --locked -p socode-core -p socode-cef -p socode-gpui --cargo-profile native-dev
-      - run: cargo build --manifest-path crates/socode-gpui/Cargo.toml --locked -p socode-gpui -p socode-cef -p socode-core --bin socode-gpui --bin socode-cef-helper --bin socode-pty-exec --profile native-dev
-
+      - run: cargo nextest run --manifest-path "$MANIFEST" --locked $PACKAGES --cargo-profile native-dev --config "$UNOPTIMIZED"
+      - run: cargo build --manifest-path "$MANIFEST" --locked -p socode-gpui -p socode-cef -p socode-core --bin socode-gpui --bin socode-cef-helper --bin socode-pty-exec --profile native-dev --config "$UNOPTIMIZED"
