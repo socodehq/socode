@@ -15,7 +15,9 @@
 //! are read each time. A binary file is remembered as binary, without its
 //! bytes. When the cache is full, the files no search has read for the
 //! longest make room: those of a project that was closed, or files that were
-//! deleted, go first.
+//! deleted, go first. All of it goes once no search has run for a while, and a
+//! project's part when the project closes or sleeps ([`super::project::release_idle`],
+//! [`super::project::release_project`]).
 use std::{
     collections::HashMap,
     fs::Metadata,
@@ -24,7 +26,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         LazyLock, RwLock,
     },
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 /// Larger files are read from disk on every search.
@@ -78,6 +80,19 @@ struct Cache {
 }
 
 impl Cache {
+    fn drop_under(&mut self, root: &Path) {
+        let mut freed = 0;
+        self.entries.retain(|path, entry| {
+            let keep = !path.starts_with(root);
+            if !keep {
+                freed += entry.cost();
+            }
+            keep
+        });
+        self.bytes -= freed;
+        self.entries.shrink_to_fit();
+    }
+
     fn tick(&self) -> u64 {
         self.clock.fetch_add(1, Ordering::Relaxed)
     }
@@ -124,11 +139,34 @@ impl Cache {
 }
 
 static CACHE: LazyLock<RwLock<Cache>> = LazyLock::new(Default::default);
+/// When a search last read a file, in milliseconds since the epoch.
+static LAST_READ: AtomicU64 = AtomicU64::new(0);
+
+/// Drops everything when no search has read a file for `idle`. Returns
+/// whether it did.
+pub(crate) fn release_idle(idle: Duration) -> bool {
+    let quiet = crate::time::now_ms().saturating_sub(LAST_READ.load(Ordering::Relaxed));
+    if u128::from(quiet) < idle.as_millis() {
+        return false;
+    }
+    let mut cache = CACHE.write().unwrap_or_else(|p| p.into_inner());
+    let old = std::mem::take(&mut *cache);
+    drop(cache);
+    // Freed outside the lock: there may be tens of thousands of entries.
+    !old.entries.is_empty()
+}
+
+/// Drops the files under `root`.
+pub(crate) fn release_under(root: &Path) {
+    let mut cache = CACHE.write().unwrap_or_else(|p| p.into_inner());
+    cache.drop_under(root);
+}
 
 /// The contents of `path`, whose metadata the walk has just read: from
 /// memory when the file is unchanged since it was kept, else from disk (and
 /// kept). None when the file cannot be read.
 pub(crate) fn read(path: &Path, metadata: &Metadata) -> Option<Contents> {
+    LAST_READ.store(crate::time::now_ms(), Ordering::Relaxed);
     let len = metadata.len();
     let modified = metadata.modified().ok();
     {
@@ -226,6 +264,26 @@ mod tests {
             text(read(&path, &meta)).as_deref(),
             Some("second, longer version\n")
         );
+    }
+
+    #[test]
+    fn dropping_a_folder_keeps_the_others_and_the_count() {
+        let entry = || Entry {
+            len: 100,
+            modified: None,
+            stored: Stored::Text {
+                packed: vec![0; 100].into_boxed_slice(),
+                len: 100,
+            },
+            used: AtomicU64::new(0),
+        };
+        let mut cache = Cache::default();
+        for path in ["/p/a.rs", "/p/src/b.rs", "/p2/c.rs"] {
+            cache.keep(Path::new(path), entry(), 10_000, 10_000);
+        }
+        cache.drop_under(Path::new("/p"));
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.bytes, cache.entries[Path::new("/p2/c.rs")].cost());
     }
 
     #[test]

@@ -435,6 +435,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
     browse_little::bind(cx);
 }
 
+/// How long file contents stay in memory after the last content search.
+const SEARCH_MEMORY_IDLE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 /// Windows has no caption of its own (`appears_transparent`), so the app
 /// draws the window controls. Test windows keep the captionless geometry
 /// that Linux tests get from server decorations.
@@ -1259,6 +1262,9 @@ impl Shell {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(30))
                     .await;
+                cx.background_executor()
+                    .spawn(async { socode_core::search::project::release_idle(SEARCH_MEMORY_IDLE) })
+                    .detach();
                 if this
                     .update(cx, |this, cx| {
                         this.poll_reminders(cx);

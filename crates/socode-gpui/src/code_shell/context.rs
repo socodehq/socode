@@ -10,7 +10,7 @@
 use crate::{file_editor::FileEditor, shell::Shell};
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, WeakEntity, Window};
 use socode_core::{code::toolchain::Toolchain, files::path_key, terminal_setup::TerminalSetup};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One working copy of a project: the project's own folder, or a worktree
 /// of it. `project` is the project's path as the shell knows it.
@@ -153,6 +153,26 @@ pub(super) fn track(shell: &mut Shell, cx: &mut Context<Shell>) {
         if !before.asleep.contains(project) {
             changes.push(CodeEvent::ProjectSlept(project.clone()));
         }
+    }
+    // What searches keep of a project goes when the project does.
+    let released: Vec<_> = changes
+        .iter()
+        .filter_map(|change| match change {
+            CodeEvent::ProjectClosed(project) | CodeEvent::ProjectSlept(project) => {
+                Some(PathBuf::from(project))
+            }
+            CodeEvent::CheckoutRemoved(checkout) => Some(PathBuf::from(&checkout.folder)),
+            _ => None,
+        })
+        .collect();
+    if !released.is_empty() {
+        cx.background_executor()
+            .spawn(async move {
+                for root in &released {
+                    socode_core::search::project::release_project(root);
+                }
+            })
+            .detach();
     }
     for project in &before.asleep {
         if !next.asleep.contains(project) && next.projects.contains(project) {
