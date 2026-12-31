@@ -156,7 +156,7 @@ fn filled(value: &serde_json::Value) -> Option<String> {
 }
 
 pub fn is_address(url: &str) -> bool {
-    url.starts_with("https://claude.ai/") && url.contains("/artifact/")
+    url.starts_with("https://claude.ai/") && address(url).contains("/artifact/")
 }
 
 /// `url` without what may follow the artifact's id.
@@ -602,6 +602,18 @@ mod tests {
             format!("https://example.com/artifact/{id}"),
         ] {
             assert!(!shows_artifact(&home, &url), "{url}");
+        }
+    }
+
+    #[test]
+    fn an_artifact_named_after_the_path_is_no_address() {
+        assert!(is_address(PLAN) && is_address(&format!("{PLAN}?version=2")));
+        for url in [
+            "https://claude.ai/login?returnTo=/artifact/a1",
+            "https://claude.ai/new#/artifact/a1",
+            "https://example.com/artifact/a1",
+        ] {
+            assert!(!is_address(url), "{url}");
         }
     }
 
