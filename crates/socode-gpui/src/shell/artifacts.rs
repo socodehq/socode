@@ -35,19 +35,27 @@ impl Shell {
             // The name is near the start, so other calls' long results are
             // not read on every draw.
             let named = (row.text.split_once("\"name\":\""))
-                .is_some_and(|(_, rest)| rest.starts_with("Artifact\""));
+                .and_then(|(_, rest)| rest.split('"').next())
+                .is_some_and(artifacts::publishes);
             if !named {
                 continue;
             }
             let Ok(call) = serde_json::from_str::<socode_core::tool::ToolCall>(&row.text) else {
                 continue;
             };
+            if artifacts::edits_document(&call) {
+                (made.iter_mut()).for_each(|(_, made)| made.text = None);
+            }
             let Some(mut new) = artifacts::published(&call) else {
                 continue;
             };
-            let folder = Path::new(self.session_working_copy(host, cx));
-            new.path = folder.join(&new.path).to_string_lossy().into_owned();
             new.url = artifacts::address(&new.url).to_owned();
+            if !new.path.is_empty() {
+                let folder = Path::new(self.session_working_copy(host, cx));
+                new.path = folder.join(&new.path).to_string_lossy().into_owned();
+            } else if new.title.is_none() && made.iter().any(|(_, old)| old.url == new.url) {
+                continue;
+            }
             made.retain(|(_, old)| old.url != new.url);
             made.push((call.id, new));
         }
@@ -60,43 +68,35 @@ impl Shell {
         let library = library.read(cx);
         (self.published_by(host, cx).into_iter())
             .map(|(_, made)| Output::Artifact {
-                title: (library.find(&made.url)).map_or_else(
-                    || artifacts::title(&made.path, None),
-                    |artifact| artifact.title.clone(),
-                ),
+                title: (library.find(&made.url))
+                    .map_or_else(|| made.name(None), |artifact| artifact.title.clone()),
                 tooltip: made.description.unwrap_or_else(|| made.url.clone()),
                 url: made.url,
             })
             .collect()
     }
 
-    /// Opens the artifact at `url` if the library has it or the chat in front
-    /// published it.
-    pub(super) fn open_artifact(
-        &mut self,
-        url: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    /// Opens the artifact at `url`, which the library may not have.
+    pub(super) fn open_artifact(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         let url = artifacts::address(url);
         let kept = library(cx).read(cx).entry(url, cx);
         let made = || {
             let chat = self.workspace.active?;
             let (_, made) =
                 (self.published_by(chat, cx).into_iter()).find(|(_, made)| made.url == url)?;
-            Some((artifacts::title(&made.path, None), made.path))
+            Some((made.url.clone(), made.name(None), made.path))
         };
-        let Some((title, path)) = kept.map(|entry| (entry.title, entry.path)).or_else(made) else {
-            return false;
-        };
+        let (url, title, path) = kept
+            .map(|entry| (entry.url, entry.title, entry.path))
+            .or_else(made)
+            .unwrap_or_else(|| (url.to_owned(), "Artifact".into(), String::new()));
         let tab = ReviewTab::Artifact {
             cwd: self.workspace.project.clone(),
-            url: url.to_owned(),
+            url,
             path,
             title,
         };
         self.open_review_tab(tab, OpenIn::default(), window, cx);
-        true
     }
 
     pub(super) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -135,10 +135,11 @@ impl Shell {
     pub(super) fn keep_artifacts(&mut self, host: i64, cx: &mut Context<Self>) {
         for (call, made) in self.published_by(host, cx) {
             let key = (host, made.url.clone());
-            if self.artifacts_seen.get(&key) == Some(&call) {
+            let seen = (call.clone(), made.text.is_some());
+            if self.artifacts_seen.get(&key) == Some(&seen) {
                 continue;
             }
-            self.artifacts_seen.insert(key, call.clone());
+            self.artifacts_seen.insert(key, seen);
             let chat = self.session_metadata(host, cx).summary.clone();
             library(cx).update(cx, |library, cx| library.keep(chat, call, made, cx));
         }

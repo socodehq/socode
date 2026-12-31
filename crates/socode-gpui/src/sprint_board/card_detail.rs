@@ -1830,9 +1830,9 @@ fn sections(view: &CardDetail, cx: &mut Context<CardDetail>) -> Vec<AnyElement> 
                         .gap_2()
                         .text_size(px(12.))
                         .when(!url.is_empty(), |d| {
-                            d.cursor_pointer()
-                                .hover(|s| s.bg(content(0.06)))
-                                .on_click(move |_, _, cx| cx.open_url(&url))
+                            d.cursor_pointer().hover(|s| s.bg(content(0.06))).on_click(
+                                move |_, _, cx| crate::shell::browser_links::open_outside(&url, cx),
+                            )
                         })
                         .child(icon("file", 13.))
                         .child(div().flex_1().min_w_0().truncate().child(file.name.clone()))

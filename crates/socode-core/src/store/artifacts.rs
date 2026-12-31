@@ -4,7 +4,7 @@
 //! database, which keeps megabytes of pages out of it and of its backups.
 //! Unlike a conversation's own files they stay when the conversation goes.
 use super::{Session, Store};
-use crate::artifacts::{address, title, Artifact, Found, Version, KEEP_VERSIONS};
+use crate::artifacts::{address, Artifact, Found, Version, KEEP_VERSIONS};
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
 
@@ -47,11 +47,30 @@ impl Store {
             |r| r.get(0),
         ))?;
         if known {
-            return Ok(());
+            // The chat changed the document since.
+            return match made.is_document() && found.content.is_none() {
+                true => self.drop_document(conn, &found.call),
+                false => Ok(()),
+            };
         }
         let tx = sql(conn.unchecked_transaction())?;
+        if made.is_document() {
+            // Only the call that made it says more than that it is there.
+            let listed = "SELECT id FROM artifacts WHERE address=?1";
+            if made.title.is_some() {
+                sql(tx.execute(
+                    &format!("DELETE FROM artifact_versions WHERE artifact=({listed})"),
+                    [address(&made.url)],
+                ))?;
+            } else if sql(tx.prepare(listed))?
+                .exists([address(&made.url)])
+                .map_err(|e| e.to_string())?
+            {
+                return Ok(());
+            }
+        }
         let page = (found.content.as_deref()).map(String::from_utf8_lossy);
-        let name = title(&made.path, page.as_deref());
+        let name = made.name(page.as_deref());
         sql(tx.execute(
             "INSERT OR IGNORE INTO artifacts(address,path,project,session_id,title,private)
              VALUES(?1,?2,?3,?4,?5,?6)",
@@ -92,7 +111,7 @@ impl Store {
                     session.cwd,
                     session.id,
                     made.private,
-                    page.is_some(),
+                    page.is_some() || made.title.is_some(),
                     name,
                     made.description
                 ],
@@ -103,7 +122,7 @@ impl Store {
                 let extension = (Path::new(&made.path).extension())
                     .and_then(|e| e.to_str())
                     .filter(|e| e.bytes().all(|b| b.is_ascii_alphanumeric()))
-                    .unwrap_or("txt");
+                    .unwrap_or(if made.path.is_empty() { "md" } else { "txt" });
                 let file = format!("{number}.{}", extension.to_ascii_lowercase());
                 write_copy(&dir, &file, content).map_err(|e| e.to_string())?;
                 Some(file)
@@ -116,6 +135,18 @@ impl Store {
         ))?;
         self.drop_old_versions(&tx, id)?;
         sql(tx.commit())
+    }
+
+    fn drop_document(&self, conn: &Connection, call: &str) -> Result<(), String> {
+        let id = sql(conn.query_row(
+            "UPDATE artifact_versions SET file=NULL WHERE call=?1 RETURNING artifact",
+            [call],
+            |r| r.get(0),
+        ))?;
+        match self.artifact_dir(id).filter(|dir| dir.exists()) {
+            Some(dir) => std::fs::remove_dir_all(dir).map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
     }
 
     fn drop_old_versions(&self, conn: &Connection, id: i64) -> Result<(), String> {
@@ -265,6 +296,8 @@ mod tests {
             made: Published {
                 url: url.into(),
                 path: "/work/plan.html".into(),
+                title: None,
+                text: None,
                 description: Some("Seven days".into()),
                 version: Some(version),
                 private: true,
@@ -386,6 +419,108 @@ mod tests {
             first: true,
             sent_at: None,
         }
+    }
+
+    const DOC: &str = "https://claude.ai/artifact/trip-3";
+
+    /// A Claude Docs call about the document at [`DOC`].
+    fn docs(id: &str, name: &str, input: serde_json::Value) -> Row {
+        let answer = json!({"verdict": "ok", "frame": {"url": DOC, "artifactUrl": DOC}});
+        let name = format!("mcp__claude_ai_Claude_Docs__{name}");
+        tool(id, &name, input, format!("{answer}\n\nMore for the agent."))
+    }
+
+    fn made_of(markdown: &str) -> serde_json::Value {
+        let made = json!({"name": "Trip notes", "doc": {"markdown": markdown}});
+        json!({"batch": [], "container": {"kind": "project", "create": made}})
+    }
+
+    #[test]
+    fn a_second_look_adds_what_has_no_file_and_nothing_twice() {
+        let (_dir, mut store) = open();
+        let chat = store.create("claude", "/work").unwrap();
+        let file = json!({"file_path": "/work/plan.html"});
+        let plan = format!("Published /work/plan.html at {PLAN} (Version 1, private)");
+        let board = "Published at https://claude.ai/artifact/board-2 (Version 1, version id 0a)";
+        let rows = [
+            tool("a", "Artifact", file.clone(), plan),
+            tool(
+                "b",
+                "Artifact",
+                json!({"title": "Team board"}),
+                board.into(),
+            ),
+            docs("c", "batch", made_of("# Trip\n\nMonday.")),
+            docs("d", "read", json!({"ref": {}})),
+        ];
+        store.write_rows(chat.id, 0, &rows).unwrap();
+        // Another chat read it, too.
+        let other = store.create("claude", "/other").unwrap();
+        let read = docs("e", "read", json!({"ref": {}}));
+        store.write_rows(other.id, 0, &[read]).unwrap();
+        // The first look is over, and what it found was removed.
+        let first = found("a", PLAN, 1, Some("<title>Plan</title>"));
+        store.save_artifact(&chat, &first, 0).unwrap();
+        store
+            .save_artifact(&chat, &found("z", PLAN, 2, None), 0)
+            .unwrap();
+        store.save_setting("artifact-library-filled", "1").unwrap();
+
+        let store = Mutex::new(store);
+        for _ in 0..2 {
+            fill(&store).unwrap();
+            let mut all = store.lock().unwrap().artifacts().unwrap();
+            all.sort_by(|a, b| a.title.cmp(&b.title));
+            let listed: Vec<_> = (all.iter())
+                .map(|a| (a.title.as_str(), a.session, texts(a)))
+                .collect();
+            assert_eq!(
+                listed,
+                [
+                    (
+                        "Plan",
+                        chat.id,
+                        vec![(2, None), (1, Some("<title>Plan</title>".into()))]
+                    ),
+                    ("Team board", chat.id, vec![(1, None)]),
+                    (
+                        "Trip notes",
+                        chat.id,
+                        vec![(1, Some("# Trip\n\nMonday.".into()))]
+                    ),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_document_that_is_changed_loses_its_copy_and_stays() {
+        let (_dir, store) = open();
+        let chat = store.create("claude", "/work").unwrap();
+        let mut whole = found("c", DOC, 1, Some("# Trip"));
+        whole.made = Published {
+            url: DOC.into(),
+            title: Some("Trip notes".into()),
+            ..Default::default()
+        };
+        store.save_artifact(&chat, &whole, 0).unwrap();
+        let copy = store.artifacts().unwrap()[0].versions[0].file.clone();
+        assert!(copy
+            .as_ref()
+            .is_some_and(|copy| copy.extension().unwrap() == "md"));
+        whole.content = None;
+        for _ in 0..2 {
+            store.save_artifact(&chat, &whole, 0).unwrap();
+        }
+        assert!(!copy.unwrap().exists());
+        let all = store.artifacts().unwrap();
+        assert_eq!((all.len(), texts(&all[0])), (1, vec![(1, None)]));
+        // Removed, it does not come back for being read.
+        store.remove_artifact(all[0].id).unwrap();
+        whole.call = "r".into();
+        whole.made.title = None;
+        store.save_artifact(&chat, &whole, 0).unwrap();
+        assert!(store.artifacts().unwrap().is_empty());
     }
 
     #[test]

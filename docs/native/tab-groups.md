@@ -277,8 +277,8 @@ activity panel. Without the setting nothing here applies.
 - **Artifacts** (`artifact.rs`, `shell/artifacts.rs`). The library and each
   artifact are tabs like the others. An artifact opens in its own tab, never as
   a claude.ai page, from the library, Outputs, the call's row in the chat and
-  its link there; one artifact, by its address, keeps one tab. A claude.ai link
-  to an artifact no chat published is an ordinary link. See
+  its link there; one artifact, by its address, keeps one tab. A link to an
+  artifact SOCode does not know opens a tab that says so. See
   [Artifacts](artifacts.md).
 - **Widths.** The divider drags; a double click on it restores the default
   share. The chat keeps at least 360 points and the panel 320. In a pane

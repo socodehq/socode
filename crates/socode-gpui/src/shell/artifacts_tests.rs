@@ -3,7 +3,7 @@
 use super::*;
 use crate::artifact::library::library;
 use crate::shell::session_changes::tests::{bounds, click, tipped, toggle_menu};
-use crate::shell::session_menu::tests::{finish_turn, on_in, publish_row};
+use crate::shell::session_menu::tests::{finish_turn, on_in, publish_row, tool_row};
 use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 use tempfile::TempDir;
 
@@ -147,29 +147,116 @@ fn every_way_in_opens_the_same_tab(cx: &mut TestAppContext) {
     assert!(matches!(front(window, cx), ReviewTab::Library { .. }));
 }
 
+/// Every way a click on a link reaches the app: a reply, a terminal and the
+/// other views, what always opens in SOCode, and what never does.
+const CLICKS: [fn(&str, &mut Window, &mut App); 4] = [
+    |url, window, cx| browser_links::open_reply_link(url, false, window, cx),
+    |url, window, cx| browser_links::open_link(url, false, window, cx),
+    |url, window, cx| browser_links::open_in_app(url, window, cx),
+    |url, _, cx| browser_links::open_outside(url, cx),
+];
+
+fn links_open_the_tab(panel: bool, cx: &mut TestAppContext) {
+    let (window, chat, _dir) = shell(&[], cx);
+    window
+        .update(cx, |shell, _, cx| {
+            let preferences = &mut shell.workspace.preferences;
+            preferences.session_side_panel = panel;
+            // Neither the question nor a rule comes before it.
+            preferences.browser_links_asked = false;
+            browser_links::add_route(
+                &mut preferences.browser_link_routes,
+                browser_links::link_match("domain", "claude.ai").unwrap(),
+                browser_links::LinkTarget::Browser,
+            );
+            shell.apply_preferences(cx);
+        })
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    for (ix, click_link) in CLICKS.into_iter().enumerate() {
+        let link = format!("https://claude.ai/artifact/unknown-{ix}");
+        cx.update(|window, cx| click_link(&link, window, cx));
+        cx.run_until_parked();
+        let shown = front(window, cx);
+        assert!(
+            matches!(&shown, ReviewTab::Artifact { url, .. } if *url == link),
+            "{link}: {shown:?}"
+        );
+        assert!(drawn("artifact-notice", cx) && !cx.has_pending_prompt());
+        assert!(!drawn("artifact-source", cx));
+        click(cx, "artifact-notice-copy".into());
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(copied, Some(link));
+    }
+    tabs(window, chat, cx);
+    assert_eq!(cx.opened_url(), None);
+    click(cx, "artifact-notice-open".into());
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://claude.ai/artifact/unknown-3")
+    );
+}
+
 #[gpui::test]
-fn a_link_to_another_artifact_stays_a_link(cx: &mut TestAppContext) {
+fn a_link_to_any_artifact_opens_its_tab_and_never_a_browser(cx: &mut TestAppContext) {
+    links_open_the_tab(true, cx);
+}
+
+#[gpui::test]
+fn without_the_side_panel_a_link_to_any_artifact_opens_its_tab_too(cx: &mut TestAppContext) {
+    links_open_the_tab(false, cx);
+}
+
+#[gpui::test]
+fn without_the_side_panel_the_library_is_a_tab(cx: &mut TestAppContext) {
     let (window, chat, dir) = shell(&[("plan.html", "<p>Day one")], cx);
     window
         .update(cx, |shell, _, cx| {
-            shell.workspace.preferences.browser_links_asked = true;
             shell.workspace.preferences.session_side_panel = false;
             shell.apply_preferences(cx);
         })
         .unwrap();
     publish(window, chat, &[(&file(&dir, "plan.html"), PLAN)], cx);
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    follow(NOTES, cx);
-    assert_eq!(cx.opened_url().as_deref(), Some(NOTES));
-
-    // Without the side panel SOCode's artifacts and the library are tabs.
     follow(PLAN, cx);
     assert!(matches!(front(window, cx), ReviewTab::Artifact { url, .. } if url == PLAN));
     act(OpenArtifacts, cx);
     assert!(matches!(front(window, cx), ReviewTab::Library { .. }));
     assert_eq!(listed(cx), 1);
-    assert_eq!(cx.opened_url().as_deref(), Some(NOTES));
     assert!(tabs(window, chat, cx).is_empty());
+}
+
+#[gpui::test]
+fn a_document_is_listed_and_shows_only_text_a_call_holds(cx: &mut TestAppContext) {
+    let (window, chat, _dir) = shell(&[], cx);
+    let trip = "https://claude.ai/artifact/trip-3";
+    let docs = |tool: &str, input: serde_json::Value| {
+        let answer = serde_json::json!({"verdict": "ok", "frame": {"artifactUrl": trip}});
+        let name = format!("mcp__claude_ai_Claude_Docs__{tool}");
+        tool_row(&name, input, &format!("{answer}\n\nMore for the agent."))
+    };
+    let run = |row, cx: &mut VisualTestContext| {
+        window
+            .update(cx, |shell, _, cx| finish_turn(shell, chat, vec![row], cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let made = serde_json::json!({"name": "Trip notes", "doc": {"markdown": "# Trip\n\nMonday."}});
+    let make = serde_json::json!({"batch": [], "container": {"kind": "project", "create": made}});
+    run(docs("batch", make), cx);
+    act(OpenArtifacts, cx);
+    assert_eq!(listed(cx), 1);
+    click(cx, "library-row-0".into());
+    assert_eq!(titles(window, chat, cx), ["Artifacts", "Trip notes"]);
+    assert!(drawn("artifact-as-of", cx) && !drawn("artifact-notice", cx));
+
+    // Changed since, the text is not the document any more.
+    run(docs("update", serde_json::json!({"ref": {}})), cx);
+    assert!(drawn("artifact-notice", cx) && !drawn("artifact-as-of", cx));
+    assert_eq!(titles(window, chat, cx), ["Artifacts", "Trip notes"]);
+    act(OpenArtifacts, cx);
+    assert_eq!(listed(cx), 1);
 }
 
 #[gpui::test]

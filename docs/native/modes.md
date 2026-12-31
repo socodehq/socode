@@ -378,6 +378,9 @@ without its subdomains). It sends the link to:
 | Little window | A new Little window |
 | System browser | The user's own browser |
 
+An artifact's claude.ai address comes before all of this: a click on it opens
+its tab ([Artifacts](artifacts.md)).
+
 Without a rule, a link clicked in SOCode follows the default rule (a local address in
 SOCode, the rest in the system browser; "Open all links in SOCode"
 sends every one to SOCode), and a link from another app opens in the

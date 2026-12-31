@@ -67,7 +67,9 @@ define_class!(
                     || url.to_string().starts_with("http://"))
             {
                 let url = url.to_string();
-                self.ivars().clone().update(|cx| cx.open_url(&url));
+                self.ivars()
+                    .clone()
+                    .update(|cx| crate::shell::browser_links::open_outside(&url, cx));
             }
             let allowed = url.is_none_or(|url| {
                 let s = url.to_string();

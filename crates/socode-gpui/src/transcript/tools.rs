@@ -136,12 +136,11 @@ impl TranscriptView {
                 .into_any_element();
         }
         let mut shown = tool.presentation_in(self.file_link_base.as_deref());
-        let artifact = (cx.try_global::<crate::settings::Preferences>())
-            .is_some_and(|p| p.session_side_panel)
-            .then(|| socode_core::artifacts::published(&tool))
-            .flatten();
-        if let Some(made) = &artifact {
-            shown.target = socode_core::artifacts::title(&made.path, None);
+        let artifact = socode_core::artifacts::published(&tool);
+        if let Some(made) = artifact.as_ref()
+            && !(made.path.is_empty() && made.title.is_none())
+        {
+            shown.target = made.name(None);
         }
         let visual = tool.visual_step().is_some();
         let failed = matches!(tool.state, ToolState::Failed | ToolState::Cancelled);
@@ -754,7 +753,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_publish_opens_only_with_the_side_panel(cx: &mut TestAppContext) {
+    fn a_publish_opens_its_artifact_with_the_side_panel_or_without(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
         let window = cx.update(|cx| {
             cx.open_window(Default::default(), |_, cx| {
@@ -798,10 +797,13 @@ mod tests {
             let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
             cx.run_until_parked();
             let target = cx.debug_bounds("tool-target-1").expect("the row is drawn");
-            // Past the icon in a published row, on the text either way.
+            // Past the icon, on the text.
             cx.simulate_click(target.origin + point(px(30.), px(8.)), Default::default());
             cx.run_until_parked();
-            assert_eq!(cx.opened_url().as_deref(), on.then_some(page));
+            let queue = cx.update(|_, cx| crate::shell::browser_links::queued(cx));
+            assert_eq!(queue.last().map(String::as_str), Some(page));
+            assert_eq!(queue.len(), 1 + usize::from(on));
+            assert_eq!(cx.opened_url(), None);
         }
     }
 

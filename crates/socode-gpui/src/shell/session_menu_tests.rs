@@ -112,7 +112,7 @@ fn outputs_are_documents_by_extension() {
 
 const PAGE: &str = "https://claude.ai/artifact/abc-123";
 
-fn tool_row(name: &str, input: serde_json::Value, output: &str) -> Row {
+pub(in crate::shell) fn tool_row(name: &str, input: serde_json::Value, output: &str) -> Row {
     static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let id = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut call = ToolCall::new(&format!("call-{id}"), name);

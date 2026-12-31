@@ -19,15 +19,33 @@ pub const KEEP_VERSIONS: usize = 10;
 
 /// What a finished call published. Its result is the only record of the
 /// address.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Published {
     pub url: String,
-    /// The file as the call named it.
+    /// The file as the call named it, empty without one.
     pub path: String,
+    /// The title the call gave it.
+    pub title: Option<String>,
+    /// All of a document, when the call that made it held all of it.
+    pub text: Option<String>,
     pub description: Option<String>,
     pub version: Option<u32>,
     /// Nobody else could open it then.
     pub private: bool,
+}
+
+impl Published {
+    pub fn name(&self, page: Option<&str>) -> String {
+        (self.title.clone()).unwrap_or_else(|| match self.path.is_empty() {
+            true => "Untitled".into(),
+            false => title(&self.path, page),
+        })
+    }
+
+    /// Made with Claude Docs, which has no file and names no versions.
+    pub fn is_document(&self) -> bool {
+        self.path.is_empty() && self.version.is_none()
+    }
 }
 
 /// An artifact as SOCode keeps it.
@@ -55,14 +73,36 @@ pub struct Version {
     pub file: Option<PathBuf>,
 }
 
+/// The tool of the Claude Docs connector that `name` is.
+fn docs_tool(name: &str) -> Option<&str> {
+    name.split_once("Claude_Docs__").map(|(_, tool)| tool)
+}
+
+/// Whether a call of the tool `name` may have published something.
+pub fn publishes(name: &str) -> bool {
+    name == "Artifact" || docs_tool(name).is_some()
+}
+
+/// Whether `call` may have changed a document, so that an earlier call no
+/// longer holds all of it.
+pub fn edits_document(call: &ToolCall) -> bool {
+    matches!(
+        docs_tool(&call.name),
+        Some("batch" | "create" | "update" | "delete")
+    )
+}
+
 pub fn published(call: &ToolCall) -> Option<Published> {
-    if call.name != "Artifact" || call.state != ToolState::Completed {
+    if call.state != ToolState::Completed || !publishes(&call.name) {
         return None;
     }
     let input: serde_json::Value = serde_json::from_str(&call.input).ok()?;
-    let path = input["file_path"].as_str()?;
+    if docs_tool(&call.name).is_some() {
+        return document(&input, &call.output);
+    }
+    let path = input["file_path"].as_str().unwrap_or_default();
     let (_, page) =
-        (call.output.strip_prefix("Published ")?).split_once(" at https://claude.ai/")?;
+        (call.output.strip_prefix("Published ")?).split_once("at https://claude.ai/")?;
     let (page, rest) = page.split_at(
         page.find(|c: char| c.is_whitespace() || c == '(')
             .unwrap_or(page.len()),
@@ -75,12 +115,44 @@ pub fn published(call: &ToolCall) -> Option<Published> {
     is_address(&url).then(|| Published {
         url,
         path: path.to_owned(),
-        description: (input["description"].as_str())
-            .filter(|text| !text.trim().is_empty())
-            .map(str::to_owned),
+        title: (path.is_empty()).then(|| filled(&input["title"])).flatten(),
+        text: None,
+        description: filled(&input["description"]),
         version: (notes.clone()).find_map(|n| n.strip_prefix("Version ")?.parse().ok()),
-        private: notes.any(|n| n == "private"),
+        private: notes.any(|n| n == "private") || rest.contains("readable by only you"),
     })
+}
+
+/// The document a Claude Docs call answered about. Advice to the agent
+/// follows the JSON of its result.
+fn document(input: &serde_json::Value, output: &str) -> Option<Published> {
+    let results = serde_json::Deserializer::from_str(output);
+    let result: serde_json::Value = results.into_iter().next()?.ok()?;
+    let frame = &result["frame"];
+    let url = (frame["artifactUrl"].as_str())
+        .or(frame["url"].as_str())
+        .filter(|url| is_address(url))?;
+    let made = &input["container"]["create"];
+    let alone = input["batch"].as_array().is_none_or(Vec::is_empty);
+    Some(Published {
+        url: url.to_owned(),
+        title: filled(&made["name"]),
+        text: filled(&made["doc"]["markdown"]).filter(|text| alone && is_whole(text)),
+        ..Default::default()
+    })
+}
+
+/// Whether `text` is a document, not an outline: it has no blocks kept
+/// elsewhere or still to be written, and more than headings.
+fn is_whole(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim);
+    !text.contains("<?claude") && lines.any(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
+fn filled(value: &serde_json::Value) -> Option<String> {
+    (value.as_str())
+        .filter(|text| !text.trim().is_empty())
+        .map(str::to_owned)
 }
 
 pub fn is_address(url: &str) -> bool {
@@ -90,6 +162,19 @@ pub fn is_address(url: &str) -> bool {
 /// `url` without what may follow the artifact's id.
 pub fn address(url: &str) -> &str {
     url[..url.find(['?', '#']).unwrap_or(url.len())].trim_end_matches('/')
+}
+
+/// Whether both address one artifact: a link may carry its title before the id.
+pub fn same_artifact(a: &str, b: &str) -> bool {
+    fn id(url: &str) -> &str {
+        let last = address(url).rsplit('/').next().unwrap_or_default();
+        match last.rsplit_once('-') {
+            // The length of an id.
+            Some((_, id)) if id.len() == 22 => id,
+            _ => last,
+        }
+    }
+    address(a) == address(b) || (is_address(a) && is_address(b) && id(a) == id(b))
 }
 
 pub fn is_html(path: &str) -> bool {
@@ -217,7 +302,19 @@ pub fn published_in(rows: &[Row], folder: &str, claimed: &mut HashSet<PathBuf>) 
             known.clear();
             continue;
         };
+        if edits_document(&call) {
+            (found.iter_mut()).for_each(|found: &mut Found| found.made.text = None);
+        }
         if let Some(mut made) = published(&call) {
+            if made.path.is_empty() {
+                found.push(Found {
+                    call: call.id,
+                    made,
+                    at,
+                    content: None,
+                });
+                continue;
+            }
             let path = Path::new(folder).join(&made.path);
             made.path = path.to_string_lossy().into_owned();
             found.push(Found {
@@ -251,6 +348,10 @@ pub fn published_in(rows: &[Row], folder: &str, claimed: &mut HashSet<PathBuf>) 
         }
     }
     for item in found.iter_mut().rev() {
+        if item.made.path.is_empty() {
+            item.content = item.made.text.take().map(String::into_bytes);
+            continue;
+        }
         let path = PathBuf::from(&item.made.path);
         if !claimed.insert(path.clone()) {
             continue;
@@ -260,8 +361,10 @@ pub fn published_in(rows: &[Row], folder: &str, claimed: &mut HashSet<PathBuf>) 
     found
 }
 
-/// Set once the stored chats have been looked through.
+/// The last look through the stored chats: 1 took the artifacts published from
+/// a file, 2 the rest.
 const FILLED: &str = "artifact-library-filled";
+const FILLS: &str = "2";
 
 /// Keeps what the stored chats published before there was a library, once.
 /// Holds the store for one chat at a time.
@@ -269,19 +372,20 @@ pub fn fill(store: &Mutex<Store>) -> Result<(), String> {
     let locked = || -> Result<MutexGuard<'_, Store>, String> {
         store.lock().map_err(|_| "The store is unavailable".into())
     };
-    let (sessions, folders) = {
+    let (sessions, folders, before) = {
         let store = locked()?;
-        if store.setting(FILLED)?.is_some() {
+        let before = store.setting(FILLED)?;
+        if before.as_deref() == Some(FILLS) {
             return Ok(());
         }
-        (store.sessions()?, store.session_worktrees()?)
+        (store.sessions()?, store.session_worktrees()?, before)
     };
     let mut claimed = HashSet::new();
     // The chat used last first: a file at one path is most likely its.
     for session in sessions {
         let rows = {
             let store = locked()?;
-            if !store.session_mentions(session.id, &["\"Artifact\""])? {
+            if !store.session_mentions(session.id, &["\"Artifact\"", "Claude_Docs__"])? {
                 continue;
             }
             // A chat that cannot be read has nothing to give.
@@ -300,10 +404,13 @@ pub fn fill(store: &Mutex<Store>) -> Result<(), String> {
             .get(&session.id)
             .and_then(|folder| folder.as_deref());
         for found in published_in(&rows, worktree.unwrap_or(&session.cwd), &mut claimed) {
+            if before.is_some() && !found.made.path.is_empty() {
+                continue;
+            }
             locked()?.save_artifact(&session, &found, session.updated_at)?;
         }
     }
-    locked()?.save_setting(FILLED, "1")
+    locked()?.save_setting(FILLED, FILLS)
 }
 
 fn edited(text: &str, input: &serde_json::Value) -> Option<String> {
@@ -367,6 +474,8 @@ mod tests {
         assert_eq!(at(" (Version 3, private)\nMore"), Some((Some(3), true)));
         assert_eq!(at(" (Version 4, shared)"), Some((Some(4), false)));
         assert_eq!(at(""), Some((None, false)));
+        let now = at(" (Version 1, version id 0a1b) Icon: chart. Stored - readable by only you.");
+        assert_eq!(now, Some((Some(1), true)));
         for other in [
             "Published plan.html at https://example.com/artifact/plan-1".into(),
             "Published plan.html at https://claude.ai/settings".into(),
@@ -391,8 +500,73 @@ mod tests {
         assert_eq!(found.description.as_deref(), Some("A week away"));
         assert_eq!(made("Artifact", input.clone(), ToolState::Running), None);
         assert_eq!(made("Write", input, ToolState::Completed), None);
-        let read = json!({"action": "read"});
-        assert_eq!(made("Artifact", read, ToolState::Completed), None);
+    }
+
+    #[test]
+    fn an_artifact_without_a_file_has_the_title_of_its_call() {
+        let mut call = ToolCall::new("1", "Artifact");
+        call.input = json!({"type_url": "example/board", "title": "Team board"}).to_string();
+        call.output = format!("Published board at {PLAN} (Version 1, version id 0a1b)");
+        call.state = ToolState::Completed;
+        let made = published(&call).unwrap();
+        assert_eq!((&*made.path, &*made.name(None)), ("", "Team board"));
+        assert!(!made.is_document());
+        call.input = "{}".into();
+        assert_eq!(published(&call).unwrap().name(None), "Untitled");
+    }
+
+    /// A call of the Claude Docs connector that made a document of `markdown`.
+    fn document(markdown: &str) -> Row {
+        let made = json!({"name": "Trip notes", "doc": {"blocks": {}, "markdown": markdown}});
+        let input = json!({"batch": [], "container": {"kind": "project", "create": made}});
+        let answer = json!({"verdict": "ok", "frame": {"url": PLAN, "artifactUrl": PLAN}});
+        let output = format!("{answer}\n\nThe doc's viewer is at {PLAN}.");
+        row("d", "mcp__claude_ai_Claude_Docs__batch", input, &output)
+    }
+
+    #[test]
+    fn a_document_has_its_text_only_from_a_call_that_holds_all_of_it() {
+        let whole = "# Trip\n\nWe leave on Monday.";
+        let found = published_in(&[document(whole)], "/work", &mut HashSet::new());
+        assert_eq!(found[0].made.url, PLAN);
+        assert_eq!(found[0].made.name(None), "Trip notes");
+        assert!(found[0].made.is_document());
+        assert_eq!(contents(&[document(whole)]), [Some(whole.to_owned())]);
+
+        for outline in [
+            "# Trip\n\n<?claude block s1?>\n\nWe leave on Monday.",
+            "# Trip\n\n## Days\n\n## Costs",
+            "",
+        ] {
+            assert_eq!(contents(&[document(outline)]), [None], "{outline}");
+        }
+        let docs = |tool: &str| {
+            let name = format!("mcp__claude_ai_Claude_Docs__{tool}");
+            row("e", &name, json!({"ref": {}}), "{\"verdict\":\"ok\"}")
+        };
+        assert_eq!(contents(&[document(whole), docs("update")]), [None]);
+        let read = contents(&[document(whole), docs("read")]);
+        assert_eq!(read, [Some(whole.to_owned())]);
+        // A result that is cut is no result.
+        let mut cut = document(whole);
+        cut.text = cut.text.replace("The doc's viewer", "").replace("}}", "");
+        assert!(contents(&[cut]).is_empty());
+    }
+
+    #[test]
+    fn a_link_may_carry_the_title_before_the_id() {
+        let id = "a1B2c3D4e5F6g7H8i9J0k1";
+        let link = |last: &str| format!("https://claude.ai/artifact/{last}");
+        assert!(same_artifact(&link(id), &link(&format!("trip-notes-{id}"))));
+        assert!(same_artifact(
+            &link(id),
+            &format!("https://claude.ai/code/artifact/{id}?a=b")
+        ));
+        assert!(!same_artifact(&link("plan-1"), &link("other-1")));
+        assert!(!same_artifact(
+            &link(id),
+            &format!("https://example.com/{id}")
+        ));
     }
 
     #[test]

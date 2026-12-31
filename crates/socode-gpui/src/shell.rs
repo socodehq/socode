@@ -1097,8 +1097,9 @@ pub(crate) struct Shell {
     /// The start view's keyboard, and the row it is on.
     side_focus: FocusHandle,
     side_row: Option<usize>,
-    /// The call that published each artifact last, by the chat and the address.
-    artifacts_seen: HashMap<(i64, String), String>,
+    /// The call that published each artifact last and whether it still holds a
+    /// document's text, by the chat and the address.
+    artifacts_seen: HashMap<(i64, String), (String, bool)>,
     /// The side panel setting when it was last applied.
     side_was_on: bool,
     /// Activity panels sliding in or out, by chat.

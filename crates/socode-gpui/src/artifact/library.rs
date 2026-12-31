@@ -54,7 +54,7 @@ impl Entry {
     pub(crate) fn icon(&self) -> &'static str {
         if artifacts::is_html(&self.path) {
             "internet"
-        } else if artifacts::is_markdown(&self.path) {
+        } else if artifacts::is_markdown(&self.path) || self.path.is_empty() {
             "file"
         } else {
             ICON
@@ -137,11 +137,13 @@ impl Library {
         &mut self,
         chat: Session,
         call: String,
-        made: Published,
+        mut made: Published,
         cx: &mut Context<Self>,
     ) {
         let path = PathBuf::from(&made.path);
-        let content = (cx.background_executor()).spawn(async move { artifacts::read(&path) });
+        let text = made.text.take().map(String::into_bytes);
+        let content = (cx.background_executor())
+            .spawn(async move { text.or_else(|| artifacts::read(&path)) });
         let work = move |store: &Database, content| {
             let found = Found {
                 call,
@@ -161,8 +163,7 @@ impl Library {
 
     /// The published artifact at `url`.
     pub(crate) fn find(&self, url: &str) -> Option<&Artifact> {
-        let url = artifacts::address(url);
-        self.artifacts.iter().find(|artifact| artifact.url == url)
+        (self.artifacts.iter()).find(|artifact| artifacts::same_artifact(&artifact.url, url))
     }
 
     fn documents(&self, cx: &App) -> Vec<(String, Vec<String>, Document, bool)> {
@@ -226,8 +227,7 @@ impl Library {
     }
 
     pub(crate) fn entry(&self, url: &str, cx: &App) -> Option<Entry> {
-        let url = artifacts::address(url);
-        self.entries(cx).into_iter().find(|entry| entry.url == url)
+        (self.entries(cx).into_iter()).find(|entry| artifacts::same_artifact(&entry.url, url))
     }
 
     /// Where the content of `url` is, in `version` or else the newest one:
@@ -252,12 +252,13 @@ impl Library {
                 None => Source::Files(Vec::new()),
             };
         }
+        let file = |path: &str| (!path.is_empty()).then(|| PathBuf::from(path));
         let Some(artifact) = self.find(url) else {
-            return Source::Files(vec![path.into()]);
+            return Source::Files(file(path).into_iter().collect());
         };
         let at = (version.and_then(|n| artifact.versions.iter().position(|v| v.number == n)))
             .unwrap_or(0);
-        let newest = (at == 0).then(|| artifact.path.clone().into());
+        let newest = (at == 0).then(|| file(&artifact.path)).flatten();
         Source::Files(
             (artifact.versions[at].file.clone().into_iter())
                 .chain(newest)

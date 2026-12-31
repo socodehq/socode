@@ -268,11 +268,18 @@ impl ArtifactView {
 
     /// Whether the content is somewhere else now.
     fn find_source(&mut self, cx: &mut Context<Self>) -> bool {
-        let library = self.library.read(cx);
-        if let Some(artifact) = library.find(&self.url) {
+        let library = self.library.clone();
+        if let Some(artifact) = library.read(cx).find(&self.url) {
             self.path = artifact.path.clone();
+            // Without a file the title is the one the library has.
+            if self.path.is_empty() && self.title != artifact.title {
+                self.title = artifact.title.clone();
+                cx.emit(Titled(self.title.clone()));
+            }
         }
-        let source = library.source(&self.url, self.version, &self.path, cx);
+        let source = library
+            .read(cx)
+            .source(&self.url, self.version, &self.path, cx);
         let moved = source != self.source;
         self.source = source;
         moved
@@ -301,7 +308,7 @@ impl ArtifactView {
         {
             return;
         }
-        if !matches!(read, Read::Missing) && is_address(&self.url) {
+        if !matches!(read, Read::Missing) && is_address(&self.url) && !self.path.is_empty() {
             let title = title(&self.path, page);
             if title != self.title {
                 self.title = title.clone();
@@ -367,24 +374,32 @@ impl ArtifactView {
         cx.notify();
     }
 
+    fn share(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let private = (self.library.read(cx).find(&self.url)).is_some_and(|a| a.private);
+        let shared = share::Shared {
+            url: self.url.clone(),
+            title: self.title.clone(),
+            private,
+            source: self.source.clone(),
+        };
+        let at = self.share_at.get().unwrap_or_default();
+        share::run(id, shared, at, Self::say, window, cx);
+    }
+
     fn show_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
             return cx.notify();
         }
         let items = share::items(&self.url, !matches!(self.body, Body::Notice(MISSING)));
-        let picked = |this: &mut Self, id: &str, window: &mut Window, cx: &mut Context<Self>| {
-            let private = (this.library.read(cx).find(&this.url)).is_some_and(|a| a.private);
-            let shared = share::Shared {
-                url: this.url.clone(),
-                title: this.title.clone(),
-                private,
-                source: this.source.clone(),
-            };
-            let at = this.share_at.get().unwrap_or_default();
-            share::run(id, shared, at, Self::say, window, cx);
-        };
         let anchor = Anchor::Slot(self.share_at.clone());
-        self.menu = Some(OpenMenu::new("Share", items, anchor, picked, window, cx));
+        self.menu = Some(OpenMenu::new(
+            "Share",
+            items,
+            anchor,
+            Self::share,
+            window,
+            cx,
+        ));
         cx.notify();
     }
 
@@ -411,22 +426,21 @@ impl ArtifactView {
         });
     }
 
+    /// When the text of a document is from, for one that is not a file.
+    fn as_of(&self, cx: &gpui::App) -> Option<SharedString> {
+        let artifact = self.library.read(cx).find(&self.url)?;
+        let newest = &artifact.versions[0];
+        if !artifact.path.is_empty() || newest.file.is_none() {
+            return None;
+        }
+        let at = chrono::DateTime::from_timestamp_millis(newest.at as i64)?;
+        let at = at.with_timezone(&chrono::Local).format("%b %-d, %Y");
+        Some(format!("As it was on {at}. It may have changed on claude.ai since.").into())
+    }
+
     fn open_on_claude(&self) -> gpui::Stateful<gpui::Div> {
         let url = self.url.clone();
-        div()
-            .id("artifact-notice-open")
-            .debug_selector(|| "artifact-notice-open".into())
-            .role(Role::Button)
-            .aria_label("Open on claude.ai")
-            .flex_shrink_0()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .cursor_pointer()
-            .bg(content(0.08))
-            .hover(|s| s.bg(content(0.12)))
-            .text_color(content(0.9))
-            .child("Open on claude.ai")
+        notice_button("artifact-notice-open", "Open on claude.ai")
             .on_click(move |_, _, cx| cx.open_url(&url))
     }
 
@@ -510,6 +524,23 @@ fn open_source(files: &[PathBuf], window: &mut Window, cx: &mut gpui::App) {
     }
 }
 
+fn notice_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .role(Role::Button)
+        .aria_label(label)
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .cursor_pointer()
+        .bg(content(0.08))
+        .hover(|s| s.bg(content(0.12)))
+        .text_color(content(0.9))
+        .child(label)
+}
+
 /// A button that names what its menu chose.
 fn menu_button(id: &'static str, label: String) -> gpui::Stateful<gpui::Div> {
     div()
@@ -545,6 +576,7 @@ impl Render for ArtifactView {
             }));
         }
         let light = is_light();
+        let as_of = self.as_of(cx);
         let mut notice = None;
         let body = match &mut self.body {
             Body::Loading => div()
@@ -577,7 +609,19 @@ impl Render for ArtifactView {
                 .text_size(px(13.))
                 .text_color(content(0.6))
                 .child(*text)
-                .when(is_address(&self.url), |d| d.child(self.open_on_claude()))
+                .when(is_address(&self.url), |d| {
+                    let copy =
+                        notice_button("artifact-notice-copy", "Copy Link").on_click(cx.listener(
+                            |this, _, window, cx| this.share("share-copy-link", window, cx),
+                        ));
+                    d.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(self.open_on_claude())
+                            .child(copy),
+                    )
+                })
                 .into_any_element(),
         };
         div()
@@ -597,6 +641,7 @@ impl Render for ArtifactView {
             .flex_col()
             .child(self.header(cx))
             .children(self.note.bar())
+            .children((as_of).map(|text| bar("artifact-as-of", "clock", text)))
             .children(notice.map(|notice| {
                 bar("artifact-needs-claude", "alert-circle", notice.into())
                     .child(self.open_on_claude())

@@ -3,11 +3,23 @@
 When a chat publishes an artifact (the agent's `Artifact` tool), SOCode keeps
 a copy of the published file and shows it in the app. An artifact therefore
 stays readable after its file is moved or deleted, without going to claude.ai.
+Documents a chat makes with the Claude Docs connector are listed with them.
+
+## Links
+
+A click on an artifact's claude.ai address opens its tab in SOCode, with "Open
+in a side panel" on or off, whatever the link rules say and whether or not SOCode
+knows the artifact. It never opens the page in SOCode's browser, which may only
+show a login there. This holds for replies, terminals, tool rows, Outputs, Mono
+documents and tabs in windows of their own. Shift-click still opens a link in
+the other browser. Not covered are a link inside a web page, and one that another
+app hands to SOCode as the default browser. If SOCode is the default browser, that
+includes Open on claude.ai.
 
 ## The library
 
-The **Artifacts** tab lists every artifact the project's chats published and
-the documents its Monos wrote. Open it from **Artifacts** in the side panel's
+The **Artifacts** tab lists every artifact the project's chats published, the
+Claude Docs documents they made or read, and the documents its Monos wrote. Open it from **Artifacts** in the side panel's
 start view or its `+` menu, from **Library** in the header of Outputs in the
 activity panel, or with **Open Artifacts** in the command palette. With "Open
 in a side panel" off it is a normal tab, and **Move to Tab** makes the panel's
@@ -29,8 +41,13 @@ A click opens the artifact in a tab of its own; one artifact keeps one tab.
 Its header has a way back to the library, the title, the versions when there
 are several, Reload, View Source and Share. Published again, the tab shows the
 new version, unless an older one was picked. Without a copy it says so and
-offers Open on claude.ai. SOCode never opens an artifact's claude.ai address in
-its own browser.
+offers Open on claude.ai, in the default browser, and Copy Link.
+
+A Claude Docs document has no file. SOCode shows its text only when the call that
+made it holds all of it, with the date it is from, and drops that text when the
+chat changes the document afterwards. An outline with parts still to be written
+is not shown as the document, and one is never put together from edits. Text
+that a chat reads or exports later is not recognized yet.
 
 Markdown is drawn like the editor's preview. An HTML page is untrusted: it runs
 in a WebKit view of its own that keeps nothing, in a sandboxed frame without an
@@ -86,12 +103,13 @@ changes no permission on claude.ai.
 
 ## Artifacts from before the library
 
-Once, in the background, SOCode reads the finished `Artifact` calls in its own
-stored chats. It copies the file when it is still there. When it is not, or when
+Once, in the background, SOCode reads the finished `Artifact` and Claude Docs
+calls in its own stored chats. It copies the file when it is still there. When it is not, or when
 it was published again since, SOCode rebuilds the published text from the chat's
 own Write and Edit calls, but only when nothing else could have changed it in
 between: after a shell command, for example, it does not guess. The rest is
-listed as "Not saved here". Nothing is fetched from claude.ai, and the agents'
+listed as "Not saved here". A library filled before it knew artifacts without a file gets
+those in a second look, which leaves the other entries alone. Nothing is fetched from claude.ai, and the agents'
 own transcript files are not read.
 
 ## In the code

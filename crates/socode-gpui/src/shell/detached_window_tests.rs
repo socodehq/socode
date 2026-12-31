@@ -3,6 +3,7 @@ use super::app_views::AppView;
 use super::detached_window::{DROP_OFFSET, DetachedBody, DetachedRoot};
 use super::drag_ghost::GhostHint;
 use super::*;
+use crate::review::ReviewTab;
 use crate::shell::tests::window;
 use gpui::{EntityInputHandler, Modifiers, TestAppContext, VisualTestContext, WindowHandle, point};
 
@@ -1033,6 +1034,40 @@ fn a_link_in_a_detached_chat_opens_in_its_project_in_front(cx: &mut TestAppConte
         assert!(w.is_window_active());
     })
     .unwrap();
+}
+
+#[gpui::test]
+fn an_artifact_in_a_detached_window_opens_as_a_tab_in_front(cx: &mut TestAppContext) {
+    let (main, a, _) = detached_elsewhere(cx);
+    let window = host(main, a, cx);
+    let shown = |link: &str, cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        main.update(cx, |shell, w, _| {
+            assert!(shell.workspace.browser_panes.is_empty());
+            assert!(w.is_window_active());
+            let artifact =
+                |tab: &ReviewTab| matches!(tab, ReviewTab::Artifact { url, .. } if url == link);
+            (shell.workspace.reviews.values()).any(|review| review.tabs.iter().any(artifact))
+        })
+        .unwrap()
+    };
+    let link = "https://claude.ai/artifact/plan-1";
+    window
+        .update(cx, |_, w, cx| {
+            w.activate_window();
+            super::browser_links::open_reply_link(link, false, w, cx)
+        })
+        .unwrap();
+    assert!(shown(link, cx));
+    // As from a row of a library that was moved there.
+    let link = "https://claude.ai/artifact/plan-2";
+    window
+        .update(cx, |_, w, cx| {
+            w.activate_window();
+            w.dispatch_action(Box::new(OpenArtifact(link.into())), cx)
+        })
+        .unwrap();
+    assert!(shown(link, cx));
 }
 
 #[gpui::test]
