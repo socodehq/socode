@@ -315,6 +315,10 @@ struct ContentFlags {
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
+    /// Search inside the files `.gitignore` hides too. Off by default and
+    /// apart from the Explorer's "show excluded files", as in its search
+    /// panel: logs and generated files can be most of a checkout's bytes.
+    ignored: bool,
 }
 
 pub(crate) struct Everywhere {
@@ -700,7 +704,7 @@ impl Everywhere {
     /// even the first content search does not open them one by one.
     fn warm_content(&self, cx: &mut Context<Self>) {
         let root = self.cwd.clone();
-        let include_ignored = self.include_ignored;
+        let include_ignored = self.flags.ignored;
         if root.is_empty() || root == "~" {
             return;
         }
@@ -1024,7 +1028,7 @@ impl Everywhere {
                 .then(|| self.active_mask(cx))
                 .flatten(),
             search_id: String::new(),
-            include_ignored: self.include_ignored,
+            include_ignored: self.flags.ignored,
         }
     }
 
@@ -2222,6 +2226,7 @@ impl Everywhere {
                 })
                 .hover(|s| s.bg(content(0.07)))
                 .child(icon(glyph, 14.).text_color(if on { accent_color() } else { content(0.55) }))
+                .tooltip(tip(label))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_flag(flag, cx)))
         };
@@ -2254,6 +2259,14 @@ impl Everywhere {
                 "Regular expression (⌥R)",
                 self.flags.regex,
                 |f| &mut f.regex,
+                cx,
+            ))
+            .child(toggle(
+                "everywhere-ignored",
+                "eye",
+                "Include ignored files (⌥I)",
+                self.flags.ignored,
+                |f| &mut f.ignored,
                 cx,
             ))
             .child(
@@ -2538,6 +2551,7 @@ impl Render for Everywhere {
                         "c" => Some(|f| &mut f.case_sensitive),
                         "w" => Some(|f| &mut f.whole_word),
                         "r" => Some(|f| &mut f.regex),
+                        "i" => Some(|f| &mut f.ignored),
                         _ => None,
                     };
                     if let Some(flag) = flag
@@ -2875,5 +2889,66 @@ mod all_projects_tests {
             detail.starts_with(&crate::open_projects::project_name(&b)),
             "{detail}"
         );
+    }
+
+    #[gpui::test]
+    fn contents_of_ignored_files_are_searched_only_when_asked(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(root.join("kept.rs"), "// wombat\n").unwrap();
+        std::fs::write(root.join("noise.log"), "wombat\n").unwrap();
+        let store = socode_core::store::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    Everywhere::new(
+                        Sources {
+                            cwd: root.to_string_lossy().into_owned(),
+                            store: Arc::new(std::sync::Mutex::new(store)),
+                            summaries: vec![],
+                            live: HashMap::new(),
+                            projects: vec![],
+                            recent_files: vec![],
+                            logos: HashMap::new(),
+                            actions: vec![],
+                            // The Explorer shows excluded files; that alone
+                            // must not send searches into them.
+                            include_ignored: true,
+                        },
+                        Tab::Content,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let view = window.root(cx).unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.input.update(cx, |i, cx| i.set_text("wombat".into(), cx))
+            })
+        });
+        let wait = |cx: &mut gpui::VisualTestContext, count: usize| {
+            let mut found = Vec::new();
+            for _ in 0..300 {
+                cx.executor().advance_clock(Duration::from_millis(250));
+                cx.run_until_parked();
+                found = cx.update(|_, cx| view.read(cx).row_labels());
+                if found.len() == count {
+                    return found;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("contents never settled: {found:?}");
+        };
+        let found = wait(visual, 1);
+        assert!(found[0].1.starts_with("kept.rs"), "{found:?}");
+        let toggle = visual.debug_bounds("everywhere-ignored").unwrap();
+        visual.simulate_click(toggle.center(), Default::default());
+        wait(visual, 2);
     }
 }
