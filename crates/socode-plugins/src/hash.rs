@@ -271,9 +271,16 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "creating symlinks requires Windows symlink privileges"
+    )]
     fn symlinks_are_refused() {
         let dir = tree(&[("a", "1")]);
+        #[cfg(unix)]
         std::os::unix::fs::symlink("/etc/hosts", dir.path().join("link")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(dir.path().join("a"), dir.path().join("link")).unwrap();
         assert!(tree_hash(dir.path(), &[]).is_err());
     }
 

@@ -281,6 +281,7 @@ mod tests {
 
     #[test]
     fn tampered_installs_fail_rehash() {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let source = plugin("dracula-theme");
@@ -288,7 +289,14 @@ mod tests {
         let fingerprint = staged.fingerprint.clone();
         let installed = staged.commit(&fingerprint).unwrap();
         let file = installed.root.join("t.json");
+        #[cfg(unix)]
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        #[cfg(windows)]
+        {
+            let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+            permissions.set_readonly(false);
+            std::fs::set_permissions(&file, permissions).unwrap();
+        }
         std::fs::write(&file, "{\"x\":1}").unwrap();
         assert!(
             discover(root.path(), &[], &host(), Verify::Lockfile)[0]

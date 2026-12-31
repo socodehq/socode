@@ -70,7 +70,9 @@ pub fn stage(
     let staging_root = plugins_root.join(STAGING_DIR);
     std::fs::create_dir_all(&staging_root).map_err(|e| Error::io(staging_root.display(), e))?;
     let staging = staging_root.join(unique_name());
-    copy_tree(tree, &staging)?;
+    // Own the new directory before installing the cleanup guard. Never reuse
+    // or remove a staging directory created by another install.
+    std::fs::create_dir(&staging).map_err(|e| Error::io(staging.display(), e))?;
 
     let mut staged = Staged {
         plugins_root: plugins_root.to_owned(),
@@ -82,6 +84,7 @@ pub fn stage(
         fingerprint: String::new(),
         committed: false,
     };
+    copy_tree(tree, &staged.staging)?;
     // Re-read the copy: what is published is what was inspected.
     staged.manifest = inspect(&staged.staging, host)?;
     settle_artifacts(&staged.staging, &staged.manifest)?;
@@ -132,7 +135,7 @@ pub fn skill_hashes(root: &Path, manifest: &Manifest) -> Result<Vec<(String, Str
         .collect()
 }
 
-/// Leaves in the staged copy only this Mac's release asset, and only if it is
+/// Leaves in the staged copy only this platform's release asset, and only if it is
 /// the one the manifest pins. Other targets' assets are dropped: the content
 /// hash skips them, so nothing would vouch for them.
 fn settle_artifacts(staging: &Path, manifest: &Manifest) -> Result<()> {
@@ -143,17 +146,18 @@ fn settle_artifacts(staging: &Path, manifest: &Manifest) -> Result<()> {
             std::fs::remove_file(&file).map_err(|e| Error::io(file.display(), e))?;
         }
     }
-    let Some((path, _)) = ours else {
-        return Ok(());
-    };
     check_artifact(staging, manifest)?;
-    use std::os::unix::fs::PermissionsExt;
-    let file = staging.join(path);
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| Error::io(file.display(), e))
+    #[cfg(unix)]
+    if let Some((path, _)) = ours {
+        use std::os::unix::fs::PermissionsExt;
+        let file = staging.join(path);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| Error::io(file.display(), e))?;
+    }
+    Ok(())
 }
 
-/// Checks this Mac's release asset under `root` against its pinned SHA-256.
+/// Checks this platform's release asset under `root` against its pinned SHA-256.
 /// Fine when the plugin has none.
 pub fn check_artifact(root: &Path, manifest: &Manifest) -> Result<()> {
     let Some((path, artifact)) = manifest.artifact_for(current_target()) else {
@@ -164,7 +168,7 @@ pub fn check_artifact(root: &Path, manifest: &Manifest) -> Result<()> {
     if !regular {
         return Err(Error::new(
             "artifact_missing",
-            format!("{path}, the binary for this Mac, is missing"),
+            format!("{path}, the binary for this platform, is missing"),
         ));
     }
     if hash::file_sha256(&file)? != artifact.sha256 {
@@ -425,10 +429,9 @@ fn unique_name() -> String {
     format!("{}-{nanos:x}", std::process::id())
 }
 
-/// Copies regular files and folders, skipping the root `.git` and Finder
-/// files; refuses links (the hash walk refuses them too).
+/// Copies regular files and folders into an existing staging directory,
+/// skipping the root `.git` and Finder files; refuses links.
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to).map_err(|e| Error::io(to.display(), e))?;
     copy_dir(from, from, to)
 }
 
@@ -461,7 +464,6 @@ fn copy_dir(root: &Path, from: &Path, to: &Path) -> Result<()> {
 /// Installed files are read-only so nothing edits them in place; the
 /// executable bit of binaries is kept.
 fn set_read_only(path: &Path, read_only: bool) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let meta = std::fs::symlink_metadata(path).map_err(|e| Error::io(path.display(), e))?;
     if meta.is_dir() {
         for entry in std::fs::read_dir(path).map_err(|e| Error::io(path.display(), e))? {
@@ -469,15 +471,27 @@ fn set_read_only(path: &Path, read_only: bool) -> Result<()> {
             set_read_only(&entry.path(), read_only)?;
         }
     }
-    let mode = meta.permissions().mode();
-    let new = match (meta.is_dir(), read_only) {
-        (true, true) => 0o555,
-        (true, false) => 0o755,
-        (false, true) => 0o444 | (mode & 0o111),
-        (false, false) => 0o644 | (mode & 0o111),
-    };
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(new))
-        .map_err(|e| Error::io(path.display(), e))
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode();
+        let new = match (meta.is_dir(), read_only) {
+            (true, true) => 0o555,
+            (true, false) => 0o755,
+            (false, true) => 0o444 | (mode & 0o111),
+            (false, false) => 0o644 | (mode & 0o111),
+        };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(new))
+            .map_err(|e| Error::io(path.display(), e))?;
+    }
+    // Windows has a read-only file attribute, not Unix directory or execute modes.
+    #[cfg(windows)]
+    if meta.is_file() {
+        let mut permissions = meta.permissions();
+        permissions.set_readonly(read_only);
+        std::fs::set_permissions(path, permissions).map_err(|e| Error::io(path.display(), e))?;
+    }
+    Ok(())
 }
 
 fn remove_tree(path: &Path) -> Result<()> {
@@ -541,7 +555,28 @@ mod tests {
             first.root
         );
         // Installed files are read-only.
-        assert!(std::fs::write(first.root.join("themes/dracula.json"), "x").is_err());
+        let theme = first.root.join("themes/dracula.json");
+        assert!(std::fs::metadata(&theme).unwrap().permissions().readonly());
+        assert!(std::fs::write(&theme, "x").is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&theme).unwrap().permissions().mode() & 0o777,
+                0o444
+            );
+            assert_eq!(
+                std::fs::metadata(&first.root).unwrap().permissions().mode() & 0o777,
+                0o555
+            );
+        }
+        #[cfg(windows)]
+        assert!(
+            !std::fs::metadata(&first.root)
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
 
         let v2 = theme_plugin("#000000");
         let staged = stage_folder(root.path(), v2.path(), &host()).unwrap();
@@ -559,6 +594,16 @@ mod tests {
 
         let back = rollback(root.path(), "local.dracula-theme").unwrap();
         assert_eq!(back, first.content_hash);
+        assert_eq!(
+            current_root(root.path(), "local.dracula-theme")
+                .unwrap()
+                .unwrap(),
+            first.root
+        );
+        assert_eq!(
+            std::fs::read_to_string(first.root.join("themes/dracula.json")).unwrap(),
+            r##"{"c":"#282a36"}"##
+        );
         let lock = Lockfile::read(root.path()).unwrap();
         assert_eq!(
             lock.plugins["local.dracula-theme"].content_hash,
@@ -588,6 +633,7 @@ mod tests {
         let again = install();
         assert_eq!(again.root, first.root);
         assert_eq!(std::fs::read(&theme).unwrap(), good);
+        assert!(std::fs::metadata(&theme).unwrap().permissions().readonly());
         assert!(std::fs::write(&theme, "x").is_err(), "read-only again");
     }
 
@@ -602,6 +648,102 @@ mod tests {
             .unwrap()
             .count();
         assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn stale_update_keeps_the_installed_version_and_cleans_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let source = theme_plugin("#282a36");
+        let staged = stage_folder(root.path(), source.path(), &host()).unwrap();
+        let approved = staged.fingerprint.clone();
+        let first = staged.commit(&approved).unwrap();
+        let theme = first.root.join("themes/dracula.json");
+        let original = std::fs::read(&theme).unwrap();
+
+        let update = theme_plugin("#000000");
+        let staged = stage_folder(root.path(), update.path(), &host()).unwrap();
+        // An invalid approval must not change the installed data plugin.
+        assert_eq!(
+            staged.commit("spf1-wrong").unwrap_err().code,
+            "approval_stale"
+        );
+        assert_eq!(
+            std::fs::read_dir(root.path().join(STAGING_DIR))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(
+            current_root(root.path(), "local.dracula-theme")
+                .unwrap()
+                .unwrap(),
+            first.root
+        );
+        assert_eq!(
+            Lockfile::read(root.path()).unwrap().plugins["local.dracula-theme"].content_hash,
+            first.content_hash
+        );
+        assert_eq!(std::fs::read(&theme).unwrap(), original);
+        assert!(std::fs::metadata(&theme).unwrap().permissions().readonly());
+
+        uninstall(root.path(), "local.dracula-theme").unwrap();
+        assert!(!first.root.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_busy_regular_file_does_not_leave_staging_after_copy_error() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let source = theme_plugin("#282a36");
+        let staged = stage_folder(root.path(), source.path(), &host()).unwrap();
+        let approved = staged.fingerprint.clone();
+        let installed = staged.commit(&approved).unwrap();
+
+        // An unrelated installation in progress must not be removed.
+        let staging_root = root.path().join(STAGING_DIR);
+        let other_stage = staging_root.join("another-install");
+        std::fs::create_dir(&other_stage).unwrap();
+        std::fs::write(other_stage.join("notes.txt"), b"other install").unwrap();
+
+        let update = theme_plugin("#000000");
+        let busy = update.path().join("notes.txt");
+        std::fs::write(&busy, b"ordinary file held open by another program").unwrap();
+        let hold = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&busy)
+            .unwrap();
+        let error = stage_folder(root.path(), update.path(), &host()).unwrap_err();
+        drop(hold);
+
+        assert_eq!(error.code, "io");
+        assert_eq!(
+            current_root(root.path(), "local.dracula-theme")
+                .unwrap()
+                .unwrap(),
+            installed.root
+        );
+        assert_eq!(
+            Lockfile::read(root.path()).unwrap().plugins["local.dracula-theme"].content_hash,
+            installed.content_hash
+        );
+        assert_eq!(
+            std::fs::read_to_string(installed.root.join("themes/dracula.json")).unwrap(),
+            r##"{"c":"#282a36"}"##
+        );
+        let remaining: Vec<_> = std::fs::read_dir(&staging_root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(remaining, vec![other_stage.clone()]);
+        assert_eq!(
+            std::fs::read(other_stage.join("notes.txt")).unwrap(),
+            b"other install"
+        );
+
+        uninstall(root.path(), "local.dracula-theme").unwrap();
     }
 
     #[test]
@@ -654,17 +796,31 @@ mod tests {
         staged.commit(&fingerprint).unwrap();
     }
 
+    fn alternate_target() -> &'static str {
+        if current_target() == "windows-x64" {
+            "linux-x64"
+        } else {
+            "windows-x64"
+        }
+    }
+
     /// A native plugin whose binary is a release asset with `bytes`.
-    fn with_artifact(bytes: &[u8]) -> tempfile::TempDir {
+    fn with_artifact(bytes: &[u8]) -> (tempfile::TempDir, &'static str, &'static str) {
         let dir = tempfile::tempdir().unwrap();
         let target = current_target();
+        let other = alternate_target();
+        let (own_path, other_path) = if cfg!(windows) {
+            ("bin/tool.exe", "bin/tool")
+        } else {
+            ("bin/tool", "bin/tool.exe")
+        };
         let manifest = format!(
             r#"{{"manifestVersion":1,"id":"tool","name":"Tool","version":"1.0.0",
             "engines":{{"socode":">=0.1.0"}},"execution":"native","pluginApi":1,
-            "main":{{"{target}":"bin/tool","windows-x64":"bin/tool.exe"}},
+            "main":{{"{target}":"{own_path}","{other}":"{other_path}"}},
             "artifacts":{{
               "{target}":{{"url":"https://example.com/tool","sha256":"{}","size":{}}},
-              "windows-x64":{{"url":"https://example.com/tool.exe","sha256":"{}","size":1}}}},
+              "{other}":{{"url":"https://example.com/tool-other","sha256":"{}","size":1}}}},
             "contributes":{{"commands":[{{"id":"go","title":"Go"}}]}}}}"#,
             hash::sha256_hex(bytes),
             bytes.len(),
@@ -672,24 +828,24 @@ mod tests {
         );
         std::fs::write(dir.path().join("socode-plugin.json"), manifest).unwrap();
         std::fs::create_dir(dir.path().join("bin")).unwrap();
-        dir
+        (dir, own_path, other_path)
     }
 
     #[test]
     fn a_release_asset_must_be_the_pinned_binary() {
         let root = tempfile::tempdir().unwrap();
-        let plugin = with_artifact(b"binary");
+        let (plugin, own_path, other_path) = with_artifact(b"binary");
         let stage = || stage_folder(root.path(), plugin.path(), &host());
         assert_eq!(stage().unwrap_err().code, "artifact_missing");
-        std::fs::write(plugin.path().join("bin/tool"), b"other").unwrap();
+        std::fs::write(plugin.path().join(own_path), b"other").unwrap();
         assert_eq!(stage().unwrap_err().code, "artifact_mismatch");
 
-        std::fs::write(plugin.path().join("bin/tool"), b"binary").unwrap();
-        std::fs::write(plugin.path().join("bin/tool.exe"), b"unchecked").unwrap();
+        std::fs::write(plugin.path().join(own_path), b"binary").unwrap();
+        std::fs::write(plugin.path().join(other_path), b"unchecked").unwrap();
         let staged = stage().unwrap();
         let manifest = Manifest::read(plugin.path()).unwrap();
-        std::fs::remove_file(plugin.path().join("bin/tool")).unwrap();
-        std::fs::remove_file(plugin.path().join("bin/tool.exe")).unwrap();
+        std::fs::remove_file(plugin.path().join(own_path)).unwrap();
+        std::fs::remove_file(plugin.path().join(other_path)).unwrap();
         assert_eq!(
             staged.content_hash,
             hash::plugin_hash(plugin.path(), &manifest).unwrap(),
@@ -697,14 +853,20 @@ mod tests {
         );
         let approved = staged.fingerprint.clone();
         let installed = staged.commit(&approved).unwrap();
-        assert!(!installed.root.join("bin/tool.exe").exists());
-        use std::os::unix::fs::PermissionsExt;
-        let tool = installed.root.join("bin/tool");
-        assert_eq!(
-            std::fs::metadata(&tool).unwrap().permissions().mode() & 0o777,
-            0o555
-        );
+        assert!(!installed.root.join(other_path).exists());
+        let tool = installed.root.join(own_path);
+        assert_eq!(std::fs::read(&tool).unwrap(), b"binary");
+        assert!(std::fs::metadata(&tool).unwrap().permissions().readonly());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&tool).unwrap().permissions().mode() & 0o777,
+                0o555
+            );
+        }
         let lock = Lockfile::read(root.path()).unwrap();
+        assert_eq!(lock.plugins["local.tool"].artifacts.len(), 1);
         assert_eq!(
             lock.plugins["local.tool"].artifacts[current_target()],
             hash::sha256_hex(b"binary")
@@ -717,21 +879,24 @@ mod tests {
                 .loaded
         };
         load().unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        set_read_only(&tool, false).unwrap();
         std::fs::write(&tool, b"swapped").unwrap();
         assert_eq!(load().unwrap_err().code, "artifact_mismatch");
     }
 
     #[test]
     fn an_unpinned_binary_cannot_hide_on_an_artifact_path() {
-        let plugin = with_artifact(b"binary");
+        let (plugin, own_path, _) = with_artifact(b"binary");
         let path = plugin.path().join("socode-plugin.json");
-        let text = std::fs::read_to_string(&path).unwrap();
-        let text = text.replace(
-            "bin/tool.exe\"}",
-            "bin/tool.exe\",\"linux-x64\":\"bin/tool\"}",
-        );
-        std::fs::write(&path, text).unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let third = crate::manifest::TARGETS
+            .iter()
+            .copied()
+            .find(|target| *target != current_target() && *target != alternate_target())
+            .unwrap();
+        manifest["main"][third] = serde_json::json!(own_path);
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         let error = inspect(plugin.path(), &host()).unwrap_err();
         assert!(error.message.contains("its own path"), "{error}");
     }
@@ -744,10 +909,22 @@ mod tests {
         clean_staging(root.path());
         assert!(busy.exists());
         let old = std::time::SystemTime::now() - 2 * STALE_STAGING;
-        std::fs::File::open(&busy)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
+        #[cfg(unix)]
+        let directory = std::fs::File::open(&busy).unwrap();
+        #[cfg(windows)]
+        let directory = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Windows needs a directory handle with permission to set timestamps.
+            const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+            std::fs::OpenOptions::new()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&busy)
+                .unwrap()
+        };
+        directory.set_modified(old).unwrap();
+        drop(directory);
         clean_staging(root.path());
         assert!(!busy.exists());
     }

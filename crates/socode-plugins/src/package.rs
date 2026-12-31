@@ -114,6 +114,7 @@ fn unpack_into(package: &[u8], to: &Path) -> Result<()> {
                 MAX_TREE_BYTES >> 20
             )));
         }
+        #[cfg(unix)]
         let program = entry.header().mode().is_ok_and(|mode| mode & 0o111 != 0);
         let target = to.join(&path);
         if let Some(parent) = target.parent() {
@@ -126,6 +127,7 @@ fn unpack_into(package: &[u8], to: &Path) -> Result<()> {
         if written != size {
             return Err(bad("ends early"));
         }
+        #[cfg(unix)]
         if program {
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(std::fs::Permissions::from_mode(0o755))
@@ -182,6 +184,60 @@ mod tests {
             hash::plugin_hash(dir.path(), &manifest).unwrap(),
             hash::plugin_hash(&to, &manifest).unwrap()
         );
+    }
+
+    #[test]
+    fn a_package_preserves_program_and_regular_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = crate::manifest::current_target();
+        let program = if cfg!(windows) {
+            "bin/tool.exe"
+        } else {
+            "bin/tool"
+        };
+        let json = format!(
+            r#"{{"manifestVersion":1,"id":"tool","name":"Tool","version":"1.0.0",
+               "engines":{{"socode":">=0.1.0"}},"execution":"native","pluginApi":1,
+               "main":{{"{target}":"{program}"}},
+               "contributes":{{"commands":[{{"id":"go","title":"Go"}}]}}}}"#
+        );
+        let manifest = Manifest::parse(&json).unwrap();
+        manifest.validate().unwrap();
+        std::fs::write(dir.path().join("socode-plugin.json"), &json).unwrap();
+        std::fs::create_dir(dir.path().join("bin")).unwrap();
+        std::fs::create_dir(dir.path().join("docs")).unwrap();
+        std::fs::write(dir.path().join(program), b"native worker").unwrap();
+        std::fs::write(dir.path().join("docs/message.txt"), b"message").unwrap();
+
+        let package = pack(dir.path(), &manifest).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("tree");
+        unpack(&package, &to).unwrap();
+        assert_eq!(std::fs::read(to.join(program)).unwrap(), b"native worker");
+        assert_eq!(
+            std::fs::read(to.join("docs/message.txt")).unwrap(),
+            b"message"
+        );
+        assert_eq!(
+            hash::plugin_hash(dir.path(), &manifest).unwrap(),
+            hash::plugin_hash(&to, &manifest).unwrap()
+        );
+
+        let program_permissions = std::fs::metadata(to.join(program)).unwrap().permissions();
+        let regular_permissions = std::fs::metadata(to.join("docs/message.txt"))
+            .unwrap()
+            .permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(program_permissions.mode() & 0o777, 0o755);
+            assert_eq!(regular_permissions.mode() & 0o111, 0);
+        }
+        #[cfg(windows)]
+        {
+            assert!(!program_permissions.readonly());
+            assert!(!regular_permissions.readonly());
+        }
     }
 
     #[test]
