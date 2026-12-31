@@ -1653,6 +1653,8 @@ impl Shell {
             PageRequest::SiteControls(ask) => self.browse_site_ask(pane, ask, window, cx),
             PageRequest::ShowTab(other) => self.browse_select(other, window, cx),
             PageRequest::Peek(url) => self.browse_open_peek(pane, url, window, cx),
+            // Only an artifact's page is locked.
+            PageRequest::Leave { .. } => {}
         }
     }
 

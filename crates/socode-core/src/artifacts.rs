@@ -166,15 +166,27 @@ pub fn address(url: &str) -> &str {
 
 /// Whether both address one artifact: a link may carry its title before the id.
 pub fn same_artifact(a: &str, b: &str) -> bool {
-    fn id(url: &str) -> &str {
-        let last = address(url).rsplit('/').next().unwrap_or_default();
-        match last.rsplit_once('-') {
-            // The length of an id.
-            Some((_, id)) if id.len() == 22 => id,
-            _ => last,
-        }
-    }
     address(a) == address(b) || (is_address(a) && is_address(b) && id(a) == id(b))
+}
+
+/// The id at the end of an artifact's address.
+pub fn id(url: &str) -> &str {
+    let last = address(url).rsplit('/').next().unwrap_or_default();
+    match last.rsplit_once('-') {
+        // The length of an id.
+        Some((_, id)) if id.len() == 22 => id,
+        _ => last,
+    }
+}
+
+/// Whether claude.ai's page at `url` is the one of the artifact at `home`.
+pub fn shows_artifact(home: &str, url: &str) -> bool {
+    let id = id(home);
+    (address(url).strip_prefix("https://claude.ai/")).is_some_and(|path| {
+        path.split('/').any(|part| {
+            (part.strip_suffix(id)).is_some_and(|title| title.is_empty() || title.ends_with('-'))
+        })
+    })
 }
 
 pub fn is_html(path: &str) -> bool {
@@ -567,6 +579,30 @@ mod tests {
             &link(id),
             &format!("https://example.com/{id}")
         ));
+    }
+
+    #[test]
+    fn a_page_shows_an_artifact_when_its_path_has_the_id() {
+        let id = "a1B2c3D4e5F6g7H8i9J0k1";
+        let home = format!("https://claude.ai/artifact/trip-notes-{id}");
+        for path in [
+            format!("artifact/{id}"),
+            format!("artifact/other-title-{id}"),
+            format!("code/artifact/{id}"),
+            format!("artifact/{id}/edit"),
+            format!("artifact/{id}?version=2#part"),
+        ] {
+            let url = format!("https://claude.ai/{path}");
+            assert!(shows_artifact(&home, &url), "{url}");
+        }
+        for url in [
+            "https://claude.ai/new".to_owned(),
+            format!("https://claude.ai/login?returnTo=/artifact/{id}"),
+            "https://claude.ai/artifact/z1B2c3D4e5F6g7H8i9J0k1".to_owned(),
+            format!("https://example.com/artifact/{id}"),
+        ] {
+            assert!(!shows_artifact(&home, &url), "{url}");
+        }
     }
 
     #[test]

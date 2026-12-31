@@ -13,6 +13,7 @@ use super::drag_ghost::{DragGhost, GHOST_WINDOW, GhostHint, GhostView, ghost_in_
 use super::group_strip::{STRIP_TAB_MIN_WIDTH, TabFace, face_tile, lit_plate};
 use super::shortcuts::{KeyHost, Shortcuts};
 use super::*;
+use crate::artifact::strip_buttons;
 use crate::browser::BrowserPage;
 use crate::image_lightbox::{self, ImageLightbox};
 use crate::review::ReviewPane;
@@ -932,6 +933,10 @@ impl Render for DetachedRoot {
         let tabs: Vec<_> = (self.snapshot.tabs.iter().enumerate())
             .map(|(ix, tab)| self.tab(ix, tab, cx))
             .collect();
+        let artifact = match &self.snapshot.body {
+            Some(DetachedBody::Review(review)) => review.read(cx).artifact(),
+            _ => None,
+        };
         let strip = div()
             .id("detached-strip")
             .debug_selector(|| "detached-strip".into())
@@ -968,7 +973,16 @@ impl Render for DetachedRoot {
                     .when(OWN_TITLE_BAR, |d| {
                         d.child(titlebar_drag_area().flex_1().min_w(px(STRIP_DRAG_ROOM)))
                     }),
-            );
+            )
+            .children(artifact.map(|view| {
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .pr(px(STRIP_TRAIL))
+                    .children(strip_buttons(&view, cx))
+            }));
         let root = div()
             .id("detached-window")
             .debug_selector(|| "detached-window".into())

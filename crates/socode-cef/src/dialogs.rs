@@ -189,7 +189,8 @@ wrap_request_handler! {
     impl RequestHandler {
         // A click to another site in a page that peeks stops here; the
         // host shows it in Peek (BrowserView::set_peek_host). So does a
-        // click on a link to the app itself, which the host follows.
+        // click on a link to the app itself, which the host follows, and
+        // whatever would take a locked page away (BrowserView::lock).
         fn on_before_browse(
             &self,
             browser: Option<&mut Browser>,
@@ -201,13 +202,26 @@ wrap_request_handler! {
             let (Some(browser), Some(frame), Some(request)) = (browser, frame, request) else {
                 return 0;
             };
-            if user_gesture == 0 || is_redirect != 0 || frame.is_main() == 0 {
+            if frame.is_main() == 0 {
                 return 0;
             }
+            let clicked = user_gesture != 0 && is_redirect == 0;
             let url = CefString::from(&request.url()).to_string();
-            if is_app_link(&url) && sealed_origin(browser.identifier()).is_none() {
+            if clicked && is_app_link(&url) && sealed_origin(browser.identifier()).is_none() {
                 self.state.send(BrowserEvent::AppLink(url));
                 return 1;
+            }
+            if is_locked(browser.identifier())
+                && leaves(&CefString::from(&frame.url()).to_string(), &url)
+            {
+                self.state.send(BrowserEvent::LeaveRequested {
+                    url,
+                    user_gesture: user_gesture != 0,
+                });
+                return 1;
+            }
+            if !clicked {
+                return 0;
             }
             let Some(home) = peek_host(browser.identifier()) else {
                 return 0;
@@ -445,6 +459,31 @@ fn peek_host(browser: i32) -> Option<String> {
     PEEK_HOSTS.lock().ok()?.get(&browser).cloned()
 }
 
+/// The pages that stay at their address, by browser id.
+static LOCKED: std::sync::LazyLock<Mutex<std::collections::HashSet<i32>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub(crate) fn set_locked(browser: i32, locked: bool) {
+    if let Ok(mut pages) = LOCKED.lock() {
+        if locked {
+            pages.insert(browser);
+        } else {
+            pages.remove(&browser);
+        }
+    }
+}
+
+fn is_locked(browser: i32) -> bool {
+    LOCKED.lock().is_ok_and(|pages| pages.contains(&browser))
+}
+
+/// Whether going from `at` to `url` changes more than the query or the
+/// fragment.
+fn leaves(at: &str, url: &str) -> bool {
+    let address = |url: &str| url.split(['?', '#']).next().map(str::to_owned);
+    address(at) != address(url)
+}
+
 /// Whether `url` is a link to the app, as macOS hands it those of other
 /// browsers. The scheme of plugin editors, `socode-plugin`, is not one.
 fn is_app_link(url: &str) -> bool {
@@ -507,6 +546,26 @@ mod sealed_tests {
             "socode-plugin://local.excalidraw.evil/x"
         ));
         assert!(!super::sealed_allows(origin, "mcext://abc/x"));
+    }
+}
+
+#[cfg(test)]
+mod locked_tests {
+    #[test]
+    fn a_locked_page_leaves_by_another_path_or_site() {
+        let at = "https://a.example/page/1?tab=2#top";
+        for stays in ["https://a.example/page/1", "https://a.example/page/1?b#c"] {
+            assert!(!super::leaves(at, stays), "{stays}");
+        }
+        for away in [
+            "https://a.example/page/2",
+            "https://a.example/",
+            "https://b.example/page/1",
+            "https://a.example/login?to=/page/1",
+            "mailto:a@b.c",
+        ] {
+            assert!(super::leaves(at, away), "{away}");
+        }
     }
 }
 

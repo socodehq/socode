@@ -53,6 +53,12 @@ pub enum BrowserEvent {
     /// ([`BrowserView::set_peek_host`]) to another site: the navigation was
     /// stopped, and the host shows `url` in Peek instead.
     PeekRequested(String),
+    /// A locked page ([`BrowserView::lock`]) would have gone to `url`: the
+    /// navigation was stopped.
+    LeaveRequested {
+        url: String,
+        user_gesture: bool,
+    },
     /// A click in the main frame on a `socode://` link, which is the host's
     /// to follow: the navigation was stopped.
     AppLink(String),
@@ -993,6 +999,12 @@ impl BrowserView {
         crate::dialogs::set_peek_host(self.browser_id(), host);
     }
 
+    /// From now on the main frame stays at its address, whoever asks; what
+    /// would leave it is reported as [`BrowserEvent::LeaveRequested`].
+    pub fn lock(&self) {
+        crate::dialogs::set_locked(self.browser_id(), true);
+    }
+
     pub fn browser_id(&self) -> i32 {
         self.browser.identifier()
     }
@@ -1029,6 +1041,7 @@ impl Drop for BrowserView {
         }
         self.close();
         crate::dialogs::set_sealed(self.browser.identifier(), None);
+        crate::dialogs::set_locked(self.browser.identifier(), false);
         // SAFETY: dropped once, here; the field is not used again.
         unsafe { ManuallyDrop::drop(&mut self.browser) };
     }

@@ -300,7 +300,7 @@ fn preview_javascript_expression(preview: &Preview) -> String {
 /// A registered new-document script: its identifier once Chromium gives
 /// it; one let go of before that is removed when it comes.
 #[derive(Default)]
-struct Slot {
+pub(super) struct Slot {
     identifier: RefCell<Option<String>>,
     dropped: Cell<bool>,
 }
@@ -414,7 +414,7 @@ fn take_executor(cx: &App) {
 
 /// Registers `source` on `cdp`'s documents from now on (and on the current
 /// one when `now`).
-fn add(cdp: &Rc<CdpClient>, source: String, now: bool) -> Rc<Slot> {
+pub(super) fn add(cdp: &Rc<CdpClient>, source: String, now: bool) -> Rc<Slot> {
     let call = cdp.call(
         "Page.addScriptToEvaluateOnNewDocument",
         json!({"source": source, "worldName": WORLD, "runImmediately": now}),
@@ -732,8 +732,9 @@ fn read_windows(cx: &App) -> bool {
     true
 }
 
-/// Evaluates `expression` in the Layers' world of `cdp`'s top document.
-async fn evaluate(cdp: &CdpClient, expression: String) -> Result<Value, String> {
+/// Evaluates `expression` in the Layers' world of `cdp`'s top document, and
+/// waits for the promise it may answer.
+pub(crate) async fn evaluate(cdp: &CdpClient, expression: String) -> Result<Value, String> {
     let tree = (cdp.call("Page.getFrameTree", json!({}), None).await)
         .map_err(|e| format!("the page did not answer: {e}"))?;
     let frame = tree["frameTree"]["frame"]["id"]
@@ -755,7 +756,7 @@ async fn evaluate(cdp: &CdpClient, expression: String) -> Result<Value, String> 
     let answer = cdp
         .call(
             "Runtime.evaluate",
-            json!({"expression": expression, "contextId": context, "returnByValue": true}),
+            json!({"expression": expression, "contextId": context, "returnByValue": true, "awaitPromise": true}),
             None,
         )
         .await

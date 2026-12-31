@@ -2,7 +2,7 @@
 //! browser, for one without a saved copy (docs/native/artifacts.md).
 use super::{ArtifactView, Body, bar, library::library, notice_button};
 use crate::{
-    browser::{self, BrowserPage, PageChanged, PageRequest},
+    browser::{self, BrowserPage, PageChanged, PageRequest, layers},
     right_panel::spinner,
     settings::widgets::primary_button,
     shell::browser_links::{self, Opens},
@@ -11,13 +11,17 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, Global, PromptLevel, Subscription, Task, Window,
     div, prelude::*, px,
 };
-use socode_core::artifacts::is_address;
+use socode_core::artifacts::{id, is_address, shows_artifact};
+use std::any::Any;
 
 const HOST: &str = "claude.ai";
 const SIGN_IN: &str = "https://claude.ai/login";
 /// The cookie of a signed-in session. SOCode only looks for its name.
 const SESSION: &str = "sessionKey";
 const CONNECT: &str = "Connect claude.ai to read this artifact in SOCode.";
+const ELSEWHERE: &str = "claude.ai opened another page instead of this artifact.";
+/// A function of the artifact's id.
+const SCRIPT: &str = include_str!("live.js");
 
 /// Whether the shared profile is signed in to claude.ai.
 #[derive(Default)]
@@ -139,6 +143,8 @@ enum Stage {
     /// Loading out of sight: it may end up at the sign-in.
     Opening,
     Shown,
+    /// claude.ai went to another page than the artifact.
+    Elsewhere,
 }
 
 pub(super) struct Live {
@@ -146,12 +152,16 @@ pub(super) struct Live {
     stage: Stage,
     /// The page has loaded, somewhere past the sign-in.
     arrived: bool,
+    /// Without it an opening page gets no animation frames.
+    drawing: Option<Box<dyn Any>>,
+    /// Waits for the script to have the artifact in place.
+    placing: Option<Task<()>>,
     _events: [Subscription; 2],
 }
 
 impl Live {
     pub(super) fn drawn(&self) -> bool {
-        self.stage != Stage::Opening
+        matches!(self.stage, Stage::SigningIn | Stage::Shown)
     }
 }
 
@@ -193,31 +203,77 @@ impl ArtifactView {
             let mut page = BrowserPage::new(url, String::new(), 100, profiles, cx);
             // Without the browser's toolbar.
             page.nav_in_sidebar = true;
+            if stage == Stage::Opening {
+                let id = serde_json::Value::from(id(&self.url));
+                page.set_script(format!("{SCRIPT}({id});"));
+            }
             page
         });
         let _events = [
             cx.subscribe(&page, Self::page_changed),
             cx.subscribe(&page, |this, _, request: &PageRequest, cx| {
-                let PageRequest::Open { url, popup, .. } = request else {
-                    return;
-                };
-                let (Some(window), url, popup) = (this.window, url.clone(), *popup) else {
-                    return;
-                };
-                let _ = window.update(cx, |_, window, cx| match popup {
-                    // A sign-in with another account answers its opener.
-                    Some(id) => browser_links::queue(&url, Opens::Popup(id), window, cx),
-                    None => browser_links::open_reply_link(&url, false, window, cx),
-                });
+                this.page_asks(request, cx)
             }),
         ];
+        let drawing = (stage == Stage::Opening).then(|| page.read(cx).keep_drawn(cx));
         self.live = Some(Live {
             page,
             stage,
             arrived: false,
+            drawing,
+            placing: None,
             _events,
         });
         cx.notify();
+    }
+
+    fn page_asks(&mut self, request: &PageRequest, cx: &mut Context<Self>) {
+        let (url, mut popup) = match request {
+            PageRequest::Leave { url, .. } if url.starts_with(SIGN_IN) => {
+                return claude(cx).update(cx, |claude, cx| claude.set(false, cx));
+            }
+            PageRequest::Leave {
+                url,
+                user_gesture: true,
+            } => (url, None),
+            PageRequest::Leave { url, .. } => return self.follow_a_click(url.clone(), cx),
+            PageRequest::Open { url, popup, .. } => (url, *popup),
+            _ => return,
+        };
+        let signs_in = (self.live.as_ref()).is_some_and(|live| live.stage == Stage::SigningIn);
+        if !signs_in
+            && !matches!(url.as_str(), "" | "about:blank")
+            && let Some(id) = popup.take()
+        {
+            drop(socode_cef::take_popup(id));
+        }
+        self.follow(url, popup, cx);
+    }
+
+    fn follow(&self, url: &str, popup: Option<u64>, cx: &mut Context<Self>) {
+        let Some(window) = self.window else {
+            return;
+        };
+        let _ = window.update(cx, |_, window, cx| match popup {
+            // A sign-in with another account answers its opener.
+            Some(id) => browser_links::queue(url, Opens::Popup(id), window, cx),
+            None => browser_links::open_reply_link(url, false, window, cx),
+        });
+    }
+
+    /// Chromium reports no gesture for a link in a frame that opens in the
+    /// whole page, but the page knows of the click.
+    fn follow_a_click(&self, url: String, cx: &mut Context<Self>) {
+        let Some(cdp) = (self.live.as_ref()).and_then(|live| live.page.read(cx).cdp()) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let clicked = layers::evaluate(&cdp, "navigator.userActivation.isActive".into()).await;
+            if clicked == Ok(true.into()) {
+                let _ = this.update(cx, |this, cx| this.follow(&url, None, cx));
+            }
+        })
+        .detach();
     }
 
     fn page_changed(&mut self, page: Entity<BrowserPage>, _: &PageChanged, cx: &mut Context<Self>) {
@@ -231,6 +287,9 @@ impl ArtifactView {
             return claude(cx).update(cx, |claude, cx| claude.set(false, cx));
         }
         live.arrived = !signs_in && !page.loading() && host(&page.url).as_deref() == Some(HOST);
+        if live.stage == Stage::Shown && !shows_artifact(&self.url, &page.url) {
+            live.stage = Stage::Elsewhere;
+        }
         if live.arrived && live.stage != Stage::Shown {
             claude(cx).update(cx, |claude, cx| claude.check(cx));
         }
@@ -245,7 +304,12 @@ impl ArtifactView {
             (None, Some(true)) if wanted => self.open_page(Stage::Opening, cx),
             (Some(live), Some(true)) if live.arrived => match live.stage {
                 Stage::SigningIn => self.open_page(Stage::Opening, cx),
-                _ => live.stage = Stage::Shown,
+                Stage::Shown => {}
+                _ if shows_artifact(&self.url, &live.page.read(cx).url) => self.place(cx),
+                _ => {
+                    live.stage = Stage::Elsewhere;
+                    live.drawing = None;
+                }
             },
             (Some(live), Some(false)) if live.stage != Stage::SigningIn => {
                 self.live = None;
@@ -254,6 +318,45 @@ impl ArtifactView {
             }
             _ => {}
         }
+    }
+
+    /// Shows the page once its script is done with it.
+    fn place(&mut self, cx: &mut Context<Self>) {
+        let Some(live) = (self.live.as_mut()).filter(|live| live.placing.is_none()) else {
+            return;
+        };
+        let cdp = live.page.read(cx).cdp();
+        live.placing = Some(cx.spawn(async move |this, cx| {
+            if let Some(cdp) = cdp {
+                let _ = layers::evaluate(&cdp, "globalThis.socodePlaced".into()).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let Some(live) = &mut this.live else {
+                    return;
+                };
+                live.placing = None;
+                let page = live.page.read(cx);
+                if live.arrived && shows_artifact(&this.url, &page.url) {
+                    page.lock();
+                    live.stage = Stage::Shown;
+                    live.drawing = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Opens the artifact again; false without a page of claude.ai's.
+    pub(super) fn reload_live(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(live) = &self.live else {
+            return false;
+        };
+        if live.stage == Stage::SigningIn {
+            live.page.update(cx, |page, _| page.reload_page());
+        } else {
+            self.open_page(Stage::Opening, cx);
+        }
+        true
     }
 
     pub(super) fn toggle_live(&mut self, cx: &mut Context<Self>) {
@@ -295,11 +398,15 @@ impl ArtifactView {
                         if let (Err(_), Some(live)) = (loads, &mut this.live) {
                             // The page says what is wrong.
                             live.stage = Stage::Shown;
+                            live.drawing = None;
                             cx.notify();
                         }
                     });
                 }
                 true
+            }
+            Some(live) if live.stage == Stage::Elsewhere => {
+                return Some(self.notice(ELSEWHERE, None, cx));
             }
             Some(live) => return Some(live.page.clone().into_any_element()),
             None => claude(cx).read(cx).connected.is_none(),

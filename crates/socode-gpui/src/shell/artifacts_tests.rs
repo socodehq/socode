@@ -93,6 +93,36 @@ fn drawn(name: &str, cx: &mut VisualTestContext) -> bool {
     bounds(cx, name.into()).is_some()
 }
 
+/// View Source is the last item of the Share menu of what is saved.
+fn view_source(cx: &mut VisualTestContext) {
+    click(cx, "artifact-share".into());
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+}
+
+/// The artifact starts right under `strip`, and the strip has its buttons.
+fn one_bar(strip: &str, cx: &mut VisualTestContext) {
+    let strip = bounds(cx, strip.into()).unwrap();
+    assert_eq!(bounds(cx, "artifact".into()).unwrap().top(), strip.bottom());
+    for button in ["artifact-reload", "artifact-share"] {
+        let at = bounds(cx, button.into()).unwrap();
+        assert!(
+            at.top() >= strip.top() && at.bottom() <= strip.bottom(),
+            "{button}"
+        );
+    }
+    assert!(!drawn("artifact-header", cx) && !drawn("artifact-title", cx));
+}
+
+/// The Share menu of the artifact in front copies its link.
+fn copies_the_link(cx: &mut VisualTestContext) {
+    click(cx, "artifact-share".into());
+    choose(0, cx);
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some(PLAN));
+    assert!(drawn("artifact-note", cx));
+}
+
 /// The titles the library's tab lists, from its rows.
 fn listed(cx: &mut VisualTestContext) -> usize {
     (0..20)
@@ -120,7 +150,7 @@ fn every_way_in_opens_the_same_tab(cx: &mut TestAppContext) {
     assert!(tipped(cx, "session-menu-output-0".into()));
     click(cx, "session-menu-output-0".into());
     assert_eq!(titles(window, chat, cx), ["A week away"]);
-    assert!(drawn("artifact-header", cx));
+    assert!(drawn("artifact-share", cx));
     window
         .update(cx, |shell, _, cx| {
             let pane = shell.panel_tab().unwrap();
@@ -145,8 +175,7 @@ fn every_way_in_opens_the_same_tab(cx: &mut TestAppContext) {
     click(cx, "library-row-0".into());
     assert_eq!(titles(window, chat, cx), ["Artifacts", "A week away"]);
     // And back.
-    assert!(tipped(cx, "artifact-library".into()));
-    click(cx, "artifact-library".into());
+    act(OpenArtifacts, cx);
     assert_eq!(titles(window, chat, cx), ["Artifacts", "A week away"]);
     assert!(matches!(front(window, cx), ReviewTab::Library { .. }));
 }
@@ -187,7 +216,6 @@ fn links_open_the_tab(panel: bool, cx: &mut TestAppContext) {
             "{link}: {shown:?}"
         );
         assert!(drawn("artifact-notice", cx) && !cx.has_pending_prompt());
-        assert!(!drawn("artifact-source", cx));
         click(cx, "artifact-notice-copy".into());
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
         assert_eq!(copied, Some(link));
@@ -298,6 +326,7 @@ fn each_version_is_kept_and_the_open_tab_shows_the_new_one(cx: &mut TestAppConte
         .unwrap();
 
     // An older one is still there; the next publish does not take it away.
+    assert!(tipped(cx, "artifact-versions".into()));
     click(cx, "artifact-versions".into());
     choose(2, cx);
     assert_eq!(tabs(window, chat, cx)[0].1, "Draft");
@@ -316,9 +345,9 @@ fn it_outlives_its_file_and_its_chat(cx: &mut TestAppContext) {
     std::fs::remove_file(&plan).unwrap();
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     follow(PLAN, cx);
-    assert!(!drawn("artifact-notice", cx) && drawn("artifact-source", cx));
+    assert!(!drawn("artifact-notice", cx));
     // The source is SOCode's copy then.
-    click(cx, "artifact-source".into());
+    view_source(cx);
     let ReviewTab::File { path, .. } = front(window, cx) else {
         panic!("the source is a file")
     };
@@ -374,9 +403,14 @@ fn what_is_not_saved_says_so_and_offers_claude(cx: &mut TestAppContext) {
     let saved = cx.update(|_, cx| library(cx).read(cx).entry(PLAN, cx).unwrap().saved);
     assert!(!saved);
 
-    // Back again, Reload shows it.
+    // Nothing to view the source of: the menu ends with claude.ai.
     follow(PLAN, cx);
-    assert!(!drawn("artifact-source", cx));
+    click(cx, "artifact-share".into());
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some(PLAN));
+
+    // Back again, Reload shows it.
     std::fs::write(&gone, "<title>Found</title>").unwrap();
     click(cx, "artifact-reload".into());
     assert!(!drawn("artifact-notice", cx));
@@ -390,7 +424,7 @@ fn share_copies_opens_and_saves(cx: &mut TestAppContext) {
     publish(window, chat, &[(&notes, NOTES)], cx);
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     follow(NOTES, cx);
-    for button in ["library", "reload", "source", "share"] {
+    for button in ["reload", "share"] {
         assert!(tipped(cx, format!("artifact-{button}")), "{button}");
     }
     assert!(!drawn("artifact-note", cx));
@@ -421,8 +455,86 @@ fn share_copies_opens_and_saves(cx: &mut TestAppContext) {
         "<title>Q/A</title><p>Hi"
     );
 
-    click(cx, "artifact-source".into());
+    view_source(cx);
     assert!(matches!(front(window, cx), ReviewTab::File { path, .. } if path == notes));
+}
+
+#[gpui::test]
+fn the_side_panel_strip_is_the_only_bar_of_an_artifact(cx: &mut TestAppContext) {
+    let (window, chat, dir) = shell(&[("plan.html", "<p>Day one")], cx);
+    publish(window, chat, &[(&file(&dir, "plan.html"), PLAN)], cx);
+    let strip_height = window
+        .update(cx, |shell, _, _| shell.strip_height())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    follow(PLAN, cx);
+    // Its buttons are in the row of the strip's own, before them.
+    let own = bounds(cx, format!("session-panel-move-{chat}")).unwrap();
+    for button in ["artifact-reload", "artifact-share"] {
+        let at = bounds(cx, button.into()).unwrap();
+        assert!(
+            at.top() >= own.top() && at.bottom() <= own.bottom(),
+            "{button}"
+        );
+        assert!(at.right() <= own.left(), "{button}");
+    }
+    assert!(!drawn("artifact-header", cx) && !drawn("artifact-title", cx));
+    let panel = bounds(cx, format!("session-panel-{chat}")).unwrap();
+    let top = bounds(cx, "artifact".into()).unwrap().top();
+    assert_eq!(top - panel.top(), px(strip_height));
+
+    // With another tab in front they are gone.
+    act(OpenArtifacts, cx);
+    assert!(!drawn("artifact-reload", cx) && !drawn("artifact-share", cx));
+}
+
+#[gpui::test]
+fn every_other_strip_has_the_buttons_of_its_artifact(cx: &mut TestAppContext) {
+    let (window, chat, dir) = shell(&[("plan.html", "<p>Day one")], cx);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.workspace.preferences.session_side_panel = false;
+            shell.apply_preferences(cx);
+        })
+        .unwrap();
+    publish(window, chat, &[(&file(&dir, "plan.html"), PLAN)], cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    follow(PLAN, visual);
+    let pane = window
+        .update(visual, |shell, _, _| shell.workspace.active.unwrap())
+        .unwrap();
+
+    // A tab among the chat's, then a split beside it.
+    one_bar(&format!("group-strip-{pane}"), visual);
+    copies_the_link(visual);
+    window
+        .update(visual, |shell, w, cx| {
+            shell.split_tab_out(pane, chat, Edge::Right, w, cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    one_bar(&format!("group-strip-{pane}"), visual);
+    click(visual, "artifact-reload".into());
+
+    // A window of its own.
+    window
+        .update(visual, |shell, w, cx| {
+            shell.move_to_new_window(pane, None, w, cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let detached = window
+        .update(visual, |shell, _, _| {
+            let window = shell.workspace.window_of(pane).expect("a detached tab");
+            shell.detached.open[&window].handle
+        })
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(detached.into(), cx);
+    cx.run_until_parked();
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("x".into())));
+    one_bar("detached-strip", cx);
+    click(cx, "artifact-reload".into());
+    copies_the_link(cx);
 }
 
 #[gpui::test]
@@ -505,7 +617,7 @@ fn the_library_lists_filters_and_searches(cx: &mut TestAppContext) {
     // This chat's come first, so the other project's newest is third.
     click(cx, "library-row-2".into());
     assert!(matches!(front(window, cx), ReviewTab::Artifact { url, .. } if url == elsewhere));
-    click(cx, "artifact-library".into());
+    act(OpenArtifacts, cx);
 
     cx.simulate_input("report");
     cx.run_until_parked();
@@ -519,8 +631,8 @@ fn the_library_lists_filters_and_searches(cx: &mut TestAppContext) {
         (url.as_str(), title.as_str()),
         ("mono:report", "Weekly report")
     );
-    assert!(!drawn("artifact-notice", cx) && !drawn("artifact-source", cx));
-    click(cx, "artifact-library".into());
+    assert!(!drawn("artifact-notice", cx));
+    act(OpenArtifacts, cx);
     cx.simulate_input(" of nothing");
     cx.run_until_parked();
     assert!(drawn("library-empty", cx));

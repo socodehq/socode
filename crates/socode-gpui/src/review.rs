@@ -965,9 +965,9 @@ impl ReviewPane {
             editor.update(cx, |editor, cx| editor.navigate(line, column, cx));
         }
     }
-    #[cfg(test)]
+    /// The artifact the pane shows, if it shows one.
     pub(crate) fn artifact(&self) -> Option<Entity<ArtifactView>> {
-        let (view, _) = self.sources[self.state.active].artifact.as_ref()?;
+        let (view, _) = self.sources.get(self.state.active)?.artifact.as_ref()?;
         Some(view.clone())
     }
     /// Whether the keyboard is somewhere inside this pane.

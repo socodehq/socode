@@ -62,6 +62,42 @@ fn page_drawn(window: WindowHandle<Shell>, cx: &mut VisualTestContext) -> bool {
     cx.update(|_, cx| view.read(cx).shows_page())
 }
 
+/// The artifact at `url`, shown on claude.ai's page.
+fn show(
+    window: WindowHandle<Shell>,
+    url: &'static str,
+    cx: &mut VisualTestContext,
+) -> Entity<BrowserPage> {
+    sign_in(cx);
+    follow(url, cx);
+    land(window, url, cx);
+    assert!(page_drawn(window, cx));
+    page(window, cx).unwrap()
+}
+
+fn send(page: &Entity<BrowserPage>, event: BrowserEvent, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| page.update(cx, |page, cx| page.on_event(event, cx)));
+    cx.run_until_parked();
+}
+
+/// What Chromium says when it kept a page from going to `url`.
+fn leaves(url: &str, user_gesture: bool) -> BrowserEvent {
+    BrowserEvent::LeaveRequested {
+        url: url.into(),
+        user_gesture,
+    }
+}
+
+/// Web links open without the first one's question.
+fn links_were_asked_about(window: WindowHandle<Shell>, cx: &mut VisualTestContext) {
+    window
+        .update(cx, |shell, _, cx| {
+            shell.workspace.preferences.browser_links_asked = true;
+            shell.apply_preferences(cx);
+        })
+        .unwrap();
+}
+
 #[gpui::test]
 fn one_sign_in_goes_on_to_the_artifact(cx: &mut TestAppContext) {
     let (window, _, _dir) = shell(&[], cx);
@@ -206,8 +242,7 @@ fn a_window_the_sign_in_opens_is_a_browser_tab(cx: &mut TestAppContext) {
         url: url.into(),
         foreground: true,
     };
-    cx.update(|_, cx| login.update(cx, |page, cx| page.on_event(opened, cx)));
-    cx.run_until_parked();
+    send(&login, opened, cx);
     let panes: Vec<String> = window
         .update(cx, |shell, _, _| {
             let panes = shell.workspace.browser_panes.values();
@@ -215,6 +250,102 @@ fn a_window_the_sign_in_opens_is_a_browser_tab(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(panes, [url]);
+}
+
+#[gpui::test]
+fn a_window_the_artifact_opens_is_a_link(cx: &mut TestAppContext) {
+    let (window, _, _dir) = shell(&[], cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    links_were_asked_about(window, cx);
+    let report = show(window, REPORT, cx);
+    let url = "https://example.com/x";
+    let opened = BrowserEvent::PopupOpened {
+        id: 1,
+        url: url.into(),
+        foreground: true,
+    };
+    send(&report, opened, cx);
+    assert_eq!(cx.opened_url().as_deref(), Some(url));
+    let panes = window.update(cx, |shell, _, _| shell.workspace.browser_panes.len());
+    assert_eq!(panes.unwrap(), 0);
+}
+
+#[gpui::test]
+fn a_link_in_the_artifact_opens_beside_it(cx: &mut TestAppContext) {
+    let (window, _, _dir) = shell(&[], cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    links_were_asked_about(window, cx);
+    let report = show(window, REPORT, cx);
+    let other = "https://claude.ai/artifact/other-10";
+    let web = "https://example.com/x";
+    let shown = |cx: &mut VisualTestContext| match front(window, cx) {
+        ReviewTab::Artifact { url, .. } => url,
+        _ => String::new(),
+    };
+
+    // A script, not the user.
+    for url in [web, other] {
+        send(&report, leaves(url, false), cx);
+        assert_eq!((cx.opened_url(), shown(cx).as_str()), (None, REPORT));
+    }
+    send(&report, leaves(web, true), cx);
+    assert_eq!(cx.opened_url().as_deref(), Some(web));
+    assert!(shown(cx) == REPORT && page_drawn(window, cx));
+
+    send(&report, leaves(other, true), cx);
+    assert_eq!(shown(cx), other);
+    assert_eq!(cx.opened_url().as_deref(), Some(web));
+    assert_eq!(cx.update(|_, cx| report.read(cx).url.clone()), REPORT);
+}
+
+#[gpui::test]
+fn a_shown_artifact_that_needs_a_sign_in_asks_to_connect(cx: &mut TestAppContext) {
+    let (window, _, _dir) = shell(&[], cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    for (url, user_gesture) in [
+        (REPORT, false),
+        ("https://claude.ai/artifact/other-10", true),
+    ] {
+        let shown = show(window, url, cx);
+        send(&shown, leaves(&format!("{LOGIN}?from=x"), user_gesture), cx);
+        assert!(page(window, cx).is_none() && drawn("artifact-connect", cx));
+    }
+}
+
+#[gpui::test]
+fn another_page_of_claude_ai_is_not_shown(cx: &mut TestAppContext) {
+    const NEW: &str = "https://claude.ai/new";
+    let (window, _, _dir) = shell(&[], cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    sign_in(cx);
+    follow(REPORT, cx);
+    // While it opens, then once it is shown.
+    for _ in 0..2 {
+        land(window, NEW, cx);
+        assert!(!page_drawn(window, cx) && drawn("artifact-notice", cx));
+        assert!(!drawn("artifact-connect", cx));
+
+        click(cx, "artifact-reload".into());
+        assert_eq!(at(window, cx).as_deref(), Some(REPORT));
+        assert!(!page_drawn(window, cx) && !drawn("artifact-notice", cx));
+        land(window, REPORT, cx);
+        assert!(page_drawn(window, cx));
+    }
+}
+
+#[gpui::test]
+fn an_artifacts_address_may_have_a_title_and_a_sub_path(cx: &mut TestAppContext) {
+    let (window, _, _dir) = shell(&[], cx);
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    sign_in(cx);
+    follow("https://claude.ai/artifact/a1B2c3D4e5F6g7H8i9J0k1", cx);
+    for path in [
+        "artifact/trip-notes-a1B2c3D4e5F6g7H8i9J0k1",
+        "artifact/a1B2c3D4e5F6g7H8i9J0k1/edit",
+    ] {
+        land(window, &format!("https://claude.ai/{path}"), cx);
+        assert!(page_drawn(window, cx), "{path}");
+    }
 }
 
 #[gpui::test]

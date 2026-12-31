@@ -382,6 +382,8 @@ impl Shell {
             PageRequest::Peek(url) => {
                 self.open_browser_page_beside(pane, url, true, None, window, cx)
             }
+            // Only an artifact's page is locked.
+            PageRequest::Leave { .. } => {}
         }
     }
 

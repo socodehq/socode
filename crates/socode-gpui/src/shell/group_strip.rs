@@ -3,6 +3,7 @@
 //! the title bar; the navigation and the corner's controls float over the
 //! room they leave (`strip_insets`).
 use super::*;
+use crate::artifact::strip_buttons;
 use crate::tab_motion::{Slot, TabMotion};
 use crate::tab_tile::tab_tile_inset;
 
@@ -483,6 +484,7 @@ impl Shell {
         if self.strips.corner == Some(visible) {
             buttons.insert(0, self.file_search_button(cx));
         }
+        buttons.splice(0..0, self.artifact_buttons(visible, cx));
         let extra = buttons.len();
         let avail = (width
             - extra as f32 * (STRIP_BUTTON + 2.)
@@ -745,6 +747,13 @@ impl Shell {
                 d.child(titlebar_drag_area().w(px(trail)).flex_shrink_0())
             })
             .into_any_element()
+    }
+
+    /// The buttons of the artifact tab `id` shows, if it shows one.
+    pub(super) fn artifact_buttons(&self, id: i64, cx: &App) -> Vec<gpui::Stateful<gpui::Div>> {
+        (self.reviews.get(&id))
+            .and_then(|review| review.read(cx).artifact())
+            .map_or_else(Vec::new, |view| strip_buttons(&view, cx))
     }
 
     /// A strip drawn from its tabs' last faces, for a pane sliding out.

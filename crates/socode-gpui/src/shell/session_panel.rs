@@ -668,6 +668,7 @@ impl Shell {
                     .children(tabs)
                     .child(add),
             )
+            .children((visible.into_iter()).flat_map(|id| self.artifact_buttons(id, cx)))
             .children(visible.map(|visible| {
                 icon_button("session-panel-move", "Move to Tab", "app-window")
                     .debug_selector(move || format!("session-panel-move-{host}"))

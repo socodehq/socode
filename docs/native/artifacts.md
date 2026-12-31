@@ -37,10 +37,11 @@ tab one.
 ## The viewer
 
 A click opens the artifact in a tab of its own; one artifact keeps one tab.
-Its header has a way back to the library, the title, the versions when there
-are several, Reload, View Source and Share. Published again, the tab shows the
-new version, unless an older one was picked. Without a copy it shows the
-artifact on claude.ai, once that is connected.
+It has no bar of its own: while it is in front, the versions (when there are
+several), Reload and Share are at the right end of the tab strip, in the side
+panel, a group or a window alike. **View Source** is in the Share menu.
+Published again, the tab shows the new version, unless an older one was picked.
+Without a copy it shows the artifact on claude.ai, once that is connected.
 
 A Claude Docs document has no file. SOCode shows its text only when the call that
 made it holds all of it, with the date it is from, and drops that text when the
@@ -86,6 +87,21 @@ claude.ai itself, inside the artifact's tab (macOS only). That takes one sign-in
 - **Disconnect** is in Settings > Browser > claude.ai connection. After asking, it
   deletes the cookies of claude.ai and the hosts under it, and no others.
 
+The tab shows the artifact, not the rest of claude.ai:
+
+- **It stays there.** Once shown, the page cannot leave the artifact's address,
+  whether by a link, a script, a change of its history or the back and forward
+  keys, and it has no history to go back to. A link to another artifact opens that
+  one's tab, and any other link, also one for a new window, opens like a web link
+  in a reply. Where claude.ai opens another page instead of the artifact, the tab
+  says so.
+- **It fills the tab.** SOCode looks for the largest frame on the page, else for
+  its main landmark, and lays that over the whole tab; the sidebar, the header
+  and the chat are hidden. Dialogs and menus of the page still show. It goes by
+  the shape of the page, not by claude.ai's names, and it reads no text. A page
+  with neither is shown as it is. Until this is settled (at most 8 seconds after
+  the page has loaded) the tab shows a spinner.
+
 The page uses the shared default profile of SOCode's browser, whose cookies stay
 after a restart, whatever profile the project has. Who signed in to claude.ai in
 that browser, or imported the cookies from another one, is therefore connected
@@ -104,7 +120,7 @@ artifact has **Live Version**, which shows claude.ai's page instead.
 
 ## Share
 
-The Share menu is in the viewer's header and in an entry's menu:
+The Share menu is in the tab strip and in an entry's menu:
 
 - **Copy Link** copies the claude.ai address. An artifact is private until its
   owner shares it there. When it was private at its last publish, SOCode says
@@ -159,5 +175,6 @@ own transcript files are not read.
 - `crates/socode-gpui/src/artifact.rs` and `artifact/`: the viewer, the
   library, its tab and the Share menu.
 - `crates/socode-gpui/src/artifact/live.rs`: the connection to claude.ai and its
-  page in the tab.
+  page in the tab; `live.js` keeps that page at the artifact and makes it fill
+  the tab, and `BrowserView::lock` in `crates/socode-cef` cancels what leaves it.
 - `crates/socode-gpui/src/shell/artifacts.rs`: opening them from everywhere.

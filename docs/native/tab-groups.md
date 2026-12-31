@@ -264,9 +264,10 @@ activity panel. Without the setting nothing here applies.
   (`restore_panels` drops tabs that are gone or open elsewhere).
 - **The strip.** `+`, then the tabs with icon, title (`Shell::tab_face`) and
   close: the chat's own, then the tools; the preview tab in italics, kept by a
-  double click. At the right: Move to Tab (the shown tab becomes a tab of the
-  chat's group; not for a tool) and Expand Panel / Restore Panel (the panel
-  takes the whole pane). Closing the last tab closes the panel.
+  double click. At the right: the versions, Reload and Share of an artifact in
+  front, then Move to Tab (the shown tab becomes a tab of the chat's group; not
+  for a tool) and Expand Panel / Restore Panel (the panel takes the whole pane).
+  Closing the last tab closes the panel.
 - **The start view.** Opened with no tabs, the panel lists what it can open:
   Changes with its totals, Browser, Explorer, Terminal (the terminal dock),
   History, Worktrees, Artifacts (the library, with how many the project has),

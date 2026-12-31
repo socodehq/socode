@@ -7,13 +7,12 @@ use crate::{
     popover::{Anchor, AnchorSlot, Menu, MenuAction, MenuEvent, menu_popover},
     right_panel::{spinner, stroke},
     runtime::{Database, locked},
-    shell::OpenArtifacts,
-    theme::{content, icon, icon_button, icon_button_menu, is_light},
+    theme::{content, icon, icon_button, icon_button_menu, is_light, tip},
     transcript::TranscriptView,
 };
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, Role, SharedString,
-    Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, Role,
+    SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use library::{Library, Source, library};
 use socode_core::artifacts::{is_address, is_html, is_markdown, title};
@@ -161,7 +160,7 @@ impl Note {
     }
 }
 
-/// A slim line under a header. Nothing can float over a native page for long.
+/// A slim line above the artifact. Nothing can float over a native page for long.
 fn bar(selector: &'static str, mark: &'static str, text: SharedString) -> gpui::Div {
     div()
         .debug_selector(move || selector.into())
@@ -193,6 +192,7 @@ enum Body {
 const MISSING: &str = "This artifact is not saved here.";
 const OTHER: &str = "This kind of artifact only opens on claude.ai.";
 const LIVE: &str = "live-version";
+const SOURCE: &str = "view-source";
 const NEEDS_CLAUDE: &str = "Parts of this artifact only work on claude.ai.";
 
 /// The page has another title than its tab.
@@ -346,6 +346,23 @@ impl ArtifactView {
         cx.notify();
     }
 
+    fn reload_shown(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.reload_live(cx) {
+            return;
+        }
+        self.body = Body::Loading;
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// What View Source opens from: nothing for a document or what is not saved.
+    fn source_files(&self) -> &[PathBuf] {
+        match &self.source {
+            Source::Files(files) if !matches!(self.body, Body::Notice(MISSING)) => files,
+            _ => &[],
+        }
+    }
+
     fn say(&mut self, text: String, cx: &mut Context<Self>) {
         self.note = Note::new(text, |this: &mut Self| &mut this.note, cx);
         cx.notify();
@@ -389,6 +406,9 @@ impl ArtifactView {
         if id == LIVE {
             return self.toggle_live(cx);
         }
+        if id == SOURCE {
+            return open_source(self.source_files(), window, cx);
+        }
         let private = (self.library.read(cx).find(&self.url)).is_some_and(|a| a.private);
         let shared = share::Shared {
             url: self.url.clone(),
@@ -405,6 +425,9 @@ impl ArtifactView {
             return cx.notify();
         }
         let mut items = share::items(&self.url, !matches!(self.body, Body::Notice(MISSING)));
+        if !self.source_files().is_empty() {
+            items.push(MenuAction::new(SOURCE, "View Source").icon("code"));
+        }
         let connected = live::claude(cx).read(cx).connected() == Some(true);
         if connected && is_address(&self.url) && !matches!(self.body, Body::Notice(_)) {
             items.push(
@@ -501,80 +524,49 @@ impl ArtifactView {
             })
             .into_any_element()
     }
+}
 
-    fn header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let files = match &self.source {
-            Source::Files(files) if !matches!(self.body, Body::Notice(MISSING)) => files.clone(),
-            _ => Vec::new(),
+/// The artifact's buttons, for the tab strip its tab is in.
+pub(crate) fn strip_buttons(
+    view: &Entity<ArtifactView>,
+    cx: &App,
+) -> Vec<gpui::Stateful<gpui::Div>> {
+    let this = view.read(cx);
+    let open = |slot: &AnchorSlot| {
+        (this.menu.as_ref())
+            .is_some_and(|menu| matches!(&menu.anchor, Anchor::Slot(at) if at.get() == slot.get()))
+    };
+    let wired =
+        |id: &'static str,
+         button: gpui::Stateful<gpui::Div>,
+         run: fn(&mut ArtifactView, &mut Window, &mut Context<ArtifactView>)| {
+            let view = view.clone();
+            button
+                .debug_selector(move || id.into())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| view.update(cx, |view, cx| run(view, window, cx)))
         };
-        let versions = (self.library.read(cx).find(&self.url))
-            .filter(|artifact| artifact.versions.len() > 1)
-            .map(|artifact| self.version.unwrap_or(artifact.versions[0].number));
-        let open = |slot: &AnchorSlot| {
-            (self.menu.as_ref()).is_some_and(
-                |menu| matches!(&menu.anchor, Anchor::Slot(at) if at.get() == slot.get()),
-            )
-        };
-        div()
-            .debug_selector(|| "artifact-header".into())
-            .h(px(36.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .border_b_1()
-            .border_color(stroke())
-            .child(
-                icon_button("artifact-library", "All Artifacts", "arrow-left")
-                    .debug_selector(|| "artifact-library".into())
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenArtifacts), cx)),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "artifact-title".into())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .px_1()
-                    .text_size(px(13.))
-                    .text_color(content(0.7))
-                    .child(self.title.clone()),
-            )
-            .children(versions.map(|number| {
-                menu_button("artifact-versions", format!("Version {number}"))
-                    .child(self.versions_at.probe())
-                    .on_click(cx.listener(|this, _, window, cx| this.show_versions(window, cx)))
-            }))
-            .child(
-                icon_button("artifact-reload", "Reload", "refresh")
-                    .debug_selector(|| "artifact-reload".into())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(live) = &this.live {
-                            return live.page.update(cx, |page, _| page.reload_page());
-                        }
-                        this.body = Body::Loading;
-                        this.reload(cx);
-                        cx.notify();
-                    })),
-            )
-            .when(!files.is_empty(), |d| {
-                d.child(
-                    icon_button("artifact-source", "View Source", "code")
-                        .debug_selector(|| "artifact-source".into())
-                        .on_click(move |_, window, cx| open_source(&files, window, cx)),
-                )
-            })
-            .child(
-                icon_button_menu("artifact-share", "Share", "share", open(&self.share_at))
-                    .debug_selector(|| "artifact-share".into())
-                    .relative()
-                    .child(self.share_at.probe())
-                    .on_click(cx.listener(|this, _, window, cx| this.show_share(window, cx))),
-            )
-            .children(self.menu.as_ref().map(|menu| menu.popover(cx)))
-            .into_any_element()
-    }
+    let versions = (this.library.read(cx).find(&this.url))
+        .filter(|artifact| artifact.versions.len() > 1)
+        .map(|artifact| this.version.unwrap_or(artifact.versions[0].number))
+        .map(|number| {
+            let open = open(&this.versions_at);
+            let versions = icon_button_menu("artifact-versions", "Versions", "clock", true)
+                .when(!open, |d| d.tooltip(tip(format!("Version {number}"))))
+                .relative()
+                .child(this.versions_at.probe());
+            wired("artifact-versions", versions, ArtifactView::show_versions)
+        });
+    let reload = icon_button("artifact-reload", "Reload", "refresh");
+    let share = icon_button_menu("artifact-share", "Share", "share", open(&this.share_at))
+        .relative()
+        .child(this.share_at.probe());
+    (versions.into_iter())
+        .chain([
+            wired("artifact-reload", reload, ArtifactView::reload_shown),
+            wired("artifact-share", share, ArtifactView::show_share),
+        ])
+        .collect()
 }
 
 /// The file the agent wrote while it is there, else SOCode's copy.
@@ -680,7 +672,6 @@ impl Render for ArtifactView {
             .size_full()
             .flex()
             .flex_col()
-            .child(self.header(cx))
             .children(self.note.bar())
             .children(self.sign_in_bar(cx))
             .children((as_of).map(|text| bar("artifact-as-of", "clock", text)))
@@ -689,6 +680,7 @@ impl Render for ArtifactView {
                     .child(self.open_on_claude())
             }))
             .child(div().flex_1().min_h_0().child(body))
+            .children(self.menu.as_ref().map(|menu| menu.popover(cx)))
     }
 }
 
