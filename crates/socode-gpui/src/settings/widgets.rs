@@ -371,6 +371,7 @@ impl SettingsView {
                     | "paced-reveal"
                     | "collapse-tool-groups"
                     | "fold-finished-work"
+                    | "session-side-panel"
                     | "composer-autocorrect"
                     | "format-on-save"
                     | "composer-mascot"

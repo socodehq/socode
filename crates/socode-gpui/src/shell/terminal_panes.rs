@@ -229,6 +229,17 @@ impl Shell {
             return;
         };
         let cwd = self.terminal_cwd(cx);
+        self.add_title_terminal(owner, cwd, window, cx);
+    }
+
+    /// `owner`'s fresh shell in `cwd`, as a tab of the focused group.
+    pub(super) fn add_title_terminal(
+        &mut self,
+        owner: i64,
+        cwd: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.refuse_terminal_in_removed_worktree(&cwd, cx) {
             return;
         }

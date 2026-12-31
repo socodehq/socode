@@ -3,6 +3,7 @@ mod actions;
 mod app_commands;
 mod app_views;
 mod archive;
+mod artifacts;
 mod automation_runs;
 mod browse_copilot;
 mod browse_layout;
@@ -51,6 +52,7 @@ pub(crate) use detached_window::DetachedRoot;
 mod detached_window_tests;
 mod empty_workspace;
 // The mobile emulator's hub and tool jobs (P2), and its panes (P5).
+mod edit_environment;
 pub(crate) mod emulator_agent;
 mod emulator_panes;
 #[cfg(feature = "selftest")]
@@ -109,16 +111,25 @@ mod resume_session;
 #[cfg(test)]
 mod scratches_tests;
 mod search;
+mod session_agent_rows;
+mod session_changes;
+#[cfg(feature = "selftest")]
+mod session_changes_fixture;
 mod session_close;
 mod session_filters;
 mod session_folders;
 mod session_groups;
 mod session_loading;
+mod session_menu;
+mod session_open_rows;
+mod session_panel;
 mod session_preview;
+mod session_pulls;
 mod session_shortcuts;
 mod settings;
 mod settings_dialog;
 mod shortcuts;
+mod side_panel;
 mod sidebar_list;
 mod sidebar_peek;
 mod site_controls;
@@ -552,7 +563,8 @@ pub(crate) enum MenuTarget {
     Plugins,
     /// The same button's right-click menu.
     PluginsButton,
-    /// The tool window bar's icons, to add and take off.
+    /// The tool window bar's icons, or the side panel's tools, to add and take
+    /// off.
     ToolBar,
     /// Connections found elsewhere, offered for import.
     DatabaseImport,
@@ -562,6 +574,25 @@ pub(crate) enum MenuTarget {
     GroupAdd(i64),
     /// A group strip's `⋯`, by the group's visible tab.
     GroupMore(i64),
+    /// The `+` of a chat's side panel, by the chat.
+    PanelAdd(i64),
+    /// The folder row of a chat's activity panel, by the chat.
+    SessionFolder(i64),
+    /// Its branch row.
+    SessionBranch(i64),
+    /// Its "more" row of open pages.
+    SessionPages(i64),
+    /// The artifacts a chat published, from its side panel's start view.
+    Artifacts(i64),
+    /// Its Memory row, when the notes have no index to open.
+    SessionMemory(i64),
+    /// Its Remote Control row, for the session's link.
+    SessionRemote(i64),
+    /// The chevron of its Create PR button.
+    SessionCreatePr(i64),
+    /// The `...` of a pull request it lists, by the chat and the place in
+    /// the list.
+    SessionPull(i64, usize),
     /// A mode button of the bar (docs/native/modes.md).
     Mode(crate::modes::AppMode),
     /// A tab of Browser mode's sidebar, by its pane.
@@ -674,6 +705,8 @@ enum ResizeTarget {
     Sidebar,
     Projects,
     RightPanel,
+    /// The side panel of this chat.
+    Panel(i64),
     ActionsMenuWidth,
     ActionsMenuHeight,
     Dock(String),
@@ -1057,6 +1090,29 @@ pub(crate) struct Shell {
     /// Where the API view keeps its own state; the collections live in the projects.
     api_state_dir: std::path::PathBuf,
     review_focused: bool,
+    /// The keyboard is in the active chat's side panel, not in the chat.
+    panel_focus: bool,
+    panel_resize: Option<session_panel::PanelResize>,
+    panel_scrolls: HashMap<i64, session_panel::PanelScroll>,
+    /// The start view's keyboard, and the row it is on.
+    side_focus: FocusHandle,
+    side_row: Option<usize>,
+    /// The start view's Artifacts row, where its menu opens.
+    side_artifacts: AnchorSlot,
+    /// The newest publish of each artifact, by the chat and the address.
+    artifacts_seen: HashMap<(i64, String), artifacts::Seen>,
+    /// The side panel setting when it was last applied.
+    side_was_on: bool,
+    /// Activity panels sliding in or out, by chat.
+    menu_slides: HashMap<i64, session_menu::MenuSlide>,
+    /// What the activity panels' Memory rows found, by chat.
+    agent_memory: HashMap<i64, session_agent_rows::AgentMemory>,
+    /// What the activity panels' Changes sections last read, by chat.
+    session_changes: HashMap<i64, session_changes::SessionChanges>,
+    /// Where they read it from; a fake in tests.
+    changes_host: Arc<dyn session_changes::ChangesHost>,
+    /// What merges a pull request from an activity panel; a fake in tests.
+    merge_host: Arc<dyn session_pulls::MergeHost>,
     pane_bounds: AnchorSlot,
     /// The visible Mono's view, a drop target for tabs and panes.
     pane_drag: Option<PaneDrag>,
@@ -1267,6 +1323,7 @@ impl Shell {
             cx.new(|cx| MemoryPanel::new(collect, dispatch, cx))
         };
         let worktree_focus = workspace.worktree_focus.clone();
+        let side_was_on = workspace.preferences.session_side_panel;
         let session_worktrees = sidebar_metadata.worktrees;
         let notification_state = notifications::State::new(&workspace, cx);
         let classic_session_search = classic_sidebar::session_search(cx);
@@ -1487,6 +1544,19 @@ impl Shell {
             database_dir: crate::data_dir().join("db"),
             api_state_dir: crate::data_dir().join("api"),
             review_focused: false,
+            panel_focus: false,
+            panel_resize: None,
+            panel_scrolls: HashMap::new(),
+            side_focus: cx.focus_handle(),
+            side_row: None,
+            side_artifacts: AnchorSlot::default(),
+            artifacts_seen: HashMap::new(),
+            side_was_on,
+            menu_slides: HashMap::new(),
+            agent_memory: HashMap::new(),
+            session_changes: HashMap::new(),
+            changes_host: session_changes::default_host(),
+            merge_host: session_pulls::default_host(),
             pane_bounds: AnchorSlot::default(),
             pane_drag: None,
             drag_ghost: cx.new(|_| Default::default()),
@@ -1538,6 +1608,7 @@ impl Shell {
         this.observe_accounts(cx);
         this.load_note_count(cx);
         this.observe_picker_preferences(cx);
+        this.observe_created_pulls(cx);
         let mono_owner = cx.weak_entity();
         let monos = cx.new(|cx| {
             crate::monos::Monos::new(
@@ -1843,6 +1914,7 @@ impl Shell {
         ));
         self.observations
             .push(cx.observe(&view, move |this, _, cx| {
+                this.sync_artifacts(id, cx);
                 if this
                     .session_preview
                     .as_ref()
@@ -2095,6 +2167,11 @@ impl Shell {
     /// project, and not covered by an app view.
     fn right_panel_shown(&self, cx: &App) -> bool {
         (self.workspace.right_panel_open || self.right_slide.is_some())
+            && self.right_panel_has_place(cx)
+    }
+    /// In a pane's side panel it has no column at the window's edge.
+    fn right_panel_has_place(&self, cx: &App) -> bool {
+        !self.side_on()
             && (!self.workspace.classic_layout
                 || self.project_rail_tree_on()
                 || self.mono_active(cx))
@@ -2105,11 +2182,15 @@ impl Shell {
     fn sync_right_panel(&mut self, cx: &mut Context<Self>) {
         crate::open_projects::publish(&self.workspace.projects, cx);
         let opening = self.right_slide.as_ref().is_some_and(PaneSlide::opening);
-        let shown = !self.mono_active(cx)
-            && (!self.workspace.classic_layout || self.project_rail_tree_on())
-            && self.workspace.right_panel_open
-            && !self.settings_fill_window()
-            && !opening;
+        let shown = if self.side_on() {
+            self.workspace.tools_host().is_some() && !self.side_at_start()
+        } else {
+            !self.mono_active(cx)
+                && (!self.workspace.classic_layout || self.project_rail_tree_on())
+                && self.workspace.right_panel_open
+                && !self.settings_fill_window()
+                && !opening
+        };
         if let Some(panel) = &self.right_panel {
             let sidebar_tab = (self.workspace.classic_layout
                 && self.session_sidebar_available(cx)
@@ -2167,12 +2248,28 @@ impl Shell {
         }
     }
     fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.side_on() {
+            let host = (self.workspace.active).and_then(|id| self.workspace.visible_of(id));
+            if let Some(host) = host.filter(|host| !self.side_buttons(*host, cx).is_empty()) {
+                self.toggle_side(host, window, cx);
+            }
+            return;
+        }
         self.set_right_panel_open(!self.workspace.right_panel_open, window, cx);
     }
     fn set_right_panel_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if (!self.mono_active(cx) && !self.git.read(cx).available())
-            || self.workspace.right_panel_open == open
-        {
+        if !self.mono_active(cx) && !self.git.read(cx).available() {
+            return;
+        }
+        if self.side_on() {
+            if open {
+                self.open_selected_tool(window, cx);
+            } else if let Some(host) = self.workspace.tools_host() {
+                self.close_side(host, window, cx);
+            }
+            return;
+        }
+        if self.workspace.right_panel_open == open {
             return;
         }
         let details_focus =
@@ -2593,6 +2690,10 @@ impl Shell {
                 match event {
                     PanelEvent::Tab(tab) => {
                         this.workspace.right_panel_tab = *tab;
+                        let open = &mut this.workspace.side_tools;
+                        if !open.is_empty() && !open.contains(tab) {
+                            open.push(*tab);
+                        }
                     }
                     PanelEvent::Reordered(order) => this.workspace.right_panel_tabs = order.clone(),
                     PanelEvent::Strip(strip) => this.workspace.right_panel_strip = strip.clone(),
@@ -2622,12 +2723,12 @@ impl Shell {
                 }
                 crate::changes::ChangesEvent::AllProjects(_) => {}
                 crate::changes::ChangesEvent::Reveal => {
-                    this.set_right_panel_open(true, window, cx);
                     if let Some(panel) = this.right_panel.clone() {
                         panel.update(cx, |panel, cx| {
                             panel.select(crate::right_panel::RightTab::Changes, cx)
                         });
                     }
+                    this.set_right_panel_open(true, window, cx);
                 }
                 crate::changes::ChangesEvent::OpenDiff { cwd, path, staged } => {
                     // Clicking a file in the Commit panel opens its preview tab
@@ -2644,7 +2745,10 @@ impl Shell {
                         window,
                         cx,
                     );
-                    if let Some(focus) = list_focus {
+                    // The diff takes the list's place in a side panel.
+                    if let Some(focus) = list_focus
+                        && this.workspace.right_panel_open
+                    {
                         window.focus(&focus, cx);
                     }
                 }
@@ -2944,7 +3048,7 @@ impl Shell {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<Entity<crate::review::ReviewPane>> {
-        let id = self.workspace.active?;
+        let id = self.focused_pane()?;
         self.review_for(id, cx)
     }
     fn review_for(
@@ -3070,6 +3174,8 @@ impl Shell {
             self.remember_closed_tab(id, cx);
         }
         self.workspace.remove_detached(id);
+        let panel_focus = self.panel_tab() == Some(id);
+        self.workspace.remove_from_panel(id);
         self.reviews.remove(&id);
         review.update(cx, |r, cx| r.cache_closed(cx));
         self.workspace.reviews.remove(&id);
@@ -3079,6 +3185,9 @@ impl Shell {
         // The event has no Window; close the pane once one is at hand.
         cx.spawn(async move |this, cx| {
             let _ = this.update_in(cx, |this, window, cx| {
+                if panel_focus {
+                    this.focus_panel(window, cx);
+                }
                 if this.workspace.tab_of(id).is_none() || this.reviews.contains_key(&id) {
                     return;
                 }
@@ -3176,6 +3285,11 @@ impl Shell {
         let ids: Vec<i64> = leaves.iter().map(|leaf| leaf.id).collect();
         self.sync_strips(&ids);
         let titlebar = self.strips_titlebar;
+        let corner = leaves.iter().find(|leaf| {
+            let r = leaf.rect;
+            titlebar && self.side_on() && r.y <= 0.001 && r.x + r.w >= 0.999
+        });
+        self.strips.corner = corner.map(|leaf| leaf.id);
         let insets = if titlebar {
             self.strip_insets(window, cx)
         } else {
@@ -3257,7 +3371,7 @@ impl Shell {
             } else {
                 strip
             };
-            let body = self.session_surface(id, many || motion.is_some(), window, cx);
+            let body = self.session_body(id, many || motion.is_some(), window, cx);
             let surface = div()
                 .size_full()
                 .flex()
@@ -4156,6 +4270,9 @@ impl Shell {
     }
     /// A click anywhere in a pane focuses it (PaneTree's onFocus).
     fn focus_pane(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_panel_tab(id, window, cx) {
+            return;
+        }
         if self.workspace.review_owners.contains_key(&id) {
             // A press inside the pane that already has the keyboard keeps
             // the focus it gave (the find bar's fields, say): opening the
@@ -4202,6 +4319,9 @@ impl Shell {
         self.navigation_revision += 1;
         self.history.record(id);
         self.workspace.open(id);
+        if std::mem::take(&mut self.panel_focus) {
+            self.review_focused = false;
+        }
         if let Some(view) = self.sessions.get(&id) {
             self.workspace.project = view.read(cx).summary.cwd.clone();
             self.workspace
@@ -4232,6 +4352,10 @@ impl Shell {
             self.close_detached_pane(id, archive, window, cx);
             return;
         }
+        if self.workspace.panel_of(id).is_some() {
+            self.close_panel_pane(id, window, cx);
+            return;
+        }
         if !self.closes_inside_its_tab(id) {
             if !self.tab_can_close(id, cx) {
                 return;
@@ -4251,13 +4375,14 @@ impl Shell {
             this.archive_closed_sessions(&archive, cx);
         });
     }
-    /// Whether closing `id` leaves its title tab open: it shares a split or
-    /// a group with other tabs.
+    /// Whether closing `id` leaves its title tab open: it shares a split, a
+    /// group or a chat's panel with other tabs.
     pub(super) fn closes_inside_its_tab(&self, id: i64) -> bool {
         self.workspace
             .tab_of(id)
             .is_some_and(|tab| self.workspace.layout(tab).is_split())
             || self.workspace.group_tabs(id).len() > 1
+            || self.workspace.panel_of(id).is_some()
     }
     fn finish_close_pane(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.workspace.active;
@@ -4304,7 +4429,8 @@ impl Shell {
             self.explicit_choice(kind),
             &self.workspace.project,
             cx,
-        );
+        )
+        .in_new_worktree(self.workspace.starts_in_worktree(&self.workspace.project));
         let navigation_revision = self.navigation_revision;
         let target = self.workspace.active;
         let store = self.store.clone();
@@ -4637,6 +4763,7 @@ impl Shell {
                 let max = max.min((self.viewport_width * 0.5).floor()).max(min);
                 (self.right_panel_width(), min, max, 1.)
             }
+            ResizeTarget::Panel(host) => self.panel_extent(*host)?,
             ResizeTarget::ActionsMenuHeight => {
                 let max = self.actions_menu_max_height();
                 let min = crate::workspace::ACTIONS_MENU_MIN_HEIGHT.min(max);
@@ -4669,6 +4796,7 @@ impl Shell {
             ResizeTarget::Projects => self.workspace.project_rail_width = value,
             ResizeTarget::Sidebar => self.workspace.sidebar_width = value,
             ResizeTarget::RightPanel => self.workspace.right_panel_width = value,
+            ResizeTarget::Panel(host) => self.set_panel_width(*host, value),
             ResizeTarget::ActionsMenuWidth => self.workspace.actions_menu_width = value,
             ResizeTarget::ActionsMenuHeight => self.workspace.actions_menu_height = Some(value),
             ResizeTarget::Dock(project) => {
@@ -4702,6 +4830,7 @@ impl Shell {
             self.resize.take().is_some(),
             self.project_resize.take().is_some(),
             self.right_resize.take().is_some(),
+            self.panel_resize.take().is_some(),
             self.actions_menu_resize.take().is_some(),
             self.dock_resize.take().is_some(),
         ]
@@ -4818,7 +4947,7 @@ impl Shell {
     /// The Explorer follows the editor: the file of the pane in front is
     /// the row it shows. Nothing changes while no file is in front.
     fn follow_front_file(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = (self.workspace.active)
+        let Some(path) = (self.focused_pane())
             .and_then(|pane| self.workspace.reviews.get(&pane))
             .and_then(|state| state.tabs.get(state.active))
             .and_then(|tab| tab.file())
@@ -4921,9 +5050,17 @@ impl Shell {
             monos.update(cx, |m, cx| m.focus_active(window, cx));
             return;
         }
+        if let Some(host) = self.workspace.active.filter(|id| self.panel_covers(*id)) {
+            if self.workspace.tools_host() == Some(host) {
+                self.focus_tools(window, cx);
+                return;
+            }
+            self.panel_focus = true;
+        }
         if self.focus_mono_pane(window, cx)
             || self.focus_terminal_pane(window, cx)
             || self.focus_browser_pane(window, cx)
+            || self.focus_emulator_pane(window, cx)
         {
             return;
         }
@@ -4934,7 +5071,7 @@ impl Shell {
             review.update(cx, |r, cx| r.focus_active(window, cx));
             return;
         }
-        if let Some(view) = self.workspace.active.and_then(|id| self.sessions.get(&id)) {
+        if let Some(view) = self.focused_pane().and_then(|id| self.sessions.get(&id)) {
             let focus = view.read(cx).input.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
         } else {
@@ -5107,7 +5244,9 @@ impl Shell {
         let cwd = &self.session_metadata(id, cx).summary.cwd;
         let working_copy = socode_core::files::path_key(self.session_working_copy(id, cx));
         let blank = |pane: i64| {
-            if self.workspace.review_owners.contains_key(&pane)
+            let panel = self.workspace.session_panels.get(&pane);
+            if panel.is_some_and(|panel| !panel.tabs.is_empty())
+                || self.workspace.review_owners.contains_key(&pane)
                 || !self.session_summaries.contains_key(&pane)
             {
                 return false;
@@ -5130,7 +5269,7 @@ impl Shell {
         }
     }
     fn activate_session(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reveal_detached(id, cx) {
+        if self.reveal_detached(id, cx) || self.open_panel_tab(id, window, cx) {
             return;
         }
         if self.workspace.review_owners.contains_key(&id) {
@@ -5168,6 +5307,7 @@ impl Shell {
             self.place_new_tab(id, OpenIn::default(), cx);
         }
         self.workspace.open(id);
+        self.panel_focus = false;
         self.workspace.project = view.read(cx).summary.cwd.clone();
         self.workspace
             .project_focus
@@ -5550,7 +5690,9 @@ impl Shell {
         }
         let navigation_revision = self.navigation_revision;
         let resumed = resume.as_ref().map(|resume| resume.id.clone());
-        let defaults = session_loading::NewSessionDefaults::read(choice, &cwd, cx).resuming(resume);
+        let defaults = session_loading::NewSessionDefaults::read(choice, &cwd, cx)
+            .in_new_worktree(self.workspace.starts_in_worktree(&cwd))
+            .resuming(resume);
         let work = cx.background_executor().spawn({
             let cwd = cwd.clone();
             let worktree_cwd = copy.as_ref().map(|f| f.path.clone());
@@ -5867,8 +6009,9 @@ impl Shell {
                 }
             }))
     }
-    /// Mono detail layers occlude the shell's ordinary mouse handlers. An
-    /// active resize must keep receiving moves and release over those layers.
+    /// Mono detail layers and a chat's side panel divider occlude the shell's
+    /// ordinary mouse handlers. An active resize must keep receiving moves
+    /// and release over those layers.
     fn right_panel_resize_watch(&self, cx: &Context<Self>) -> AnyElement {
         let shell = cx.entity().downgrade();
         canvas(
@@ -5878,7 +6021,7 @@ impl Shell {
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {
                         let _ = moves.update(cx, |this, cx| {
-                            if this.drag_right_panel(event, cx) {
+                            if this.drag_right_panel(event, cx) || this.drag_panel(event, cx) {
                                 cx.stop_propagation();
                             }
                         });
@@ -5888,7 +6031,7 @@ impl Shell {
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                         let _ = release.update(cx, |this, cx| {
-                            if this.right_resize.is_some() {
+                            if this.right_resize.is_some() || this.panel_resize.is_some() {
                                 this.release_resizes(cx);
                             }
                         });
@@ -6022,6 +6165,9 @@ impl Shell {
         }
         if self.workspace.boxy_layout() && !mono {
             return self.classic_corner(window, cx);
+        }
+        if self.side_on() {
+            return self.side_corner(cx);
         }
         let toggle = (mono || self.git.read(cx).available()) && !self.tool_bar_shown(cx);
         let dot = !mono && self.git.read(cx).has_changes();
@@ -6216,23 +6362,26 @@ impl Shell {
                                 this.invalidate_chrome(cx);
                                 return;
                             }
-                            this.ensure_right_panel(window, cx);
-                            let panel = this.right_panel.clone().unwrap();
-                            let previous = panel.read(cx).tab();
-                            let changes = crate::right_panel::RightTab::Changes;
-                            if previous != changes {
-                                this.corner_reveal =
-                                    Some(crate::project_tabs::TabReveal::new(changes, previous));
-                            }
-                            panel.update(cx, |panel, cx| panel.select(changes, cx));
-                            this.set_right_panel_open(true, window, cx);
-                            panel.update(cx, |panel, cx| panel.focus_pane(window, cx));
-                            this.invalidate_chrome(cx);
-                            cx.notify();
+                            this.show_changes(window, cx);
                         }))
                 })
                 .into_any_element()
         })
+    }
+    /// Opens the right panel on its Changes tab.
+    fn show_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_right_panel(window, cx);
+        let panel = self.right_panel.clone().unwrap();
+        let previous = panel.read(cx).tab();
+        let changes = crate::right_panel::RightTab::Changes;
+        if previous != changes {
+            self.corner_reveal = Some(crate::project_tabs::TabReveal::new(changes, previous));
+        }
+        panel.update(cx, |panel, cx| panel.select(changes, cx));
+        self.set_right_panel_open(true, window, cx);
+        panel.update(cx, |panel, cx| panel.focus_pane(window, cx));
+        self.invalidate_chrome(cx);
+        cx.notify();
     }
     fn file_search_button(&self, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         let label = if cfg!(target_os = "macos") {
@@ -6253,6 +6402,7 @@ impl Shell {
             || self.workspace.in_chats()
             || !self.git.read(cx).available()
             || self.tool_bar_shown(cx)
+            || self.side_on()
         {
             return 0.;
         }
@@ -6310,6 +6460,9 @@ impl Shell {
     fn toggle_room(&self, cx: &App) -> f32 {
         if self.workspace.boxy_layout() {
             return self.corner_room(cx);
+        }
+        if self.side_on() {
+            return self.side_corner_room();
         }
         // Client-drawn window controls hold the corner's right end.
         let controls = self.window_controls;
@@ -6561,7 +6714,11 @@ impl Shell {
             | MenuTarget::RunningTerminals
             | MenuTarget::FooterChip(_) => ("".into(), Vec::new(), 160., MenuStyle::Explorer),
             MenuTarget::ToolBar => (
-                "Tool window bar".into(),
+                if self.session_panel_on() {
+                    "Side panel tools".into()
+                } else {
+                    "Tool window bar".into()
+                },
                 self.tool_bar_menu(cx),
                 200.,
                 MenuStyle::Explorer,
@@ -6618,6 +6775,15 @@ impl Shell {
             MenuTarget::GroupTab(id) => self.group_tab_menu(*id, cx),
             MenuTarget::GroupAdd(_) => self.group_add_menu(cx),
             MenuTarget::GroupMore(visible) => self.group_more_menu(*visible),
+            MenuTarget::PanelAdd(host) => self.panel_add_menu(*host, cx),
+            MenuTarget::SessionFolder(host) => self.session_folder_menu(*host, cx),
+            MenuTarget::SessionBranch(host) => self.session_branch_menu(*host, cx),
+            MenuTarget::SessionPages(host) => self.session_pages_menu(*host, cx),
+            MenuTarget::Artifacts(host) => self.artifacts_menu(*host, cx),
+            MenuTarget::SessionMemory(host) => self.session_memory_menu(*host),
+            MenuTarget::SessionRemote(host) => self.session_remote_menu(*host, cx),
+            MenuTarget::SessionCreatePr(host) => self.session_create_pr_menu(*host, cx),
+            MenuTarget::SessionPull(host, at) => self.session_pull_menu(*host, *at),
             MenuTarget::Mode(mode) => self.mode_menu(*mode),
             MenuTarget::BrowseTab(pane) => self.browse_tab_menu(*pane, cx),
             MenuTarget::BrowseSidebar => self.browse_sidebar_menu(),
@@ -7032,6 +7198,29 @@ impl Shell {
             MenuTarget::GroupTab(id) => self.run_group_tab_menu(id, action, window, cx),
             MenuTarget::GroupAdd(visible) => self.run_group_add_menu(visible, action, window, cx),
             MenuTarget::GroupMore(visible) => self.run_group_more_menu(visible, action, window, cx),
+            MenuTarget::PanelAdd(host) | MenuTarget::Artifacts(host) => {
+                self.run_side_row(host, action, window, cx)
+            }
+            MenuTarget::SessionFolder(host) | MenuTarget::SessionBranch(host) => {
+                self.run_session_row_menu(host, action, window, cx)
+            }
+            MenuTarget::SessionPages(host) => {
+                if let Ok(page) = action.parse() {
+                    self.show_open_tab(host, page, window, cx);
+                }
+            }
+            MenuTarget::SessionMemory(host) => {
+                self.run_session_memory_menu(host, action, window, cx)
+            }
+            MenuTarget::SessionRemote(host) => {
+                self.run_session_remote_menu(host, action, window, cx)
+            }
+            MenuTarget::SessionCreatePr(host) => {
+                self.run_session_create_pr_menu(host, action, window, cx)
+            }
+            MenuTarget::SessionPull(host, at) => {
+                self.run_session_pull_menu(host, at, action, window, cx)
+            }
             MenuTarget::Mode(mode) => self.run_mode_menu(mode, action, window, cx),
             MenuTarget::BrowseTab(pane) => self.run_browse_tab_menu(pane, action, window, cx),
             MenuTarget::BrowseSidebar => self.run_browse_sidebar_menu(action, window, cx),
@@ -8708,8 +8897,10 @@ impl Render for Shell {
                 == Some(id)
             && let Some(view) = self.sessions.get(&id)
         {
+            let focus = view.read(cx).input.focus_handle(cx);
             self.review_focused = false;
-            window.focus(&view.read(cx).input.focus_handle(cx), cx);
+            self.uncover_chat(id);
+            window.focus(&focus, cx);
         }
         if !std::mem::replace(&mut self.window_services_started, true) {
             // Before an agent's browser_history or any page asks for it.
@@ -8775,7 +8966,7 @@ impl Render for Shell {
             self.open_review(tab, window, cx);
         }
         if let Some((id, tab)) = self.pending_review.take()
-            && self.workspace.tab_of(id).is_some()
+            && self.workspace.is_open(id)
         {
             self.focus_pane(id, window, cx);
             self.open_review(tab, window, cx);
@@ -8822,6 +9013,9 @@ impl Render for Shell {
             self.sidebar_slide = None;
             self.right_slide = None;
             self.sync_right_panel(cx);
+        }
+        if cx.reduce_motion() {
+            self.menu_slides.clear();
         }
         let p = &self.workspace.preferences;
         let system_light = matches!(
@@ -8970,6 +9164,11 @@ impl Render for Shell {
             }
             None => full,
         };
+        self.advance_menu_slides(window);
+        if self.side_on() {
+            self.sync_right_panel(cx);
+        }
+        self.expire_closed_changes();
         let right_shown = self.right_panel_shown(cx);
         self.right_drawn = if right_shown { right_width } else { 0. };
         let poll_git = self.window_active && !self.mono_active(cx);
@@ -8978,7 +9177,8 @@ impl Render for Shell {
         });
         if let Some(panel) = &self.right_panel {
             // The bar's tools leave the panel's top no tabs to make room for.
-            let classic = self.workspace.boxy_layout() && !self.tool_bar_shown(cx);
+            let classic =
+                self.workspace.boxy_layout() && !self.tool_bar_shown(cx) && !self.side_on();
             let tab_width = self.project_tabs_width(cx);
             panel.update(cx, |p, cx| {
                 p.set_top_inset(if classic { TITLE_BAR_HEIGHT } else { 0. }, cx);
@@ -9277,7 +9477,7 @@ impl Render for Shell {
                 }
                 // ⌘T in the focused dock opens another terminal there, and
                 // in a browser page a new tab page.
-                let page = (this.workspace.active)
+                let page = (this.focused_pane())
                     .is_some_and(|id| this.workspace.browser_panes.contains_key(&id));
                 if this.dock_focused(window, cx).is_some() {
                     this.new_terminal(window, cx);
@@ -9317,6 +9517,10 @@ impl Render for Shell {
                 // ⌘W in the focused dock closes its terminal.
                 if let Some(ix) = this.dock_focused(window, cx) {
                     this.close_terminal(ix, window, cx);
+                    return;
+                }
+                if let Some(id) = this.panel_tab() {
+                    this.close_group_tab(id, window, cx);
                     return;
                 }
                 // A file pane closes through its review, so unsaved edits ask
@@ -9407,7 +9611,7 @@ impl Render for Shell {
                 this.sleep_other_projects(window, cx)
             }))
             .on_action(cx.listener(|this, _: &SwitchModel, window, cx| {
-                if let Some(view) = this.workspace.active.and_then(|id| this.sessions.get(&id)) {
+                if let Some(view) = this.focused_pane().and_then(|id| this.sessions.get(&id)) {
                     view.update(cx, |v, cx| v.toggle_recent_models(window, cx));
                 }
             }))
@@ -9453,7 +9657,7 @@ impl Render for Shell {
                 // setup) close on Escape from whatever field has focus; the
                 // key reaches this action before their own handler.
                 if this.background_dialog.is_some() {
-                    this.close_project_dialog(window, cx);
+                    this.dismiss_project_dialog(window, cx);
                     return;
                 }
                 if let Some(settings) = this.settings.clone() {
@@ -9476,7 +9680,7 @@ impl Render for Shell {
                     return;
                 }
                 if this.menu.is_none()
-                    && this.right_panel_shown(cx)
+                    && (this.right_panel_shown(cx) || this.workspace.tools_host().is_some())
                     && !this.mono_active(cx)
                     && let Some(panel) = &this.right_panel
                     && panel.read(cx).tab() == crate::right_panel::RightTab::Files
@@ -9491,7 +9695,7 @@ impl Render for Shell {
                 // Browser mode, where the chat is out of sight.
                 if this.menu.is_none()
                     && !this.browser_mode()
-                    && let Some(view) = this.workspace.active.and_then(|id| this.sessions.get(&id))
+                    && let Some(view) = this.focused_pane().and_then(|id| this.sessions.get(&id))
                 {
                     view.update(cx, |v, cx| v.stop_by_user(cx));
                 }
@@ -9535,12 +9739,12 @@ impl Render for Shell {
                     explorer.update(cx, |explorer, cx| explorer.open_search(window, cx));
                     return;
                 }
-                this.set_right_panel_open(true, window, cx);
-                if let Some(panel) = &this.right_panel {
+                if let Some(panel) = this.right_panel.clone() {
                     let explorer = panel.read(cx).explorer.clone();
                     panel.update(cx, |panel, cx| {
                         panel.select(crate::right_panel::RightTab::Files, cx)
                     });
+                    this.set_right_panel_open(true, window, cx);
                     explorer.update(cx, |explorer, cx| explorer.open_search(window, cx));
                 }
             }))

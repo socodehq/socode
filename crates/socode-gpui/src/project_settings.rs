@@ -155,6 +155,8 @@ pub(crate) fn button(
 
 pub(crate) struct AppearanceControls {
     project: String,
+    /// What the default color and mascot go by.
+    seed: String,
     appearance: ProjectAppearance,
     name: Entity<Input>,
     custom_color: Entity<Input>,
@@ -207,6 +209,7 @@ impl AppearanceControls {
             }),
         ];
         Self {
+            seed: project.clone(),
             project,
             appearance,
             name,
@@ -217,6 +220,10 @@ impl AppearanceControls {
             error: None,
             _events: events,
         }
+    }
+    pub(crate) fn seeded(mut self, seed: String) -> Self {
+        self.seed = seed;
+        self
     }
     pub(crate) fn for_project_group(mut self) -> Self {
         self.allow_logo = false;
@@ -281,8 +288,8 @@ impl AppearanceControls {
 }
 impl Render for AppearanceControls {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.appearance.color(&self.project);
-        let shown = self.appearance.mascot(&self.project);
+        let current = self.appearance.color(&self.seed);
+        let shown = self.appearance.mascot(&self.seed);
         div()
             .id("project-appearance-controls")
             .debug_selector(|| "project-appearance-controls".into())
@@ -329,7 +336,7 @@ impl Render for AppearanceControls {
                                 .items_center()
                                 .justify_center()
                                 .hover(|s| s.bg(content(0.1)))
-                                .child(project_icon(&self.appearance, &self.project, 20.))
+                                .child(project_icon(&self.appearance, &self.seed, 20.))
                                 .on_click(cx.listener(|this, _, _, cx| this.choose_logo(cx))),
                         )
                         .child(
@@ -408,7 +415,7 @@ impl Render for AppearanceControls {
                                 this.custom_open = !this.custom_open;
                                 if this.custom_open {
                                     let color =
-                                        format!("#{:06x}", this.appearance.color(&this.project));
+                                        format!("#{:06x}", this.appearance.color(&this.seed));
                                     this.custom_color.update(cx, |input, cx| {
                                         input.set_text(color, cx);
                                         input.select_range(0..input.content.len(), cx);

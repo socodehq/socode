@@ -63,6 +63,7 @@ fn button(
 impl Shell {
     pub(super) fn tool_bar_shown(&self, cx: &App) -> bool {
         self.workspace.preferences.tool_window_bar
+            && !self.session_panel_on()
             && !self.settings_fill_window()
             && !self.workspace.in_chats()
             && !self.mono_active(cx)
@@ -78,7 +79,7 @@ impl Shell {
         let Some(panel) = self.right_panel.clone() else {
             return;
         };
-        if self.workspace.right_panel_open && panel.read(cx).tab() == tab {
+        if self.tool_in_front(tab, cx) {
             self.set_right_panel_open(false, window, cx);
         } else {
             panel.update(cx, |panel, cx| panel.select(tab, cx));
@@ -90,7 +91,10 @@ impl Shell {
     }
     /// Every tool the bar can show, in its order, by key: the built-in
     /// tabs, the ones features are showing, Changes and the terminal.
-    fn tools(&self, cx: &App) -> Vec<(&'static str, &'static str, &'static str, Option<RightTab>)> {
+    pub(super) fn tools(
+        &self,
+        cx: &App,
+    ) -> Vec<(&'static str, &'static str, &'static str, Option<RightTab>)> {
         let mut tools = vec![
             ("files", "Explorer", "file-script", Some(RightTab::Files)),
             ("graph", "History", "clock", Some(RightTab::Graph)),
@@ -237,7 +241,54 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::tests::window;
+    use crate::shell::{STRIP_TRAIL, tests::window};
+
+    #[gpui::test]
+    fn the_strip_ends_at_the_bar(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, a, b) = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        // The room after the strip's last button.
+        let room = |visual: &mut gpui::VisualTestContext| {
+            visual.run_until_parked();
+            visual.refresh().unwrap();
+            let (strip, more) = [a, b]
+                .into_iter()
+                .find_map(|tab| {
+                    let name = |part: &str| &*Box::leak(format!("{part}-{tab}").into_boxed_str());
+                    visual
+                        .debug_bounds(name("group-strip"))
+                        .zip(visual.debug_bounds(name("group-more")))
+                })
+                .expect("the strip is drawn");
+            strip.right() - more.right()
+        };
+        for boxy in [false, true] {
+            window
+                .update(visual, |shell, _, cx| {
+                    shell.workspace.new_layout_boxy = boxy;
+                    shell.workspace.preferences.tool_window_bar = false;
+                    shell.layout_changed(cx);
+                })
+                .unwrap();
+            assert!(room(visual) > px(STRIP_TRAIL), "the corner's buttons");
+            for open in [false, true] {
+                window
+                    .update(visual, |shell, window, cx| {
+                        shell.workspace.preferences.tool_window_bar = true;
+                        shell.set_right_panel_open(open, window, cx);
+                        shell.layout_changed(cx);
+                    })
+                    .unwrap();
+                assert_eq!(room(visual), px(STRIP_TRAIL), "boxy {boxy}, panel {open}");
+            }
+            window
+                .update(visual, |shell, window, cx| {
+                    shell.set_right_panel_open(false, window, cx)
+                })
+                .unwrap();
+        }
+    }
 
     #[gpui::test]
     fn the_bar_replaces_the_corner_tabs_and_toggles_tools_and_the_terminal(

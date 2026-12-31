@@ -182,6 +182,47 @@ impl DetachedWindow {
     pub const DEFAULT_BOUNDS: [f32; 4] = [0., 0., 900., 640.];
 }
 
+/// The panel beside a chat, holding what was opened from it. Its tabs are in
+/// no layout and no window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct SessionPanel {
+    /// Pane ids in strip order: files and browser pages.
+    pub tabs: Vec<i64>,
+    pub visible: i64,
+    /// Its share of the chat's pane.
+    pub ratio: f32,
+    pub hidden: bool,
+    /// It takes the whole pane; the chat waits behind it.
+    pub expanded: bool,
+    /// The tab the next preview open replaces.
+    pub preview: Option<i64>,
+    /// The chat's activity panel is open, or waits for the side panel in its
+    /// place to close.
+    pub menu: bool,
+    /// The activity panel's sections folded shut, by name.
+    pub folded: Vec<String>,
+}
+
+impl SessionPanel {
+    pub const DEFAULT_RATIO: f32 = 0.42;
+}
+
+impl Default for SessionPanel {
+    fn default() -> Self {
+        Self {
+            tabs: Vec::new(),
+            visible: 0,
+            ratio: Self::DEFAULT_RATIO,
+            hidden: false,
+            expanded: false,
+            preview: None,
+            menu: false,
+            folded: Vec::new(),
+        }
+    }
+}
+
 /// A named section of projects in the original project navigation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -253,6 +294,16 @@ pub(crate) struct Workspace {
     pub right_panel_tab: crate::right_panel::RightTab,
     pub right_panel_width: f32,
     pub right_panel_tabs: Vec<crate::right_panel::RightTab>,
+    /// The project's tools open as tabs of the side panel. `right_panel_open`
+    /// without any is the panel's start view.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub side_tools: Vec<crate::right_panel::RightTab>,
+    /// The pane whose side panel they last opened in.
+    #[serde(skip)]
+    pub side_host: Option<i64>,
+    /// `side_host`'s panel had a tool or the start view in front when it closed.
+    #[serde(skip)]
+    pub side_tool_last: bool,
     /// Each tab's file/review pane beside its chat.
     pub reviews: std::collections::HashMap<i64, crate::review::ReviewState>,
     /// Independent file panes use negative IDs in the layout tree. Their
@@ -299,6 +350,9 @@ pub(crate) struct Workspace {
     /// Tabs shown in windows of their own; see `DetachedWindow`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<DetachedWindow>,
+    /// Each session's own panel, by session; see `SessionPanel`.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub session_panels: HashMap<i64, SessionPanel>,
     /// The pane each split tab returns to when it is activated.
     pub focused: HashMap<i64, i64>,
     /// Each project's terminal dock (ProjectTerminalDock), by project path.
@@ -345,6 +399,9 @@ pub(crate) struct Workspace {
     /// variables, an environment file, a virtual environment, commands.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub project_terminal_setups: HashMap<String, socode_core::terminal_setup::TerminalSetup>,
+    /// Projects whose new chats start in a new worktree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_new_worktree: Vec<String>,
     /// Each project's run configurations, last run and test runner
     /// (`project_path -> runs`); resolved per checkout when something runs.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -744,6 +801,9 @@ impl Default for Workspace {
             right_panel_tab: Default::default(),
             right_panel_width: crate::right_panel::WIDTH_DEFAULT,
             right_panel_tabs: crate::right_panel::RightTab::normalize(&[]),
+            side_tools: Vec::new(),
+            side_host: None,
+            side_tool_last: false,
             reviews: Default::default(),
             review_owners: Default::default(),
             terminal_panes: Default::default(),
@@ -756,6 +816,7 @@ impl Default for Workspace {
             layouts: Default::default(),
             groups: Vec::new(),
             windows: Vec::new(),
+            session_panels: HashMap::new(),
             focused: Default::default(),
             docks: Default::default(),
             actions: HashMap::new(),
@@ -781,6 +842,7 @@ impl Default for Workspace {
             session_filters: Default::default(),
             project_appearance: Default::default(),
             project_terminal_setups: Default::default(),
+            project_new_worktree: Vec::new(),
             project_runs: Default::default(),
             project_code_settings: Default::default(),
             browser_isolated_projects: Default::default(),
@@ -798,6 +860,19 @@ impl Default for Workspace {
     }
 }
 impl Workspace {
+    /// Whether the project's new chats start in a new worktree.
+    pub fn starts_in_worktree(&self, project: &str) -> bool {
+        let key = socode_core::files::path_key(project);
+        (self.project_new_worktree.iter()).any(|known| socode_core::files::path_key(known) == key)
+    }
+    pub fn set_starts_in_worktree(&mut self, project: &str, on: bool) {
+        let key = socode_core::files::path_key(project);
+        self.project_new_worktree
+            .retain(|known| socode_core::files::path_key(known) != key);
+        if on {
+            self.project_new_worktree.push(project.to_owned());
+        }
+    }
     /// Lists the Chats folder as the first project. It is never archived,
     /// pinned or grouped: the rail draws it above every section.
     pub(crate) fn set_chats(&mut self, folder: String) {
@@ -1142,6 +1217,7 @@ impl Workspace {
             }
         }
         state.restore_windows(&known);
+        state.restore_panels(&known, sessions);
         state.normalize_groups();
         state.settle_mono_panes();
         state.prune_terminal_panes();
@@ -1202,6 +1278,8 @@ impl Workspace {
             .clamp(crate::right_panel::WIDTH_MIN, crate::right_panel::WIDTH_MAX)
             .round();
         state.right_panel_tabs = crate::right_panel::RightTab::normalize(&state.right_panel_tabs);
+        let mut tools = HashSet::new();
+        state.side_tools.retain(|tab| tools.insert(*tab));
         state
             .reviews
             .retain(|id, review| known.contains(id) && !review.tabs.is_empty());
@@ -1282,6 +1360,9 @@ impl Workspace {
             *setup = std::mem::take(setup).normalized();
             !project.trim().is_empty() && !setup.is_empty()
         });
+        state
+            .project_new_worktree
+            .retain(|project| !project.trim().is_empty());
         state.migrate_actions();
         state.project_runs.retain(|project, runs| {
             *runs = std::mem::take(runs).normalized();
@@ -1677,7 +1758,8 @@ impl Workspace {
         self.layouts.get(&tab).cloned().unwrap_or_else(|| leaf(tab))
     }
     /// Every session shown in some tab, hidden group tabs included, each
-    /// group in strip order, then the tabs of detached windows.
+    /// group in strip order, then the tabs of detached windows and of
+    /// session panels.
     pub fn open_sessions(&self) -> Vec<i64> {
         let mut seen = HashSet::new();
         let mut open = Vec::new();
@@ -1690,7 +1772,8 @@ impl Workspace {
                 }
             }
         }
-        for id in self.windows.iter().flat_map(|w| &w.tabs) {
+        let windows = self.windows.iter().flat_map(|w| &w.tabs);
+        for id in windows.chain(self.session_panels.values().flat_map(|p| &p.tabs)) {
             if seen.insert(*id) {
                 open.push(*id);
             }
@@ -1754,7 +1837,7 @@ impl Workspace {
     /// closes, and the active session moves to a neighbouring pane.
     fn take_out(&mut self, id: i64) {
         // One place for each tab: a detached one leaves its window.
-        if self.remove_detached(id) {
+        if self.remove_detached(id) || self.remove_from_panel(id) {
             return;
         }
         let Some(tab) = self.tab_of(id) else {
@@ -2023,9 +2106,10 @@ impl Workspace {
     pub fn detached(&self, window: u64) -> Option<&DetachedWindow> {
         self.windows.iter().find(|w| w.id == window)
     }
-    /// Whether `id` is a tab somewhere: in the main window or a detached one.
+    /// Whether `id` is a tab somewhere: in the main window, a detached one
+    /// or a session's panel.
     pub fn is_open(&self, id: i64) -> bool {
-        self.tab_of(id).is_some() || self.window_of(id).is_some()
+        self.tab_of(id).is_some() || self.window_of(id).is_some() || self.panel_of(id).is_some()
     }
     /// Chats, files, terminals, Dev mode's pages and the Database and API
     /// views can leave the main window; other views, Monos, emulators and
@@ -2162,6 +2246,149 @@ impl Workspace {
         }
         windows.retain(|window| !window.tabs.is_empty());
         self.windows = windows;
+    }
+}
+
+/// The panels beside chats.
+impl Workspace {
+    /// The session whose panel holds `id`.
+    pub fn panel_of(&self, id: i64) -> Option<i64> {
+        (self.session_panels.iter())
+            .find(|(_, panel)| panel.tabs.contains(&id))
+            .map(|(host, _)| *host)
+    }
+    /// The pane whose side panel shows a tool of the project or the start view:
+    /// the one it opened in, else the focused one. A Mono has its details at
+    /// the window's edge instead, and Chats has no tools.
+    pub fn tools_host(&self) -> Option<i64> {
+        if !self.preferences.session_side_panel || !self.right_panel_open {
+            return None;
+        }
+        let active = (self.active).filter(|id| !self.mono_panes.contains_key(id))?;
+        let leaves = self.layout(self.tab_of(active)?).leaf_ids();
+        (self.side_host.filter(|host| leaves.contains(host)))
+            .or_else(|| self.visible_of(active).filter(|_| !self.in_chats()))
+    }
+    /// Files, Dev mode's pages and emulators without a window of their own.
+    fn fits_panel(&self, id: i64) -> bool {
+        self.review_owners.contains_key(&id)
+            || (self.browser_panes.contains_key(&id) && !self.browse.owns(id))
+            || (self.emulator_panes.get(&id)).is_some_and(|pane| pane.placement.is_pane())
+    }
+    /// Moves `id` from wherever it is to the end of `host`'s panel. `show`
+    /// brings it on screen; without it an empty panel stays hidden.
+    pub fn add_to_panel(&mut self, host: i64, id: i64, show: bool) -> bool {
+        if !self.fits_panel(id) {
+            return false;
+        }
+        if self.panel_of(id) != Some(host) {
+            self.take_out(id);
+            let panel = self.session_panels.entry(host).or_default();
+            if panel.tabs.is_empty() {
+                panel.visible = id;
+                panel.hidden = !show;
+            }
+            panel.tabs.push(id);
+        }
+        if show {
+            self.show_in_panel(id);
+        }
+        true
+    }
+    /// Makes `id` its panel's shown tab, and the panel visible, in the place
+    /// of a tool shown there.
+    pub fn show_in_panel(&mut self, id: i64) -> bool {
+        let tools = self.tools_host();
+        let mut panels = self.session_panels.iter_mut();
+        let Some((host, panel)) = panels.find(|(_, panel)| panel.tabs.contains(&id)) else {
+            return false;
+        };
+        panel.visible = id;
+        panel.hidden = false;
+        if tools == Some(*host) {
+            self.right_panel_open = false;
+        }
+        true
+    }
+    /// Takes `id` out of its panel. Its right neighbour, else its left one,
+    /// is shown, else a tool of the project still open there; an empty panel
+    /// keeps only its width and the activity panel's state.
+    pub fn remove_from_panel(&mut self, id: i64) -> bool {
+        let Some(host) = self.panel_of(id) else {
+            return false;
+        };
+        let tool = !self.side_tools.is_empty()
+            && !self.in_chats()
+            && (self.active_tab()).is_some_and(|tab| self.layout(tab).leaf_ids().contains(&host));
+        let Some(panel) = self.session_panels.get_mut(&host) else {
+            return false;
+        };
+        let at = panel.tabs.iter().position(|t| *t == id).unwrap_or(0);
+        panel.tabs.remove(at);
+        if panel.preview == Some(id) {
+            panel.preview = None;
+        }
+        match panel.tabs.get(at).or(panel.tabs.last()) {
+            Some(next) if panel.visible == id => panel.visible = *next,
+            Some(_) => {}
+            None => {
+                if tool && !panel.hidden {
+                    self.side_host = Some(host);
+                    self.right_panel_open = true;
+                }
+                let kept = SessionPanel {
+                    ratio: panel.ratio,
+                    menu: panel.menu,
+                    folded: std::mem::take(&mut panel.folded),
+                    ..Default::default()
+                };
+                if kept == SessionPanel::default() {
+                    self.session_panels.remove(&host);
+                } else {
+                    *panel = kept;
+                }
+            }
+        }
+        true
+    }
+    /// A saved panel keeps the tabs that still exist and are open nowhere
+    /// else: the main window and the detached ones win, then the first
+    /// session listing them.
+    fn restore_panels(&mut self, known: &HashSet<i64>, sessions: &[(i64, String)]) {
+        let saved = std::mem::take(&mut self.session_panels);
+        let mut seen: HashSet<i64> = self.open_sessions().into_iter().collect();
+        self.session_panels = saved;
+        (self.session_panels).retain(|host, _| sessions.iter().any(|(id, _)| id == host));
+        let mut hosts: Vec<i64> = self.session_panels.keys().copied().collect();
+        hosts.sort_unstable();
+        // Chats saved as panel tabs, from when a panel could hold them.
+        let mut chats = Vec::new();
+        for host in hosts {
+            let mut panel = self.session_panels.remove(&host).unwrap_or_default();
+            panel.tabs.retain(|id| {
+                let here = known.contains(id) && seen.insert(*id);
+                if here && *id > 0 {
+                    chats.push((*id, host));
+                }
+                here && self.fits_panel(*id)
+            });
+            if !panel.tabs.contains(&panel.visible) {
+                panel.visible = panel.tabs.first().copied().unwrap_or_default();
+            }
+            panel.preview = panel.preview.filter(|id| panel.tabs.contains(id));
+            panel.ratio = if panel.ratio.is_finite() {
+                panel.ratio.clamp(0.2, 0.8)
+            } else {
+                SessionPanel::DEFAULT_RATIO
+            };
+            self.session_panels.insert(host, panel);
+        }
+        for (chat, host) in chats {
+            // Behind its host chat; in a tab of its own if that one is closed.
+            if !self.add_to_group(chat, host, None, false) {
+                self.tabs.push(chat);
+            }
+        }
     }
 }
 
@@ -3082,6 +3309,135 @@ mod tests {
         );
     }
 
+    /// Chats 1 and 2 as title tabs, chat 1 with browser page -1 in its panel.
+    fn with_panel() -> Workspace {
+        let mut w = Workspace::default();
+        w.open(1);
+        w.open(2);
+        for id in [-1, -2, -3] {
+            let page = BrowserPane {
+                owner: 1,
+                ..Default::default()
+            };
+            w.browser_panes.insert(id, page);
+        }
+        assert!(w.add_to_panel(1, -1, true));
+        w
+    }
+
+    #[test]
+    fn a_panel_tab_is_open_but_in_no_main_tab() {
+        let w = with_panel();
+        assert_eq!((w.tab_of(-1), w.panel_of(-1)), (None, Some(1)));
+        assert!(w.is_open(-1) && w.open_sessions().contains(&-1));
+        assert_eq!(w.session_panels[&1].visible, -1);
+        assert!(!w.session_panels[&1].hidden);
+    }
+
+    #[test]
+    fn a_tab_moves_to_a_panel_from_a_group_and_from_another_panel() {
+        let mut w = with_panel();
+        assert!(w.add_to_group(-2, 1, None, true));
+        assert!(w.add_to_panel(1, -2, true));
+        assert_eq!(w.tab_of(-2), None);
+        assert_eq!(w.session_panels[&1].tabs, [-1, -2]);
+        assert!(w.add_to_panel(2, -1, true));
+        assert_eq!(w.session_panels[&1].tabs, [-2]);
+        assert_eq!(w.panel_of(-1), Some(2));
+        assert!(w.add_to_group(-1, 2, None, true));
+        assert_eq!(w.panel_of(-1), None);
+        // A chat is no panel tab.
+        assert!(!w.add_to_panel(1, 1, true));
+        assert!(!w.add_to_panel(1, 2, true));
+    }
+
+    #[test]
+    fn removing_a_panels_shown_tab_shows_its_neighbour_and_the_last_keeps_the_width() {
+        let mut w = with_panel();
+        w.add_to_panel(1, -2, true);
+        w.add_to_panel(1, -3, true);
+        let panel = w.session_panels.get_mut(&1).unwrap();
+        (panel.ratio, panel.expanded, panel.preview) = (0.5, true, Some(-2));
+        w.show_in_panel(-2);
+        assert!(w.remove_from_panel(-2));
+        let panel = &w.session_panels[&1];
+        assert_eq!((panel.visible, panel.preview), (-3, None));
+        w.remove_from_panel(-3);
+        assert_eq!(w.session_panels[&1].visible, -1);
+        w.remove_from_panel(-1);
+        let left = SessionPanel {
+            ratio: 0.5,
+            ..Default::default()
+        };
+        assert_eq!(w.session_panels[&1], left);
+        assert!(!w.remove_from_panel(-1));
+    }
+
+    #[test]
+    fn a_background_tab_leaves_the_panel_as_it_was() {
+        let mut w = with_panel();
+        w.add_to_panel(1, -2, false);
+        assert_eq!(w.session_panels[&1].visible, -1);
+        assert!(!w.session_panels[&1].hidden);
+        w.add_to_panel(2, -3, false);
+        assert!(w.session_panels[&2].hidden);
+        w.show_in_panel(-3);
+        assert!(!w.session_panels[&2].hidden);
+    }
+
+    #[test]
+    fn restore_keeps_panels_and_drops_missing_or_doubled_tabs() {
+        let mut w = with_panel();
+        w.add_to_panel(1, -2, true);
+        w.add_to_group(-3, 1, None, false);
+        w.session_panels.get_mut(&1).unwrap().ratio = 0.6;
+        let sessions = [(1, "/p".to_owned()), (2, "/p".to_owned())];
+        let back = Workspace::restore(Some(&w.saved_json()), &sessions, "/p");
+        assert_eq!(back.session_panels, w.session_panels);
+        assert!(back.browser_panes.contains_key(&-1), "pages survive");
+
+        let panel = w.session_panels.get_mut(&1).unwrap();
+        panel.tabs = vec![-1, -3, 1, 99];
+        (panel.visible, panel.preview, panel.ratio) = (99, Some(99), 3.);
+        let doubled = SessionPanel {
+            tabs: vec![-1, -2],
+            visible: -1,
+            ..Default::default()
+        };
+        w.session_panels.insert(2, doubled.clone());
+        w.session_panels.insert(77, doubled);
+        let back = Workspace::restore(Some(&w.saved_json()), &sessions, "/p");
+        let first = &back.session_panels[&1];
+        assert_eq!((&*first.tabs, first.visible), (&[-1][..], -1));
+        assert_eq!((first.preview, first.ratio), (None, 0.8));
+        assert_eq!(back.session_panels[&2].tabs, [-2]);
+        assert_eq!(back.session_panels[&2].visible, -2);
+        assert!(!back.session_panels.contains_key(&77));
+    }
+
+    #[test]
+    fn a_chat_saved_as_a_panel_tab_reopens_as_a_tab() {
+        let mut w = with_panel();
+        let panel = w.session_panels.get_mut(&1).unwrap();
+        panel.tabs.push(3);
+        panel.visible = 3;
+        // Chat 4 has no tab, so its panel's chat gets one of its own.
+        let closed = SessionPanel {
+            tabs: vec![5],
+            visible: 5,
+            ..Default::default()
+        };
+        w.session_panels.insert(4, closed);
+        let sessions = [1, 2, 3, 4, 5].map(|id| (id, "/p".to_owned()));
+        let back = Workspace::restore(Some(&w.saved_json()), &sessions, "/p");
+        assert_eq!(back.session_panels[&1].tabs, [-1]);
+        assert_eq!(back.session_panels[&1].visible, -1);
+        assert_eq!(back.group_tabs(1), [1, 3]);
+        assert_eq!(back.visible_of(3), Some(1));
+        assert!(back.session_panels[&4].tabs.is_empty());
+        assert_eq!(back.tab_of(5), Some(5));
+    }
+
     #[test]
     fn a_state_saved_before_detached_windows_still_loads() {
         let mut w = Workspace::default();
@@ -3089,6 +3445,7 @@ mod tests {
         let json = w.saved_json();
         let saved: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(saved.get("windows").is_none());
+        assert!(saved.get("session_panels").is_none());
         let back = Workspace::restore(Some(&json), &[(1, "/p".into())], "/p");
         assert!(back.windows.is_empty());
     }
@@ -3786,6 +4143,24 @@ mod tests {
         // Nothing is written for a workspace without setups.
         let plain = serde_json::to_string(&Workspace::default()).unwrap();
         assert!(!plain.contains("project_terminal_setups"));
+    }
+
+    #[test]
+    fn a_projects_new_worktree_default_round_trips() {
+        let mut state = Workspace::default();
+        state.add_project("/p");
+        assert!(!state.starts_in_worktree("/p"));
+        state.set_starts_in_worktree("/p", true);
+        state.set_starts_in_worktree("/p/", true);
+        state.project_new_worktree.push(" ".into());
+        let saved = state.saved_json();
+        let mut restored = Workspace::restore(Some(&saved), &[(1, "/p".into())], "/p");
+        assert_eq!(restored.project_new_worktree, ["/p/"]);
+        assert!(restored.starts_in_worktree("/p"));
+        assert!(!restored.starts_in_worktree("/other"));
+        restored.set_starts_in_worktree("/p", false);
+        // Nothing is written while no project asks for it.
+        assert!(!restored.saved_json().contains("project_new_worktree"));
     }
 
     #[test]

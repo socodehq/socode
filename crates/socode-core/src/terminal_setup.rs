@@ -176,14 +176,15 @@ fn parse_line(line: &str) -> Option<(String, String)> {
     };
     let (key, value) = line.split_once('=')?;
     let key = key.trim();
-    let mut letters = key.chars();
-    let first = letters.next()?;
-    if !(first.is_ascii_alphabetic() || first == '_')
-        || !letters.all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
-        return None;
-    }
-    Some((key.to_owned(), unquote(value.trim())))
+    valid_name(key).then(|| (key.to_owned(), unquote(value.trim())))
+}
+
+fn valid_name(name: &str) -> bool {
+    let mut letters = name.chars();
+    letters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && letters.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn unquote(value: &str) -> String {
@@ -200,6 +201,113 @@ fn unquote(value: &str) -> String {
     match value.find(" #") {
         Some(end) => value[..end].trim_end().to_owned(),
         None => value.to_owned(),
+    }
+}
+
+/// One assignment of an environment text, and the line it came from.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Variable {
+    pub name: String,
+    pub value: String,
+    /// Its line, from 0; `None` for one the text does not have yet.
+    pub line: Option<usize>,
+}
+
+/// Without the value, which may be a secret.
+impl std::fmt::Debug for Variable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Variable")
+            .field("name", &self.name)
+            .field("value", &"…")
+            .field("line", &self.line)
+            .finish()
+    }
+}
+
+/// The assignments in `text`, in order.
+pub fn variables(text: &str) -> Vec<Variable> {
+    text.lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let (name, value) = parse_line(line)?;
+            Some(Variable {
+                name,
+                value,
+                line: Some(index),
+            })
+        })
+        .collect()
+}
+
+/// `text` with its assignments replaced by `variables`: one whose line still
+/// says the same is left as written, a changed one is rewritten on its line,
+/// one that is gone loses its line, and a new one is appended. Comments and
+/// blank lines stay.
+pub fn with_variables(text: &str, variables: &[Variable]) -> String {
+    let mut out = String::new();
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        let Some((name, value)) = parse_line(line) else {
+            out.push_str(line);
+            continue;
+        };
+        let Some(kept) = variables.iter().find(|v| v.line == Some(index)) else {
+            continue;
+        };
+        if kept.name == name && kept.value == value {
+            out.push_str(line);
+        } else {
+            out.push_str(&assignment(&kept.name, &kept.value));
+            out.push_str(&line[line.trim_end_matches(['\r', '\n']).len()..]);
+        }
+    }
+    for new in variables.iter().filter(|v| v.line.is_none()) {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&assignment(&new.name, &new.value));
+    }
+    out
+}
+
+/// `name=value`, in quotes only where the value needs them. Single quotes
+/// keep any value of one line.
+fn assignment(name: &str, value: &str) -> String {
+    [
+        value.to_owned(),
+        format!("\"{}\"", value.replace('"', "\\\"")),
+    ]
+    .into_iter()
+    .find(|written| unquote(written.trim()) == value)
+    .map_or_else(
+        || format!("{name}='{value}'"),
+        |written| format!("{name}={written}"),
+    )
+}
+
+/// Whether `value` can be written as one line that reads back the same.
+pub fn writable_value(value: &str) -> bool {
+    !value.contains(['\n', '\0'])
+}
+
+/// Why `name` may not be set for a project, if it may not.
+pub fn refused_name(name: &str) -> Option<&'static str> {
+    use crate::app_env::{LEGACY_PREFIX, PREFIX};
+    if !valid_name(name) {
+        return Some("Use letters, digits and _, and start with a letter or _");
+    }
+    if name.starts_with(PREFIX) || name.starts_with(LEGACY_PREFIX) {
+        return Some("SOCode sets this itself");
+    }
+    match name {
+        "PATH" | "HOME" | "USER" | "LOGNAME" | "SHELL" | "PWD" | "TERM" => {
+            Some("Agents and terminals need this to start")
+        }
+        "CLAUDE_CONFIG_DIR"
+        | "CLAUDE_SECURESTORAGE_CONFIG_DIR"
+        | "CLAUDE_CODE_ENTRYPOINT"
+        | "CODEX_HOME"
+        | "CODEX_SQLITE_HOME" => Some("SOCode sets this itself"),
+        _ => None,
     }
 }
 
@@ -349,6 +457,123 @@ mod tests {
         );
         assert_eq!(invalid_lines(text), vec![8, 9]);
         assert!(invalid_lines("A=1\n# note\n\nexport B=2").is_empty());
+    }
+
+    const TEXT: &str = "# sample\n\nexport MODE=\"dev\"\nNAME='two words' \n  \n\
+                        PLAIN=a=b # trailing\r\nnot a variable\nMODE=again";
+
+    fn new(name: &str, value: &str) -> Variable {
+        Variable {
+            name: name.into(),
+            value: value.into(),
+            line: None,
+        }
+    }
+
+    #[test]
+    fn untouched_variables_leave_the_text_as_it_was_written() {
+        let rows = variables(TEXT);
+        assert_eq!(
+            rows.iter()
+                .map(|v| (v.name.as_str(), v.value.as_str(), v.line))
+                .collect::<Vec<_>>(),
+            [
+                ("MODE", "dev", Some(2)),
+                ("NAME", "two words", Some(3)),
+                ("PLAIN", "a=b", Some(5)),
+                ("MODE", "again", Some(7)),
+            ]
+        );
+        assert_eq!(with_variables(TEXT, &rows), TEXT);
+        let ended = format!("{TEXT}\n");
+        assert_eq!(with_variables(&ended, &variables(&ended)), ended);
+        assert_eq!(with_variables("", &[]), "");
+    }
+
+    #[test]
+    fn a_changed_variable_rewrites_only_its_line() {
+        let mut rows = variables(TEXT);
+        rows[2].value = "c".into();
+        assert_eq!(
+            with_variables(TEXT, &rows),
+            TEXT.replace("PLAIN=a=b # trailing", "PLAIN=c")
+        );
+    }
+
+    #[test]
+    fn variables_are_removed_and_added() {
+        let mut rows = variables(TEXT);
+        rows.remove(1);
+        rows.push(new("ADDED", "1"));
+        rows.push(new("OTHER", "2"));
+        assert_eq!(
+            with_variables(TEXT, &rows),
+            TEXT.replace("NAME='two words' \n", "") + "\nADDED=1\nOTHER=2"
+        );
+        assert_eq!(with_variables("", &[new("ONLY", "1")]), "ONLY=1");
+        assert_eq!(with_variables("# note\n", &[new("A", "1")]), "# note\nA=1");
+    }
+
+    #[test]
+    fn a_written_value_reads_back_the_same() {
+        for value in [
+            "",
+            "plain",
+            "two words",
+            " padded ",
+            "a #b",
+            "#b",
+            "a=b=c",
+            "it's",
+            "say \"hi\" #now",
+            "\"quoted\"",
+            "'quoted'",
+            "\"",
+            "'",
+            "ends with \\",
+            " C:\\new \\\"x ",
+            " \\n #'\" ",
+            " \u{15f} ",
+        ] {
+            assert!(writable_value(value));
+            let text = with_variables("# note", &[new("SAMPLE", value)]);
+            assert_eq!(
+                parse_environment(&text),
+                [("SAMPLE".to_owned(), value.to_owned())],
+                "{text}"
+            );
+        }
+        assert!(!writable_value("two\nlines"));
+        assert!(!writable_value("nul\0"));
+    }
+
+    #[test]
+    fn names_the_app_needs_are_refused() {
+        for name in [
+            "SOCODE_ANYTHING",
+            "MONOCODE_ANYTHING",
+            "PATH",
+            "HOME",
+            "TERM",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "",
+            "1BAD",
+            "HAS SPACE",
+            "HAS=SIGN",
+        ] {
+            assert!(refused_name(name).is_some(), "{name}");
+        }
+        for name in ["MODE", "_private", "path", "SAMPLE_API_KEY"] {
+            assert_eq!(refused_name(name), None);
+        }
+    }
+
+    #[test]
+    fn a_variable_does_not_print_its_value() {
+        let printed = format!("{:?}", new("SAMPLE_API_KEY", "made-up"));
+        assert!(printed.contains("SAMPLE_API_KEY"));
+        assert!(!printed.contains("made-up"));
     }
 
     #[test]

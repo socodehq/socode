@@ -120,17 +120,21 @@ pub(crate) use mac::WebKitView;
 mod mac {
     use super::State;
     use objc2::{
-        MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
+        DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
         runtime::ProtocolObject, sel,
     };
-    use objc2_app_kit::{NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSView};
+    use objc2_app_kit::{
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+        NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSView,
+    };
     use objc2_foundation::{
         NSDictionary, NSError, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
         NSURL, NSURLRequest,
     };
     use objc2_web_kit::{
-        WKAudiovisualMediaTypes, WKNavigationAction, WKUIDelegate, WKWebView,
-        WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+        WKAudiovisualMediaTypes, WKNavigationAction, WKNavigationActionPolicy,
+        WKNavigationDelegate, WKNavigationType, WKUIDelegate, WKWebView, WKWebViewConfiguration,
+        WKWebsiteDataStore, WKWindowFeatures,
     };
     use std::cell::RefCell;
 
@@ -157,10 +161,47 @@ mod mac {
         }
     );
 
+    define_class!(
+        /// Keeps an isolated page on its own markup. The web links clicked in
+        /// it go to the ivar instead.
+        #[unsafe(super(NSObject))]
+        #[name = "SOCodeIsolatedNavigation"]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = Box<dyn Fn(String)>]
+        struct StayPut;
+        unsafe impl NSObjectProtocol for StayPut {}
+        unsafe impl WKNavigationDelegate for StayPut {
+            #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+            unsafe fn decide(
+                &self,
+                _: &WKWebView,
+                action: &WKNavigationAction,
+                reply: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+            ) {
+                let url = unsafe { action.request().URL() }
+                    .and_then(|url| url.absoluteString())
+                    .map(|url| url.to_string())
+                    .unwrap_or_default();
+                let kind = unsafe { action.navigationType() };
+                if kind == WKNavigationType::LinkActivated && (url.starts_with("https://") || url.starts_with("http://")) {
+                    (self.ivars())(url.clone());
+                }
+                let own = url == "about:blank" || url.starts_with("about:srcdoc");
+                // Loaded again, markup without an address would be blank.
+                reply.call((if own && kind != WKNavigationType::Reload {
+                    WKNavigationActionPolicy::Allow
+                } else {
+                    WKNavigationActionPolicy::Cancel
+                },));
+            }
+        }
+    );
+
     /// A WebKit page, placed in a clip view by its [`super::super::Host`].
     pub(crate) struct WebKitView {
         web: Retained<WKWebView>,
-        _windows: Retained<Windows>,
+        _windows: Option<Retained<Windows>>,
+        _stay_put: Option<Retained<StayPut>>,
     }
 
     /// Safari's name and version as WebKit adds it to its user agent: sites
@@ -220,11 +261,60 @@ mod mac {
                 parent.addSubview(&web);
                 WebKitView {
                     web,
-                    _windows: windows,
+                    _windows: Some(windows),
+                    _stay_put: None,
                 }
             };
             view.load_url(url);
             Ok(view)
+        }
+
+        /// A page for markup nobody vouches for: a store of its own in
+        /// memory, no address, and nothing of the app to call.
+        pub(super) fn isolated(
+            parent: *mut std::ffi::c_void,
+            frame: socode_cef::Frame,
+            follow: Box<dyn Fn(String)>,
+        ) -> Option<Self> {
+            let mtm = MainThreadMarker::new()?;
+            // SAFETY: the host's clip view, alive while it paints.
+            let parent = unsafe { (parent as *const NSView).as_ref() }?;
+            unsafe {
+                let config = WKWebViewConfiguration::new(mtm);
+                config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
+                (config.preferences()).setJavaScriptCanOpenWindowsAutomatically(false);
+                let web = WKWebView::initWithFrame_configuration(
+                    WKWebView::alloc(mtm),
+                    rect(frame),
+                    &config,
+                );
+                let stay_put = StayPut::alloc(mtm).set_ivars(follow);
+                let stay_put: Retained<StayPut> = msg_send![super(stay_put), init];
+                web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*stay_put)));
+                parent.addSubview(&web);
+                Some(WebKitView {
+                    web,
+                    _windows: None,
+                    _stay_put: Some(stay_put),
+                })
+            }
+        }
+
+        /// `prefers-color-scheme` follows the view's appearance.
+        pub(super) fn load_html(&self, html: &str, light: bool) {
+            let name = unsafe {
+                if light {
+                    NSAppearanceNameAqua
+                } else {
+                    NSAppearanceNameDarkAqua
+                }
+            };
+            self.web
+                .setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+            unsafe {
+                self.web
+                    .loadHTMLString_baseURL(&NSString::from_str(html), None)
+            };
         }
 
         pub(crate) fn load_url(&self, url: &str) {
@@ -357,6 +447,7 @@ mod mac {
             unsafe {
                 self.web.stopLoading();
                 self.web.setUIDelegate(None);
+                self.web.setNavigationDelegate(None);
             }
             self.web.removeFromSuperview();
         }
@@ -398,12 +489,121 @@ impl crate::browser::NativeView for WebKitView {
     }
 }
 
+// ---- A page of untrusted markup ----
+
+/// How long after the user's press a link the page follows counts as theirs.
+const FOLLOWED: Duration = Duration::from_secs(5);
+
+/// Markup from an agent, drawn without an address, a session or a way to the
+/// app. Only links the user follows leave it, to where links open.
+#[derive(Default)]
+pub(crate) struct IsolatedPage {
+    #[cfg(target_os = "macos")]
+    host: std::cell::OnceCell<Rc<Host<WebKitView>>>,
+    /// The markup loaded last.
+    #[cfg(target_os = "macos")]
+    loaded: Rc<std::cell::RefCell<Option<Arc<str>>>>,
+}
+
+#[cfg(target_os = "macos")]
+impl IsolatedPage {
+    pub(crate) fn element(&self, html: Arc<str>, light: bool) -> AnyElement {
+        let host = (self.host.get_or_init(|| Host::with_shared(Rc::default()))).clone();
+        let loaded = self.loaded.clone();
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                let page = Rc::downgrade(&host);
+                host.paint(bounds, window, cx, move |parent, frame, cx| {
+                    super::mac::watch_input();
+                    let cx = cx.to_async();
+                    let follow = move |url| follow_link(&page, url, &cx);
+                    WebKitView::isolated(parent, frame, Box::new(follow))
+                });
+                let same = (loaded.borrow().as_ref()).is_some_and(|old| Arc::ptr_eq(old, &html));
+                if !same && host.with_view(|view| view.load_html(&html, light)) {
+                    *loaded.borrow_mut() = Some(html);
+                }
+            },
+        )
+        .size_full()
+        .into_any_element()
+    }
+
+    pub(crate) fn has_keyboard(&self) -> bool {
+        let mut has = false;
+        if let Some(host) = self.host.get() {
+            host.with_view(|view| has = view.state().focused);
+        }
+        has
+    }
+
+    pub(crate) fn release_keyboard(&self) {
+        if let Some(host) = self.host.get() {
+            host.release_keyboard();
+        }
+    }
+
+    pub(crate) fn edit(&self, command: socode_cef::EditCommand) {
+        if self.has_keyboard()
+            && let Some(host) = self.host.get()
+        {
+            host.with_view(|view| view.edit(command));
+        }
+    }
+
+    pub(crate) fn release(&self, cx: &mut App) {
+        if let Some(host) = self.host.get() {
+            host.release(cx);
+        }
+    }
+}
+
+/// Opens `url`, unless the page follows it by itself.
+#[cfg(target_os = "macos")]
+fn follow_link(page: &Weak<Host<WebKitView>>, url: String, cx: &gpui::AsyncApp) {
+    let Some(host) = page.upgrade() else { return };
+    let pressed = host.shared.last_input.get();
+    if !pressed.is_some_and(|at| at.elapsed() < FOLLOWED) {
+        return;
+    }
+    let Some((id, ..)) = host.painted.get() else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        cx.update(|cx| {
+            let window = cx.windows().into_iter().find(|w| w.window_id() == id);
+            let _ = window.map(|window| {
+                window.update(cx, |_, window, cx| {
+                    crate::shell::browser_links::open_link(&url, false, window, cx)
+                })
+            });
+        });
+    })
+    .detach();
+}
+
+#[cfg(not(target_os = "macos"))]
+impl IsolatedPage {
+    pub(crate) fn element(&self, _: Arc<str>, _: bool) -> AnyElement {
+        div().into_any_element()
+    }
+    pub(crate) fn has_keyboard(&self) -> bool {
+        false
+    }
+    pub(crate) fn release_keyboard(&self) {}
+    pub(crate) fn edit(&self, _: socode_cef::EditCommand) {}
+    pub(crate) fn release(&self, _: &mut App) {}
+}
+
 // ---- A tab's WebKit page ----
 
 use super::{BrowserPage, Host, PageChanged, modal, sites::bar};
 use crate::theme::{content, icon};
 use gpui::{AnyElement, Context, canvas, div, prelude::*, px};
-use std::time::Duration;
+#[cfg(target_os = "macos")]
+use std::rc::{Rc, Weak};
+use std::{sync::Arc, time::Duration};
 
 /// How often a WebKit page's address, title and loading state are read:
 /// WebKit tells its delegate nothing of a page's own navigations

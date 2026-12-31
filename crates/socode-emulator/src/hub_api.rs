@@ -44,6 +44,8 @@ pub struct AttachRequest {
     /// Filters every rule of the default order (A11).
     pub platform: Option<Platform>,
     pub origin: AttachOrigin,
+    /// Agents: the chat whose agent asks, which gets the emulator tab.
+    pub session: Option<i64>,
     /// Agents: bring the emulator tab forward instead of opening it in the
     /// background (A23).
     pub show: bool,
@@ -218,6 +220,8 @@ pub enum HubEvent {
     OpenTab {
         worktree: PathBuf,
         device: DeviceId,
+        /// The chat whose agent attached.
+        session: Option<i64>,
         show: bool,
     },
     /// Who drives the device changed (C7).

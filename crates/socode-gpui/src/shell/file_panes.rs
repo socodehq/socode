@@ -24,6 +24,9 @@ impl Shell {
         if self.workspace.tab_of(id).is_none() {
             self.place_new_tab(id, OpenIn::default(), cx);
         }
+        if self.open_panel_tab(id, window, cx) {
+            return;
+        }
         self.workspace.open(id);
         self.workspace
             .project_focus

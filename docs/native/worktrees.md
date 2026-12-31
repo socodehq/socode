@@ -9,7 +9,7 @@ tree rows). Scope: `crates/socode-core` and `crates/socode-gpui`. User-facing su
 | Topic | Decision |
 | --- | --- |
 | Location | Central root, Orca-style: `~/monocode/workspaces/<repo>/<slug>`, changeable in Settings |
-| Default | A session uses a worktree only when the user explicitly asks (composer "New worktree", dialog) |
+| Default | A session uses a worktree only when the user explicitly asks (composer "New worktree", dialog), or when the project is set to start new chats in a new worktree (`Workspace.project_new_worktree`, off by default). That default applies to new chats only: never to a resumed chat, one started in a chosen checkout, a plugin's agent or the browser Copilot |
 | Scope | GPUI only |
 | Existing `mc-native-*` worktrees | Stay where they are, keep working; shown as **legacy** |
 | Config | `socode.yaml` at repo root, same schema as Orca's `orca.yaml`; if absent, `monocode.yaml` (its name before 2026-12-08), then `orca.yaml` is read. Plus `.worktreeinclude`. |

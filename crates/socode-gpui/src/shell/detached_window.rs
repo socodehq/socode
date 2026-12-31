@@ -1211,6 +1211,7 @@ impl Shell {
     ) {
         self.keep_preview(id, cx);
         self.close_menu(cx);
+        self.release_panel(id, cx);
         let active = self.workspace.active;
         let scope = self.tab_scope();
         leave(self, cx);
@@ -1324,9 +1325,14 @@ impl Shell {
         window.activate_window();
     }
 
-    /// The tabs go back to their projects without a change on the main
-    /// window's screen.
-    pub(super) fn return_to_main(&mut self, tabs: Vec<i64>, cx: &mut Context<Self>) {
+    /// The tabs go back to their projects, behind `beside` when it has a tab,
+    /// without a change on the main window's screen.
+    pub(super) fn return_to_main(
+        &mut self,
+        tabs: Vec<i64>,
+        beside: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
         if tabs.is_empty() {
             return;
         }
@@ -1336,9 +1342,11 @@ impl Shell {
             .collect();
         for id in tabs {
             self.workspace.remove_detached(id);
-            let beside = (self.pane_scope(id, cx))
-                .and_then(|scope| self.scope_title_tab(&scope, cx))
-                .map(|tab| self.workspace.tab_focus(tab));
+            let beside = (beside.filter(|id| self.workspace.tab_of(*id).is_some())).or_else(|| {
+                (self.pane_scope(id, cx))
+                    .and_then(|scope| self.scope_title_tab(&scope, cx))
+                    .map(|tab| self.workspace.tab_focus(tab))
+            });
             let placed = beside.is_some_and(|beside| {
                 self.workspace
                     .add_to_group(id, beside, Some(usize::MAX), false)
@@ -1395,7 +1403,7 @@ impl Shell {
         let tabs = (self.workspace.detached(window))
             .map(|window| window.tabs.clone())
             .unwrap_or_default();
-        self.return_to_main(tabs, cx);
+        self.return_to_main(tabs, None, cx);
     }
 
     /// A detached tab's close button, middle click or ⌘W.

@@ -263,7 +263,8 @@ impl Shell {
         if !self.pending_project_blanks.insert(key.clone()) {
             return;
         }
-        let defaults = session_loading::NewSessionDefaults::read(self.default_choice(), &cwd, cx);
+        let defaults = session_loading::NewSessionDefaults::read(self.default_choice(), &cwd, cx)
+            .in_new_worktree(self.workspace.starts_in_worktree(&cwd));
         let store = self.store.clone();
         let work = cx.background_executor().spawn({
             let cwd = cwd.clone();

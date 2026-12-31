@@ -119,6 +119,8 @@ pub(crate) struct Preferences {
     /// A finished reply folds its work under "worked for"; off keeps the
     /// text and tool groups inline.
     pub fold_finished_work: bool,
+    /// What a chat opens goes to a panel beside it instead of the group's tabs.
+    pub session_side_panel: bool,
     pub follow_up: String,
     pub model_controls: String,
     pub autocorrect: bool,
@@ -312,6 +314,7 @@ impl Default for Preferences {
             paced_reveal: true,
             collapse_tool_groups: false,
             fold_finished_work: true,
+            session_side_panel: false,
             follow_up: "steer".into(),
             model_controls: "menu".into(),
             autocorrect: false,
@@ -942,6 +945,19 @@ mod decoration_tests {
         let again: Preferences =
             serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
         assert_eq!(again.terminal_placement, "dock");
+    }
+
+    #[test]
+    fn the_session_side_panel_is_off_until_it_is_turned_on() {
+        assert!(!Preferences::default().session_side_panel);
+        assert!(!Preferences::fresh_install().session_side_panel);
+        // A file saved before the setting existed.
+        let mut saved: Preferences = serde_json::from_str(r#"{"sounds":true}"#).unwrap();
+        assert!(!saved.session_side_panel);
+        saved.session_side_panel = true;
+        let again: Preferences =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert!(again.session_side_panel);
     }
 
     #[test]

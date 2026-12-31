@@ -282,10 +282,15 @@ pub(crate) fn run_job(job: Job, hub: Arc<dyn EmulatorHubApi>) {
     }
 }
 
-/// The emulator tab an event asks for: `(worktree, show)`.
-fn tab_request(event: &HubEvent) -> Option<(PathBuf, bool)> {
+/// The emulator tab an event asks for: `(worktree, the agent's chat, show)`.
+fn tab_request(event: &HubEvent) -> Option<(PathBuf, Option<i64>, bool)> {
     match event {
-        HubEvent::OpenTab { worktree, show, .. } => Some((worktree.clone(), *show)),
+        HubEvent::OpenTab {
+            worktree,
+            session,
+            show,
+            ..
+        } => Some((worktree.clone(), *session, *show)),
         _ => None,
     }
 }
@@ -298,7 +303,7 @@ fn shells(cx: &App) -> Vec<WindowHandle<Shell>> {
 }
 
 fn handle_event(event: &HubEvent, cx: &mut App) {
-    let Some((worktree, show)) = tab_request(event) else {
+    let Some((worktree, session, show)) = tab_request(event) else {
         return;
     };
     let windows = shells(cx);
@@ -315,7 +320,7 @@ fn handle_event(event: &HubEvent, cx: &mut App) {
         .or_else(|| windows.first().copied());
     if let Some(handle) = owner {
         let _ = handle.update(cx, |shell, window, cx| {
-            shell.ensure_emulator_pane(&worktree, show, window, cx);
+            shell.ensure_emulator_pane(&worktree, session, show, window, cx);
         });
     }
 }
@@ -379,12 +384,12 @@ mod tests {
         };
         assert!(text.contains(FAKE_IPHONE_UDID), "{text}");
         assert_eq!(hub.session_for(&worktree).unwrap().name, "iPhone 17 Pro");
-        // The agent's attach asks the shell for the worktree's tab.
-        let asked: Vec<(PathBuf, bool)> = seen
+        // The agent's attach asks the shell for the worktree's tab, by its chat.
+        let asked: Vec<(PathBuf, Option<i64>, bool)> = seen
             .try_iter()
             .filter_map(|event| tab_request(&event))
             .collect();
-        assert_eq!(asked, vec![(worktree, true)]);
+        assert_eq!(asked, vec![(worktree, Some(3), true)]);
     }
 
     #[test]
@@ -394,9 +399,10 @@ mod tests {
             tab_request(&HubEvent::OpenTab {
                 worktree: PathBuf::from("/w"),
                 device: FAKE_IPHONE_UDID.into(),
+                session: Some(3),
                 show: false,
             }),
-            Some((PathBuf::from("/w"), false))
+            Some((PathBuf::from("/w"), Some(3), false))
         );
     }
 }

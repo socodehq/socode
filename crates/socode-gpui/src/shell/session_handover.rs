@@ -73,6 +73,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // An emulator is its worktree's: it goes to a chat working there.
+        for pane in self.owned_panes(session) {
+            let heir = (self.emulator_pane_worktree(pane, cx))
+                .and_then(|worktree| self.emulator_owner_in(&worktree, Some(session), cx));
+            if let Some(heir) = heir {
+                self.rehome_panes(&[pane], heir);
+            }
+        }
         let panes = self.owned_panes(session);
         if panes.is_empty() {
             return true;
@@ -203,6 +211,7 @@ impl Shell {
                     this.finish_close_pane(pane, window, cx);
                 }
                 this.workspace.remove_detached(pane);
+                this.workspace.remove_from_panel(pane);
                 if let Some(review) = this.reviews.remove(&pane) {
                     review.update(cx, |r, cx| r.cache_closed(cx));
                 }

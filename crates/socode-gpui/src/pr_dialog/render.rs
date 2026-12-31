@@ -92,7 +92,7 @@ fn link_button(
         .child(icon("chevron-down", 11.).text_color(content(0.45)))
 }
 
-fn small_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn small_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())

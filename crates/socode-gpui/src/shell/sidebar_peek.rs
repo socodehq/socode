@@ -15,7 +15,7 @@ const PEEK_EDGE: f32 = 6.;
 /// Grace before a peek closes, so the pointer can cross a gap to the panel.
 const PEEK_CLOSE_DELAY: Duration = Duration::from_millis(180);
 /// The panel's inset from the window's left and bottom edges (`left-1.5`).
-const PEEK_INSET: f32 = 6.;
+pub(super) const PEEK_INSET: f32 = 6.;
 /// How far the panel drifts in from the edge.
 const PEEK_DRIFT: f32 = 12.;
 

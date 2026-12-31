@@ -817,6 +817,7 @@ impl Shell {
         if !self.session_summaries.contains_key(&id) || self.deleting.contains(&id) {
             return;
         }
+        self.release_panel(id, cx);
         // The files, terminals and pages it opened stay open for another
         // chat of the project, or close with it when none is left.
         if !self.hand_over_panes(id, window, cx) {
@@ -896,6 +897,7 @@ impl Shell {
         self.selected_sessions.remove(&id);
         self.reminders.retain(|r| r.session_id != id);
         self.workspace.project_focus.retain(|_, s| *s != id);
+        self.workspace.session_panels.remove(&id);
         self.history
             .prune(&self.workspace.open_sessions(), self.workspace.active);
         if self.session_hover == Some(id) {

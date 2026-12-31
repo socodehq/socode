@@ -120,6 +120,7 @@ pub(super) struct NewSessionDefaults {
     /// The provider's own session the first turn resumes
     /// (`shell/resume_session.rs`).
     resume: Option<ProviderSession>,
+    new_worktree: bool,
 }
 
 impl NewSessionDefaults {
@@ -134,7 +135,16 @@ impl NewSessionDefaults {
             access: crate::conversation::default_access(cx),
             effort: crate::conversation::preferred_effort(kind.id(), cx),
             resume: None,
+            new_worktree: false,
         }
+    }
+
+    /// The first message makes a new worktree, as "New worktree" in the
+    /// composer does, unless the session has a checkout already: one it is
+    /// created in, or the one it resumes in.
+    pub(super) fn in_new_worktree(mut self, on: bool) -> Self {
+        self.new_worktree = on;
+        self
     }
 
     /// The session starts bound to the provider's session `resume`, so its
@@ -197,7 +207,14 @@ impl NewSessionDefaults {
             access,
             effort,
             resume,
+            new_worktree,
         } = self;
+        let new_worktree = new_worktree
+            && resume.is_none()
+            && worktree_cwd.is_none()
+            && std::path::Path::new(cwd)
+                .ancestors()
+                .any(|dir| dir.join(".git").exists());
         let mut summary = store.create(kind.id(), cwd)?;
         if let Some(ProviderSession { id, .. }) = resume {
             store.provider_id(summary.id, &id)?;
@@ -224,10 +241,15 @@ impl NewSessionDefaults {
         }
         settings.account = account;
         settings.worktree_cwd = worktree_cwd;
+        if new_worktree {
+            // Without a base the composer shows and uses the session's branch.
+            settings.new_worktree = true;
+        }
         if settings.model.is_some()
             || settings.effort.is_some()
             || !settings.model_settings.is_empty()
             || settings.worktree_cwd.is_some()
+            || settings.new_worktree
             || settings.account.id != socode_core::accounts::DEFAULT
             || access != Default::default()
         {
@@ -334,6 +356,105 @@ mod tests {
                         .contains(&"/work/unlisted-other-project".into()),
                     "a session cwd must not invent a project rail entry"
                 );
+            })
+            .unwrap();
+    }
+
+    fn defaults() -> NewSessionDefaults {
+        NewSessionDefaults {
+            kind: Kind::Claude,
+            model: None,
+            account: Default::default(),
+            access: Default::default(),
+            effort: None,
+            resume: None,
+            new_worktree: false,
+        }
+    }
+
+    #[test]
+    fn a_new_worktree_default_is_saved_only_for_a_new_chat_of_a_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let repository = temp.path().join("widgets");
+        let plain = temp.path().join("plain");
+        std::fs::create_dir_all(repository.join(".git")).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+        let cwd = repository.to_str().unwrap();
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let saved = |id| store.agent_settings(id).unwrap();
+
+        let (chat, settings) = (defaults().in_new_worktree(true))
+            .create(&store, cwd, None)
+            .unwrap();
+        assert!(settings.new_worktree);
+        assert_eq!(settings.worktree_cwd, None);
+        assert!(saved(chat.id).unwrap().new_worktree);
+
+        // Its checkout is chosen already.
+        let (chat, settings) = (defaults().in_new_worktree(true))
+            .create(&store, cwd, Some("/work/feature".into()))
+            .unwrap();
+        assert!(!settings.new_worktree);
+        let kept = saved(chat.id).unwrap();
+        assert!(!kept.new_worktree);
+        assert_eq!(kept.worktree_cwd.as_deref(), Some("/work/feature"));
+
+        let resumed = defaults()
+            .resuming(Some(ProviderSession {
+                kind: Kind::Claude,
+                id: "sample-session".into(),
+                file: "/work/none.jsonl".into(),
+            }))
+            .in_new_worktree(true);
+        let (_, settings) = resumed.create(&store, cwd, None).unwrap();
+        assert!(!settings.new_worktree);
+
+        let (chat, settings) = (defaults().in_new_worktree(true))
+            .create(&store, plain.to_str().unwrap(), None)
+            .unwrap();
+        assert!(!settings.new_worktree);
+        assert!(saved(chat.id).is_none());
+
+        let (chat, settings) = defaults().create(&store, cwd, None).unwrap();
+        assert!(!settings.new_worktree);
+        assert!(saved(chat.id).is_none(), "nothing to save, as before");
+    }
+
+    #[gpui::test]
+    fn a_new_chat_starts_in_a_new_worktree_where_its_project_asks_for_one(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join(".git")).unwrap();
+        let project = temp.path().to_string_lossy().into_owned();
+        for on in [false, true] {
+            window
+                .update(cx, |shell, _, cx| {
+                    shell.workspace.add_project(&project);
+                    shell.workspace.project = project.clone();
+                    shell.workspace.set_starts_in_worktree(&project, on);
+                    shell.new_chat(cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .update(cx, |shell, _, cx| {
+                    let chat = shell.sessions[&shell.workspace.active.unwrap()].read(cx);
+                    assert_eq!(chat.summary.cwd, project);
+                    assert_eq!(chat.settings.new_worktree, on);
+                })
+                .unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn a_deleted_project_forgets_its_new_worktree_default(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, window, cx| {
+                let project = "/work/another-project";
+                shell.workspace.set_starts_in_worktree(project, true);
+                shell.delete_project(project, window, cx);
+                assert!(!shell.workspace.starts_in_worktree(project));
             })
             .unwrap();
     }

@@ -88,7 +88,7 @@ impl Shell {
         &self,
         cx: &App,
     ) -> Option<(i64, Entity<crate::file_editor::FileEditor>)> {
-        let pane = self.workspace.active?;
+        let pane = self.focused_pane()?;
         let editor = self.reviews.get(&pane)?.read(cx).active_editor()?;
         Some((pane, editor))
     }
@@ -277,8 +277,14 @@ impl Shell {
         };
         let pane = self.create_browser_pane(owner, url);
         let active = self.workspace.active;
-        let placed =
-            active.is_some_and(|anchor| self.workspace.add_to_group(pane, anchor, None, false));
+        let host = (self.pane_scope(pane, cx))
+            .and_then(|scope| self.panel_host(&scope, OpenIn::default(), cx));
+        let placed = match host {
+            Some(host) => self.workspace.add_to_panel(host, pane, !background),
+            None => {
+                active.is_some_and(|anchor| self.workspace.add_to_group(pane, anchor, None, false))
+            }
+        };
         if !placed {
             self.place_or_open(pane, OpenIn::default(), cx);
         }

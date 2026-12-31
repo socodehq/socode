@@ -189,6 +189,12 @@ impl BrowserPage {
         shared.presence.control.borrow().user_control(shared.now())
     }
 
+    /// The agent session driving the page: none while the user has control.
+    pub(crate) fn driving_agent(&self) -> Option<i64> {
+        self.active_agent()
+            .filter(|_| self.user_control().is_none())
+    }
+
     /// Whether a page this one opens takes the user's focus: as Chromium
     /// asks, except while an agent drives the page (its clicks open tabs
     /// in the background) and the user has not taken control.

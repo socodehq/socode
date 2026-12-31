@@ -606,6 +606,9 @@ impl Shell {
                 6. + CORNER_BUTTONS_WIDTH + 12. + controls
             };
         }
+        if self.side_on() {
+            return self.side_corner_room();
+        }
         if self.tool_bar_shown(cx) {
             return super::tool_bar::WIDTH + controls;
         }
@@ -632,6 +635,9 @@ impl Shell {
             .flex_shrink_0()
             .flex()
             .items_center();
+        if self.side_on() {
+            return self.side_corner(cx);
+        }
         if self.tool_bar_shown(cx) {
             return row
                 .w(px(self.corner_room(cx)))

@@ -6,6 +6,7 @@ pub use claude_catch_up::{CaughtUp, ClaudeChat, ClaudePlace, Unseen};
 mod claude_import;
 pub use claude_import::{read_claude_export, ClaudeImport};
 mod claude_session;
+pub(crate) use claude_session::kept_under;
 pub use claude_session::{
     list_claude_sessions, place_claude_session, read_claude_session, ClaudeSessionEntry,
     ClaudeSessionPlace, SessionHistory,

@@ -1,12 +1,15 @@
 //! Source control for the Changes and History panes, ported from
 //! As in the earlier desktop app. Synchronous: callers run these on a background executor.
 mod blame;
+mod branch_totals;
 mod checkout_diff;
 mod clone;
 mod conflict;
 mod ignore;
 mod landing;
 mod log;
+mod pull_merge;
+mod pull_overview;
 mod pull_request;
 mod review;
 pub(crate) mod shell;
@@ -29,6 +32,7 @@ pub use blame::{
     parse_line_log, remote_file_link, remote_url_in_config, remote_web, Blame, BlameCommit,
     BlameLine, LocalRepo, RemoteKind, RemoteWeb,
 };
+pub use branch_totals::{branch_totals, BranchTotals};
 pub use checkout_diff::{checkout_diff, CheckoutDiff, CheckoutDiffFile, MAX_PATCH_BYTES};
 pub use clone::{
     clone_destination, clone_folder_name, clone_repository, clone_url_check, CloneProgress,
@@ -43,6 +47,8 @@ pub use landing::{commit_info, CommitInfo, CommitRef, Landing};
 pub use log::{
     commit_details, log_page, refs, CommitDetails, LogPage, LogQuery, RefEntry, Refs, LOG_PAGE_MAX,
 };
+pub use pull_merge::{merge_pull, merge_setup, MergeMethod, MergeSetup};
+pub use pull_overview::{branch_pulls, pull_overview, Checks, Mergeable, PullOverview};
 pub(crate) use pull_request::github_enterprise_authenticated;
 pub use pull_request::{
     pr_apply_metadata, pr_base_ref, pr_branch_check, pr_branches, pr_candidates, pr_fetch,
@@ -188,7 +194,7 @@ const MAX_UNTRACKED_BYTES: u64 = 1024 * 1024;
 /// Uncommitted line counts: staged + unstaged vs HEAD, plus untracked
 /// (gitignore-aware) files counted as additions.
 pub fn diff_stats(cwd: &Path) -> Result<DiffStats, String> {
-    Ok(diff_stats_for(&expand_home(cwd)))
+    Ok(diff_stats_for(&expand_home(cwd), "HEAD"))
 }
 
 /// Changed files under `cwd` (paths relative to it), with per-file line counts,
@@ -643,22 +649,15 @@ pub fn pr_create(
     })
 }
 
-fn diff_stats_for(root: &Path) -> DiffStats {
+/// The working tree, untracked files included, against the commit `from`.
+fn diff_stats_for(root: &Path, from: &str) -> DiffStats {
     if !git_is_work_tree(root) {
         return DiffStats::default();
     }
     let mut files: HashMap<String, FileAcc> = HashMap::new();
     if let Some(text) = git_run(
         root,
-        &[
-            "diff",
-            "-z",
-            "--no-ext-diff",
-            "--numstat",
-            "HEAD",
-            "--",
-            ".",
-        ],
+        &["diff", "-z", "--no-ext-diff", "--numstat", from, "--", "."],
     ) {
         add_numstat_map(&text, &mut files);
     } else {

@@ -169,7 +169,7 @@ impl Shell {
         let pane = if self.browser_mode() {
             self.workspace.browse.active
         } else {
-            self.workspace.active
+            self.focused_pane()
         };
         pane.filter(|id| self.workspace.browser_panes.contains_key(id))
     }
@@ -193,6 +193,7 @@ impl Shell {
             return;
         }
         if self.workspace.tab_of(pane).is_none() {
+            self.open_panel_tab(pane, window, cx);
             return;
         }
         if let Some(session) = self.ensure_session(owner, cx) {
@@ -350,7 +351,7 @@ impl Shell {
         }
     }
 
-    fn browser_page_request(
+    pub(super) fn browser_page_request(
         &mut self,
         pane: i64,
         request: PageRequest,
@@ -384,9 +385,10 @@ impl Shell {
         }
     }
 
-    /// A page `opener` opened: a tab right after the opener in its group,
-    /// for the same owner. It takes focus only when `foreground`; else it
-    /// waits there hidden, like a background tab.
+    /// A page `opener` opened: a tab right after the opener in its group, or
+    /// a tab of the panel the opener is in, for the same owner. It takes focus only when `foreground`; else it
+    /// waits there hidden, like a background tab. While an agent drives the
+    /// opener, it is a page that agent opened.
     fn open_browser_page_beside(
         &mut self,
         opener: i64,
@@ -407,8 +409,18 @@ impl Shell {
             state.project = opener_state.project;
         }
         let active = self.workspace.active;
-        if self.workspace.tab_of(opener).is_some() {
+        let mut focus = foreground;
+        let agent = (self.browser_pages.get(&opener))
+            .and_then(|(page, _)| page.read(cx).driving_agent())
+            .and_then(|session| self.agent_panel_host(session, cx));
+        if let Some(host) = agent {
+            focus = false;
+            self.add_agent_panel_tab(host, pane);
+        } else if self.workspace.tab_of(opener).is_some() {
             self.workspace.place_tab_after(pane, opener);
+        } else if let Some(host) = self.workspace.panel_of(opener) {
+            focus &= self.panel_tab() == Some(opener);
+            self.workspace.add_to_panel(host, pane, foreground);
         } else {
             // The opener is in no tab any more: where the router says.
             self.place_or_open(pane, OpenIn::default(), cx);
@@ -418,7 +430,7 @@ impl Shell {
         {
             page.update(cx, |page, cx| page.adopt_popup(id, cx));
         }
-        if foreground {
+        if focus {
             self.pane_motion = None;
             self.fit_sidebar(cx);
             self.open_browser_pane(pane, window, cx);

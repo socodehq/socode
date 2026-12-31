@@ -724,7 +724,12 @@ impl Shell {
     pub(super) fn browse_projects(&self) -> Vec<BrowseProject> {
         let mut panes: Vec<(i64, String)> = (self.workspace.browser_panes.iter())
             .filter(|(pane, _)| {
-                !self.workspace.browse.owns(**pane) && self.workspace.tab_of(**pane).is_some()
+                !self.workspace.browse.owns(**pane)
+                    && (self
+                        .workspace
+                        .tab_of(**pane)
+                        .or(self.workspace.panel_of(**pane)))
+                    .is_some()
             })
             .filter_map(|(pane, state)| {
                 let project = (self.session_summaries.get(&state.owner))
@@ -811,7 +816,11 @@ impl Shell {
     pub(super) fn browse_exists(&self, pane: i64) -> bool {
         self.workspace.browse.owns(pane)
             || (self.workspace.browser_panes.contains_key(&pane)
-                && self.workspace.tab_of(pane).is_some())
+                && (self
+                    .workspace
+                    .tab_of(pane)
+                    .or(self.workspace.panel_of(pane)))
+                .is_some())
     }
 
     /// The page on screen is one that still exists; else the model's tab

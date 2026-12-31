@@ -53,19 +53,21 @@ fn range(commits: Vec<IncomingCommit>) -> PrRange {
 }
 
 /// Git and GitHub as a test wants them, counting the calls that change things.
-struct Fake {
+pub(crate) struct Fake {
     setup: PrSetup,
     range: Mutex<PrRange>,
     push: Mutex<PrPush>,
     check: Mutex<PrBranchCheck>,
     /// The next this-many metadata calls fail.
     metadata_failures: AtomicUsize,
-    pushes: AtomicUsize,
-    opens: AtomicUsize,
+    pub(crate) pushes: AtomicUsize,
+    pub(crate) opens: AtomicUsize,
     metadata_calls: AtomicUsize,
+    /// The address of what it creates.
+    pub(crate) url: &'static str,
 }
 impl Fake {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             setup: PrSetup {
                 repos: vec![repo("origin", "acme")],
@@ -98,6 +100,7 @@ impl Fake {
             pushes: AtomicUsize::new(0),
             opens: AtomicUsize::new(0),
             metadata_calls: AtomicUsize::new(0),
+            url: "https://github.com/acme/app/pull/7",
         }
     }
 }
@@ -148,7 +151,7 @@ impl PrBackend for Fake {
         self.opens.fetch_add(1, SeqCst);
         Ok(CreatedPr {
             number: 7,
-            url: "https://github.com/acme/app/pull/7".into(),
+            url: self.url.into(),
             node_id: "PR_7".into(),
             repo: submit.base.slug(),
             host: "github.com".into(),

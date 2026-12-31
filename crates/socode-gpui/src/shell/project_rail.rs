@@ -389,7 +389,7 @@ impl Shell {
         let Some(panel) = self.right_panel.clone() else {
             return;
         };
-        if self.workspace.right_panel_open && panel.read(cx).tab() == panel_tab {
+        if self.tool_in_front(panel_tab, cx) {
             self.set_right_panel_open(false, window, cx);
         } else {
             panel.update(cx, |panel, cx| panel.select(panel_tab, cx));
@@ -1140,11 +1140,7 @@ impl Shell {
                 // Changes are the right panel's, and are lit while it shows them.
                 let selected = if self.project_rail_tree_on() {
                     workspace_active
-                        && self.workspace.right_panel_open
-                        && self
-                            .right_panel
-                            .as_ref()
-                            .is_some_and(|panel| Some(panel.read(cx).tab()) == rail_panel_tab(tab))
+                        && rail_panel_tab(tab).is_some_and(|tab| self.tool_in_front(tab, cx))
                 } else {
                     workspace_active
                         && self.workspace.sidebar_visible
@@ -1578,15 +1574,7 @@ impl Shell {
             .entry(path.clone())
             .or_default()
             .clone();
-        let appearance = self.appearance(&path);
-        let seed = workspace::project_name(&path);
-        let mark = if appearance.logo.is_some() {
-            self.project_mark(&path, 16.)
-        } else if chats {
-            icon("chat", 14.).into_any_element()
-        } else {
-            crate::project_settings::project_icon(&appearance, &seed, 12.)
-        };
+        let mark = self.rail_mark(&path, 12.);
         let mark = self.with_sleep_badge(&path, mark, 16.);
         let row = div()
             .id(("rail-project", ix))

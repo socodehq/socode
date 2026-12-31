@@ -1,3 +1,4 @@
+use super::edit_environment::EditEnvironment;
 use super::*;
 use crate::{
     project_background::ProjectBackground,
@@ -19,6 +20,7 @@ enum ProjectDialog {
     TerminalSetup(Entity<crate::terminal_setup::TerminalSetupDialog>),
     /// A page a code feature added (`code_shell::settings`).
     CodePage(Entity<crate::code_shell::settings::PageDialog>),
+    Environment(Entity<EditEnvironment>),
 }
 impl Shell {
     pub(super) fn appearance(&self, path: &str) -> ProjectAppearance {
@@ -33,6 +35,24 @@ impl Shell {
     }
     pub(super) fn project_mark(&self, path: &str, side: f32) -> AnyElement {
         project_icon(&self.appearance(path), path, side)
+    }
+    /// A project's icon as its row in the sidebar has it, a drawn one `side`
+    /// wide. Unlike `project_mark`, the default one goes by the folder's name.
+    pub(super) fn rail_mark(&self, path: &str, side: f32) -> AnyElement {
+        let appearance = self.appearance(path);
+        if appearance.logo.is_some() {
+            return self.project_mark(path, 16.);
+        }
+        if self.workspace.is_chats(path) {
+            return icon("chat", 14.).into_any_element();
+        }
+        let seed = project_name(path);
+        let color = appearance.color(&seed);
+        div()
+            .flex_shrink_0()
+            .debug_selector(move || format!("rail-mark-{color:06x}-{side}"))
+            .child(project_icon(&appearance, &seed, side))
+            .into_any_element()
     }
     pub(super) fn save_project_appearance(
         &mut self,
@@ -206,6 +226,37 @@ impl Shell {
         });
         cx.notify();
     }
+    pub(super) fn show_edit_environment_dialog(
+        &mut self,
+        view: Entity<EditEnvironment>,
+        events: Subscription,
+        cx: &mut Context<Self>,
+    ) {
+        self.background_dialog = Some(OpenBackground {
+            view: ProjectDialog::Environment(view),
+            _events: events,
+        });
+        cx.notify();
+    }
+    #[cfg(test)]
+    pub(super) fn edit_environment_dialog(&self) -> Option<Entity<EditEnvironment>> {
+        match &self.background_dialog.as_ref()?.view {
+            ProjectDialog::Environment(view) => Some(view.clone()),
+            _ => None,
+        }
+    }
+    /// Escape or a press outside: Edit environment asks about its edits.
+    pub(super) fn dismiss_project_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(OpenBackground {
+            view: ProjectDialog::Environment(view),
+            ..
+        }) = &self.background_dialog
+        {
+            (view.clone()).update(cx, |view, cx| view.dismiss(window, cx));
+        } else {
+            self.close_background_dialog(window, cx);
+        }
+    }
     pub(super) fn show_code_page_dialog(
         &mut self,
         view: Entity<crate::code_shell::settings::PageDialog>,
@@ -267,6 +318,11 @@ impl Shell {
                 Default::default(),
                 view.into(),
             ),
+            ProjectDialog::Environment(view) => (
+                view.read(cx).measured_height().unwrap_or(520.),
+                view.read(cx).popup_region(cx),
+                view.into(),
+            ),
         };
         let height = (measured + 2.).min(viewport.height.as_f32() - 32.);
         let anchor = Anchor::Point(gpui::point(
@@ -288,8 +344,8 @@ impl Shell {
                         .ignore(popup_region)
                         .priority(60)
                         .on_dismiss(move |window, cx| {
-                            let _ = weak
-                                .update(cx, |this, cx| this.close_background_dialog(window, cx));
+                            let _ =
+                                weak.update(cx, |this, cx| this.dismiss_project_dialog(window, cx));
                         })
                         .child(view),
                 )

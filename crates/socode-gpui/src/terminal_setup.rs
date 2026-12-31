@@ -220,7 +220,7 @@ impl TerminalSetupDialog {
     }
 }
 
-fn label(text: &'static str) -> gpui::Div {
+pub(crate) fn label(text: &'static str) -> gpui::Div {
     div()
         .text_size(px(12.))
         .line_height(px(16.5))
@@ -229,7 +229,7 @@ fn label(text: &'static str) -> gpui::Div {
         .child(text)
 }
 
-fn hint(text: impl Into<gpui::SharedString>) -> gpui::Div {
+pub(crate) fn hint(text: impl Into<gpui::SharedString>) -> gpui::Div {
     div()
         .text_size(px(11.))
         .line_height(px(16.5))
@@ -237,7 +237,7 @@ fn hint(text: impl Into<gpui::SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
-fn boxed(field: &Entity<Input>, multiline: bool) -> gpui::Div {
+pub(crate) fn boxed(field: &Entity<Input>, multiline: bool) -> gpui::Div {
     div()
         .px(px(10.))
         .flex()

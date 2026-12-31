@@ -345,6 +345,17 @@ impl EmulatorView {
             .unwrap_or_else(|| copy::TITLE.into())
     }
 
+    /// What the device is doing, for the activity panel's row.
+    pub(crate) fn state_text(&self) -> &'static str {
+        match (self.busy, self.session.as_ref().map(|s| s.state)) {
+            (Some(Busy::ShuttingDown), _) => copy::SHUTTING_DOWN,
+            (Some(Busy::Attaching), _) | (_, Some(SessionState::Starting)) => copy::STARTING,
+            (_, Some(SessionState::Live)) => copy::CONNECTED,
+            (_, Some(SessionState::Disconnected)) => copy::DISCONNECTED,
+            _ => copy::NOT_CONNECTED,
+        }
+    }
+
     /// The device name for the window title and the palette.
     pub(crate) fn device_name(&self) -> Option<String> {
         (self.session.as_ref().map(|s| s.name.clone()))
@@ -752,6 +763,7 @@ impl EmulatorView {
             device,
             platform: None,
             origin: AttachOrigin::User,
+            session: None,
             show: true,
         };
         cx.spawn(async move |this, cx| {

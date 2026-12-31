@@ -343,9 +343,7 @@ impl Shell {
     fn my_sprint_in_front(&self, cx: &App) -> bool {
         self.workspace.mode == AppMode::Dev
             && !self.settings_fill_window()
-            && self.workspace.right_panel_open
-            && (self.right_panel.as_ref())
-                .is_some_and(|p| p.read(cx).tab() == RightTab::Extra(ExtraTab(my_sprint::TAB)))
+            && self.tool_in_front(RightTab::Extra(ExtraTab(my_sprint::TAB)), cx)
     }
 
     /// "Sprint: Toggle My Sprint Panel": shows and selects the panel, or

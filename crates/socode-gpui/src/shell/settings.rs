@@ -471,6 +471,7 @@ impl Shell {
             monos.update(cx, |m, cx| m.set_preferences(prefs, cx));
         }
         self.apply_keep_awake(cx);
+        self.apply_session_panel(cx);
         crate::app_icon::apply(&self.workspace.preferences.app_icon);
         crate::settings::apply_keybindings(&self.workspace.preferences, cx);
         // After the keymap, so the menu shows rebound shortcuts.

@@ -616,6 +616,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "spelling spell check autocorrect typo macos composer",
     ),
     (
+        "session-side-panel",
+        Section::Chat,
+        "Open in a side panel",
+        "session split view right panel beside chat browser file diff tabs",
+    ),
+    (
         "composer-mascot",
         Section::Chat,
         "Composer mascot",

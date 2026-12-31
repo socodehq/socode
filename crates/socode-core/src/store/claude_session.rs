@@ -201,7 +201,7 @@ fn kept_for_another(recorded: &[String], name: &str, folders: &[&str]) -> bool {
 
 /// The names Claude Code keeps the sessions of `folder` under: for its path
 /// as given and, of a real folder, as resolved.
-fn kept_under(folder: &str) -> Vec<String> {
+pub(crate) fn kept_under(folder: &str) -> Vec<String> {
     let folder = match folder.trim_end_matches('/') {
         "" => folder,
         trimmed => trimmed,

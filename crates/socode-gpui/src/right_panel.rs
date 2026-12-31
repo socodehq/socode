@@ -98,7 +98,7 @@ impl RightTab {
         }
     }
     /// The name the strip's saved order knows the tab by.
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Files => "files",
             Self::Changes => "changes",
@@ -872,6 +872,7 @@ impl Render for RightPanel {
         };
         div()
             .id("right-panel")
+            .debug_selector(|| "right-panel".into())
             .track_focus(&self.focus)
             .role(Role::Group)
             .aria_label("Project tools")

@@ -91,6 +91,9 @@ pub(super) struct GroupStrips {
     faces: HashMap<i64, TabFace>,
     /// The strips were drawn last frame, so their bounds are live.
     drawn: bool,
+    /// The strip in the window's top-right corner, when it holds the corner's
+    /// search button.
+    pub(super) corner: Option<i64>,
     /// Where an explorer file dragged over the panes would land.
     pub(super) file_drop: Option<DropPreview>,
 }
@@ -175,16 +178,18 @@ impl Shell {
     pub(super) fn strip_insets(&self, window: &Window, cx: &App) -> (f32, f32) {
         // Client-decorated Linux keeps the corner left of its controls.
         let room = client_controls_width(window) - corner_controls_width(window);
+        // The tool bar holds the window's edge: the panes end where it starts.
+        let panes_end = self.right_drawn + self.tool_bar_width(cx);
         if self.workspace.boxy_layout() {
             let lead = self.navigation_width() - self.left_sidebar_width(cx);
-            let trail = self.toggle_room(cx) + room - self.right_drawn;
+            let trail = self.toggle_room(cx) + room - panes_end;
             (lead.max(0.), trail.max(0.))
         } else {
             // The card's left edge: the sidebar, or its 6px inset, and border.
             let fraction = self.sidebar_fraction;
             let card = self.workspace.sidebar_width * fraction + 6. * (1. - fraction) + 1.;
             let lead = self.navigation_width() - card;
-            let trail = self.toggle_room(cx) + room - 7. - self.right_drawn;
+            let trail = self.toggle_room(cx) + room - 7. - panes_end;
             (lead.max(0.), trail.max(0.))
         }
     }
@@ -302,13 +307,13 @@ impl Shell {
                 }
             };
             let tab = tab?;
-            let file = matches!(tab, crate::review::ReviewTab::File { .. });
             let title = tab.label();
-            return Some(TabFace {
-                mark: PaneMark::File(file.then(|| title.clone())),
-                title,
-                dirty,
-            });
+            let mark = match tab {
+                crate::review::ReviewTab::File { .. } => PaneMark::File(Some(title.clone())),
+                crate::review::ReviewTab::Artifact { .. } => PaneMark::View(crate::artifact::ICON),
+                _ => PaneMark::File(None),
+            };
+            return Some(TabFace { mark, title, dirty });
         }
         if !self.session_summaries.contains_key(&id) {
             return None;
@@ -473,7 +478,13 @@ impl Shell {
             })
             .sum();
         let pin = Self::pinned_tab_width();
+        let mut buttons = self.side_buttons(visible, cx);
+        if self.strips.corner == Some(visible) {
+            buttons.insert(0, self.file_search_button(cx));
+        }
+        let extra = buttons.len();
         let avail = (width
+            - extra as f32 * (STRIP_BUTTON + 2.)
             - lead
             - trail
             - STRIP_PAD
@@ -726,7 +737,9 @@ impl Shell {
             .when(!add_inline, |d| {
                 d.child(self.strip_button(visible, false, cx))
             })
-            .child(self.strip_button(visible, true, cx).mr(px(STRIP_TRAIL)))
+            .child(self.strip_button(visible, true, cx))
+            .children(buttons.into_iter().map(|button| button.ml_0p5()))
+            .child(div().w(px(STRIP_TRAIL)).flex_shrink_0())
             .when(trail > 0., |d| {
                 d.child(titlebar_drag_area().w(px(trail)).flex_shrink_0())
             })
@@ -1084,6 +1097,10 @@ impl Shell {
         if self.workspace.review_owners.contains_key(&id)
             && let Some(review) = self.review_for(id, cx)
         {
+            // It asks about unsaved edits in its own pane.
+            if review.read(cx).unsaved_files(cx) {
+                self.open_panel_tab(id, window, cx);
+            }
             review.update(cx, |r, cx| r.close_active(cx));
             return;
         }

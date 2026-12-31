@@ -9,7 +9,7 @@ use gpui::{
     PromptHandle, PromptLevel, PromptResponse, RenderablePromptHandle, Role, SharedString,
     Stateful, TextRun, Window, canvas, div, prelude::*, px,
 };
-use std::time::Duration;
+use std::{cell::Cell, time::Duration};
 
 pub(crate) const RADIUS: f32 = 16.;
 /// Backdrop blur behind the card, in points.
@@ -356,6 +356,17 @@ pub(crate) fn overlay(
     )
 }
 
+thread_local! {
+    static NO_DEFAULT: Cell<bool> = const { Cell::new(false) };
+}
+/// Runs `ask`, whose prompt gets no default answer: Return chooses nothing.
+pub(crate) fn without_default<R>(ask: impl FnOnce() -> R) -> R {
+    NO_DEFAULT.set(true);
+    let asked = ask();
+    NO_DEFAULT.set(false);
+    asked
+}
+
 /// `cx.set_prompt_builder` target: renders `window.prompt` as a standard
 /// modal rather than a native sheet.
 pub(crate) fn prompt_builder(
@@ -372,6 +383,7 @@ pub(crate) fn prompt_builder(
         message: message.to_owned().into(),
         detail: detail.map(|d| d.to_owned().into()),
         actions: actions.to_vec(),
+        no_default: NO_DEFAULT.get(),
         focus: cx.focus_handle(),
     });
     handle.with_view(view, window, cx)
@@ -382,6 +394,7 @@ pub(crate) struct Prompt {
     message: SharedString,
     detail: Option<SharedString>,
     actions: Vec<PromptButton>,
+    no_default: bool,
     focus: FocusHandle,
 }
 impl EventEmitter<PromptResponse> for Prompt {}
@@ -398,9 +411,10 @@ impl Prompt {
             .position(PromptButton::is_cancel)
             .unwrap_or(self.actions.len().saturating_sub(1))
     }
-    /// Return chooses the first non-cancel answer, as AppKit's default button.
+    /// Return chooses the first non-cancel answer, as AppKit's default button,
+    /// unless asked [`without_default`].
     fn default(&self) -> Option<usize> {
-        self.actions.iter().position(|a| !a.is_cancel())
+        (self.actions.iter().position(|a| !a.is_cancel())).filter(|_| !self.no_default)
     }
     fn destructive(&self, label: &str) -> bool {
         self.level != PromptLevel::Info
@@ -581,6 +595,37 @@ mod tests {
                 )
             })
             .unwrap();
+        visual.run_until_parked();
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        assert_eq!(answer.try_recv(), Ok(Some(0)));
+    }
+
+    #[gpui::test]
+    fn a_prompt_without_a_default_ignores_return(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_prompt_builder(prompt_builder));
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let ask = |window: &mut Window, cx: &mut App| {
+            window.prompt(
+                PromptLevel::Warning,
+                "Continue?",
+                None,
+                &["One", "Two", "Cancel"],
+                cx,
+            )
+        };
+        let mut answer = visual.update(|window, cx| without_default(|| ask(window, cx)));
+        visual.run_until_parked();
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        assert_eq!(answer.try_recv(), Ok(None));
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert_eq!(answer.try_recv(), Ok(Some(2)));
+
+        // The next prompt has its default again.
+        let mut answer = visual.update(ask);
         visual.run_until_parked();
         visual.simulate_keystrokes("enter");
         visual.run_until_parked();
