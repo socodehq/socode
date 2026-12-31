@@ -209,6 +209,11 @@ impl Shell {
         self.sync_git(cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn rail_worktree_invalidations(&self) -> usize {
+        self.rail_worktrees.invalidations
+    }
+
     fn rail_worktree(&self, project: &str, path: &str) -> Option<&RailWorktree> {
         let key = path_key(path);
         self.rail_worktrees

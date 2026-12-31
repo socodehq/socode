@@ -115,9 +115,13 @@ impl Monos {
                             });
                         }
                         Effect::Worktrees => {
-                            let _ = this
-                                .owner
-                                .update(cx, |owner, cx| owner.worktrees_changed_elsewhere(cx));
+                            // `worktrees_changed_elsewhere` refreshes the right panel, which reads `Monos`.
+                            let owner = this.owner.clone();
+                            let app: &mut App = cx;
+                            app.defer(move |cx| {
+                                let _ = owner
+                                    .update(cx, |owner, cx| owner.worktrees_changed_elsewhere(cx));
+                            });
                         }
                         Effect::Start(summary, settings, _prompt, draft, placement) => {
                             let id = summary.id;
@@ -155,8 +159,16 @@ impl Monos {
                             // even if the agent asks to reveal a tab. Only an
                             // explicit split places a new session in the workspace.
                             if placement.is_some() {
-                                let _ = this.owner.update(cx, |owner, cx| {
-                                    owner.app_place_launch(id, placement, true, window, cx)
+                                // `app_place_launch` activates a session, which closes `Monos`.
+                                let owner = this.owner.clone();
+                                let handle = window.window_handle();
+                                let app: &mut App = cx;
+                                app.defer(move |cx| {
+                                    let _ = handle.update(cx, |_, window, cx| {
+                                        let _ = owner.update(cx, |owner, cx| {
+                                            owner.app_place_launch(id, placement, true, window, cx)
+                                        });
+                                    });
                                 });
                             }
                         }
@@ -730,7 +742,7 @@ impl Monos {
                 }
             }
             // The same shell paths as the user's own Merge and Delete, so the rail and
-            // the chats follow; answered after this update, never inside it.
+            // the chats follow; run and answered after this update, never inside it.
             "worktrees.merge" | "worktrees.delete" => {
                 let monos = cx.entity().downgrade();
                 let reply: crate::shell::AppReply = Box::new(move |_, result, cx| {
@@ -738,18 +750,25 @@ impl Monos {
                         let _ = monos.update(cx, |monos, cx| monos.finish_call(call, result, cx));
                     });
                 });
-                let _ = self.owner.update(cx, |shell, cx| {
-                    shell.app_worktree_action(
-                        crate::shell::WorktreeCall {
-                            action,
-                            project,
-                            input,
-                            caller: None,
-                        },
-                        reply,
-                        window,
-                        cx,
-                    )
+                let owner = self.owner.clone();
+                let handle = window.window_handle();
+                let app: &mut App = cx;
+                app.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = owner.update(cx, |shell, cx| {
+                            shell.app_worktree_action(
+                                crate::shell::WorktreeCall {
+                                    action,
+                                    project,
+                                    input,
+                                    caller: None,
+                                },
+                                reply,
+                                window,
+                                cx,
+                            )
+                        });
+                    });
                 });
                 return;
             }

@@ -2261,3 +2261,186 @@ fn options_menu_opens_mono_settings(cx: &mut TestAppContext) {
     });
     assert!(visual.debug_bounds("mono-settings-dialog").is_some());
 }
+
+fn init_git_repo(s: &Setup) -> PathBuf {
+    let project = PathBuf::from(&s.project);
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    std::fs::write(project.join("README.md"), "Fixture\n").unwrap();
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Mono Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "Fixture",
+    ]);
+    let workspaces = std::env::temp_dir().join(format!("native-monos-wt-{}", mono::new_id()));
+    socode_core::worktree::meta::save_prefs(
+        &locked(&s.store).unwrap(),
+        &socode_core::worktree::Prefs {
+            root: Some(workspaces.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    workspaces
+}
+
+fn assert_mono_active(s: &Setup, cx: &mut TestAppContext) {
+    s.window
+        .update(cx, |shell, _, cx| {
+            let pane_active = shell
+                .workspace
+                .active
+                .is_some_and(|pane| shell.workspace.mono_panes.contains_key(&pane));
+            assert!(pane_active, "the Mono pane must be active");
+            assert!(
+                s.manager.read(cx).active.is_some(),
+                "the Mono manager must have an active Mono"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn mono_worktrees_create_refreshes_shell_while_mono_pane_is_active(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let workspaces = init_git_repo(&s);
+    assert_mono_active(&s, cx);
+    let before = s
+        .window
+        .update(cx, |shell, _, _| shell.rail_worktree_invalidations())
+        .unwrap();
+    let tree = call(
+        &s,
+        "create-feature",
+        "worktrees.create",
+        json!({"branch":"feature","base":"HEAD"}),
+        cx,
+    )
+    .try_recv()
+    .expect("worktrees.create must reply")
+    .unwrap();
+    let path = tree["path"].as_str().unwrap();
+    assert_eq!(tree["branch"], "feature");
+    assert!(std::path::Path::new(path).join("README.md").is_file());
+    assert!(std::path::Path::new(path).starts_with(workspaces.canonicalize().unwrap()));
+    let after = s
+        .window
+        .update(cx, |shell, _, _| shell.rail_worktree_invalidations())
+        .unwrap();
+    assert!(
+        after > before,
+        "worktrees.create must invalidate rail worktree lists"
+    );
+}
+
+#[gpui::test]
+fn mono_sessions_start_with_placement_opens_beside_target_while_mono_pane_is_active(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let beside = s
+        .window
+        .update(cx, |shell, _, _| {
+            let id = blank_session(shell);
+            assert!(shell.workspace.tab_of(id).is_some());
+            id
+        })
+        .unwrap();
+    assert_mono_active(&s, cx);
+    let started = call(
+        &s,
+        "start-split",
+        "sessions.start",
+        json!({
+            "prompt": "Draft split",
+            "draft": true,
+            "placement": "right",
+            "besideSessionId": beside,
+        }),
+        cx,
+    )
+    .try_recv()
+    .expect("sessions.start must reply")
+    .unwrap();
+    let child = started["sessionId"].as_i64().unwrap();
+    s.window
+        .update(cx, |shell, _, _| {
+            assert!(
+                shell.workspace.tab_of(child).is_some(),
+                "placed session must be in the workspace"
+            );
+            assert_eq!(
+                shell.workspace.tab_of(child),
+                shell.workspace.tab_of(beside),
+                "placed session must share the tab with besideSessionId"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn mono_worktrees_delete_refusal_replies_while_mono_pane_is_active(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let _workspaces = init_git_repo(&s);
+    let tree = socode_core::worktree_callers::named(
+        std::path::Path::new(&s.project),
+        "busy-wt",
+        Some("HEAD"),
+        false,
+        socode_core::worktree::CreatedBy::Api,
+        &s.store,
+    )
+    .unwrap();
+    let wt_path = tree.path;
+    let child = locked(&s.store)
+        .unwrap()
+        .create("codex", &s.project)
+        .unwrap();
+    let settings = Settings {
+        worktree_cwd: Some(wt_path.clone()),
+        ..Default::default()
+    };
+    s.window
+        .update(cx, |shell, _, cx| {
+            shell.mono_install_app(child.clone(), settings, true, cx);
+            shell
+                .mono_ensure_session(child.id, cx)
+                .unwrap()
+                .update(cx, |v, _| {
+                    v.busy = true;
+                });
+        })
+        .unwrap();
+    assert_mono_active(&s, cx);
+    let error = call(
+        &s,
+        "delete-busy-wt",
+        "worktrees.delete",
+        json!({"path": wt_path}),
+        cx,
+    )
+    .try_recv()
+    .expect("worktrees.delete must reply")
+    .unwrap_err();
+    assert_eq!(
+        error,
+        "Stop the running sessions using this worktree first."
+    );
+    assert!(std::path::Path::new(&wt_path).is_dir());
+}
