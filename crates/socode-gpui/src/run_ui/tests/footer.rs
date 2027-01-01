@@ -191,6 +191,17 @@ impl Fixture {
             .unwrap()
     }
 
+    /// Waits until the rows of the open Actions menu are as `done` wants.
+    pub(super) fn wait_for_open_menu(&mut self, what: &str, done: impl Fn(&[String]) -> bool) {
+        let window = self.window;
+        self.wait(what, |visual| {
+            let items = window
+                .update(visual, |shell, _, cx| shell.actions_menu_items(cx))
+                .unwrap();
+            items.is_some_and(|items| done(&shape(&items)))
+        });
+    }
+
     /// The screen bounds of the open Actions menu card.
     pub(super) fn open_menu_surface(&mut self) -> Option<gpui::Bounds<gpui::Pixels>> {
         (self.window)
@@ -408,6 +419,9 @@ fn a_built_in_task_is_debugged_from_its_rows_button(cx: &mut TestAppContext) {
     let info = fx.runs().remove(0);
     assert_eq!(info.label, "Run module pkg.tool");
     assert_eq!(info.spawn.args, ["-m", "pkg.tool"]);
+    // Once it ends its row moves to Ended; ending under the open menu would
+    // slide the rows away from the pointer.
+    fx.wait_for_end(info.id);
 
     // The row's buttons show under the pointer; Debug hands it over.
     let row = "go:builtin:python:file:pkg/tool.py";
@@ -1122,6 +1136,13 @@ fn stopping_runs_keeps_the_menu_open_shows_stopping_and_moves_them_to_ended(
             .unwrap(),
         "focus must stay in the menu after Stop"
     );
+
+    // The first run moves to Ended, which slides the second one up. Aim at the
+    // second only then, or its button is gone from where it was.
+    fx.wait_for_open_menu("the first run to move to Ended", |rows| {
+        let ended = rows.iter().position(|row| row == "[Ended]");
+        ended.is_some_and(|at| rows[at..].iter().any(|row| row.starts_with("First > ")))
+    });
 
     // Stop the second run from the SAME open menu without clicking footer-action-menu again.
     fx.press_open(

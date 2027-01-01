@@ -19,9 +19,6 @@ concurrency:
 env:
   MANIFEST: crates/socode-gpui/Cargo.toml
   PACKAGES: -p socode-core -p socode-plugins -p socode-catalog -p socode-cef -p socode-gpui
-  # The app's own crate is most of the build, and optimizing it took most of
-  # the job. Its dependencies stay optimized, as in the native-dev profile.
-  UNOPTIMIZED: profile.native-dev.package.socode-gpui.opt-level=0
   # Outside the target directory, whose loose files the cache leaves out.
   CEF_PATH: /Users/runner/cef-sdk
 
@@ -59,5 +56,5 @@ jobs:
       - uses: taiki-e/install-action@nextest
       # Each test in its own process: tests share process-wide services (the
       # run registry), so in one process one test's leftovers wake the next.
-      - run: cargo nextest run --manifest-path "$MANIFEST" --locked $PACKAGES --cargo-profile native-dev --config "$UNOPTIMIZED"
-      - run: cargo build --manifest-path "$MANIFEST" --locked -p socode-gpui -p socode-cef -p socode-core --bin socode-gpui --bin socode-cef-helper --bin socode-pty-exec --profile native-dev --config "$UNOPTIMIZED"
+      - run: cargo nextest run --manifest-path "$MANIFEST" --locked $PACKAGES --cargo-profile native-dev
+      - run: cargo build --manifest-path "$MANIFEST" --locked -p socode-gpui -p socode-cef -p socode-core --bin socode-gpui --bin socode-cef-helper --bin socode-pty-exec --profile native-dev
