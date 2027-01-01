@@ -17,10 +17,14 @@ pub(super) enum ProjectRailRow {
         grouped: bool,
     },
     // Tree view only; see project_rail_tree.rs. `last` marks a project's final
-    // child, which carries the gap before the next project.
+    // child, which carries the gap before the next project. `depth` is how
+    // many sessions it sits under, each started by the one above, and
+    // `children` are all the sessions below it, listed unless folded.
     Session {
         project: String,
         id: i64,
+        depth: usize,
+        children: Vec<i64>,
         last: bool,
     },
     Terminal {
@@ -51,6 +55,8 @@ pub(super) enum ProjectRailRow {
     WorktreeSession {
         project: String,
         id: i64,
+        depth: usize,
+        children: Vec<i64>,
         last: bool,
     },
     /// A folder of the project's sessions (chats.rs), `sessions` of them
@@ -73,12 +79,14 @@ pub(super) enum ProjectRailRow {
         last: bool,
     },
     /// A running subagent under the session that spawned it, while that
-    /// session's child list is open. `nested` follows a worktree session.
+    /// session's child list is open. `nested` follows a worktree session,
+    /// `depth` is that session's.
     Subagent {
         project: String,
         session: i64,
         id: String,
         nested: bool,
+        depth: usize,
         last: bool,
     },
     Gap,
@@ -327,14 +335,14 @@ impl Shell {
             let mut sessions = 0;
             for row in self.project_rail_children(project, cx) {
                 match row {
-                    ProjectRailRow::Session { id, .. } => {
+                    ProjectRailRow::Session { id, depth, .. } => {
                         sessions += 1;
                         let meta = self.session_metadata(id, cx);
                         let provider = socode_core::provider::Kind::from_id(&meta.summary.provider);
                         items.push(
                             MenuAction::new(format!("rail-session:{id}"), meta.display_title())
                                 .image(provider.id())
-                                .indent(16.)
+                                .indent(16. + super::project_rail_tree::child_indent(depth))
                                 .checked(self.workspace.active == Some(id))
                                 .into(),
                         );

@@ -4,9 +4,11 @@
 //! (or a right click) opens its own actions: checkout, branch from it, merge,
 //! rebase, star, rename, delete. A click on a branch checks it out, or, with
 //! the "Clicking a branch" preference on "actions", opens those actions too
-//! (Checkout first). The list is virtualized, and rows are rebuilt only when
-//! the data, the search or a fold changes, so hundreds of branches stay light.
-use crate::{input, popover, theme::*};
+//! (Checkout first). A search keeps the trees, with only the branches it finds
+//! (`word_match`), and selects the best one. The list is virtualized, and rows
+//! are rebuilt only when the data, the search or a fold changes, so hundreds of
+//! branches stay light.
+use crate::{everywhere::highlighted, input, popover, theme::*};
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     MouseButton, Pixels, Point, Role, ScrollStrategy, SharedString, Subscription,
@@ -18,11 +20,11 @@ use socode_core::{
 };
 use std::{
     collections::HashSet,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
 const ROW: f32 = 28.;
-const RESULT_CAP: usize = 300;
 const BLUE: u32 = 0x60a5fa;
 const STAR: u32 = 0xfbbf24;
 
@@ -200,7 +202,7 @@ impl Node {
         branches: &[BranchRow],
         scope: &str,
         depth: usize,
-        expanded: &HashSet<String>,
+        is_open: &dyn Fn(&str) -> bool,
         out: &mut Vec<Row>,
     ) {
         self.dirs.sort_by_key(|d| d.0.to_lowercase());
@@ -208,7 +210,7 @@ impl Node {
             .sort_by_key(|&ix| branches[ix].name.to_lowercase());
         for (name, dir) in &mut self.dirs {
             let key = format!("{scope}/{name}");
-            let open = expanded.contains(&key);
+            let open = is_open(&key);
             out.push(Row::Folder {
                 key: key.clone(),
                 name: name.clone(),
@@ -216,7 +218,7 @@ impl Node {
                 open,
             });
             if open {
-                dir.flatten(branches, &key, depth + 1, expanded, out);
+                dir.flatten(branches, &key, depth + 1, is_open, out);
             }
         }
         for &ix in &self.leaves {
@@ -235,6 +237,8 @@ pub(crate) struct BranchPopup {
     info: Option<BranchInfo>,
     search: Entity<input::Input>,
     expanded: HashSet<String>,
+    /// What was folded during this search, which starts with everything open.
+    folded: HashSet<String>,
     rows: Vec<Row>,
     /// The search the rows were built for.
     built_for: String,
@@ -275,10 +279,14 @@ impl BranchPopup {
             cx.subscribe(&search, |this, _, _: &input::Changed, cx| {
                 // Coming back from a branch's actions puts the search back
                 // as it was: the rows and the selection are already right.
-                if !matches!(this.mode, Mode::List) || this.query(cx) != this.built_for {
+                if !matches!(this.mode, Mode::List) {
                     this.active = 0;
+                    cx.notify();
+                } else if this.query(cx) != this.built_for {
+                    this.folded.clear();
+                    this.rebuild(cx);
+                    this.select_match();
                 }
-                this.rebuild(cx);
             }),
             cx.subscribe(&search, |this, _, _: &input::Submitted, cx| this.submit(cx)),
         ];
@@ -294,6 +302,9 @@ impl BranchPopup {
                     Err(error) => this.error = Some(error),
                 }
                 this.rebuild(cx);
+                if matches!(this.mode, Mode::List) && !this.built_for.is_empty() {
+                    this.select_match();
+                }
             });
         })
         .detach();
@@ -305,6 +316,7 @@ impl BranchPopup {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+            folded: HashSet::new(),
             rows: vec![],
             built_for: String::new(),
             scroll: UniformListScrollHandle::new(),
@@ -331,7 +343,8 @@ impl BranchPopup {
     }
 
     /// Rows for the list mode: actions, then the trees — or, while searching,
-    /// matching actions and branches flat.
+    /// the matching actions, then the trees of the matching branches. Current
+    /// and Recent only repeat Local's, so a search leaves them out.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.mode, Mode::List) {
             cx.notify();
@@ -372,7 +385,20 @@ impl BranchPopup {
         if !rows.is_empty() {
             rows.push(Row::Rule);
         }
-        if query.is_empty() {
+        let searching = !query.is_empty();
+        let found: Vec<bool> = info
+            .branches
+            .iter()
+            .map(|b| !searching || word_match(&query, &Target::of(b).full()).is_some())
+            .collect();
+        let is_open = |key: &str| {
+            if searching {
+                !self.folded.contains(key)
+            } else {
+                self.expanded.contains(key)
+            }
+        };
+        if !searching {
             // None on a detached HEAD or before the first commit.
             let current = info.current.as_ref().and_then(|name| {
                 info.branches
@@ -380,7 +406,7 @@ impl BranchPopup {
                     .position(|b| b.remote.is_none() && &b.name == name)
             });
             if let Some(ix) = current {
-                let open = self.expanded.contains("sec:current");
+                let open = is_open("sec:current");
                 rows.push(Row::Section {
                     key: "sec:current",
                     title: "Current",
@@ -394,23 +420,26 @@ impl BranchPopup {
                     });
                 }
             }
-            let starred = starred_order(&info.branches);
-            if !starred.is_empty() {
-                let open = self.expanded.contains("sec:starred");
-                rows.push(Row::Section {
-                    key: "sec:starred",
-                    title: "Starred",
-                    open,
-                });
-                if open {
-                    rows.extend(starred.into_iter().map(|ix| Row::Branch {
-                        ix,
-                        depth: 0,
-                        label: Target::of(&info.branches[ix]).full(),
-                    }));
-                }
+        }
+        let mut starred = starred_order(&info.branches);
+        starred.retain(|&ix| found[ix]);
+        if !starred.is_empty() {
+            let open = is_open("sec:starred");
+            rows.push(Row::Section {
+                key: "sec:starred",
+                title: "Starred",
+                open,
+            });
+            if open {
+                rows.extend(starred.into_iter().map(|ix| Row::Branch {
+                    ix,
+                    depth: 0,
+                    label: Target::of(&info.branches[ix]).full(),
+                }));
             }
-            let open = self.expanded.contains("sec:recent");
+        }
+        if !searching {
+            let open = is_open("sec:recent");
             let recent: Vec<usize> = info
                 .recent
                 .iter()
@@ -435,7 +464,13 @@ impl BranchPopup {
                     }));
                 }
             }
-            let open = self.expanded.contains("sec:local");
+        }
+        let any = |remote: bool| {
+            let mut all = info.branches.iter().zip(&found);
+            all.any(|(b, &found)| found && b.remote.is_some() == remote)
+        };
+        if !searching || any(false) {
+            let open = is_open("sec:local");
             rows.push(Row::Section {
                 key: "sec:local",
                 title: "Local",
@@ -444,13 +479,15 @@ impl BranchPopup {
             if open {
                 let mut tree = Node::default();
                 for (ix, branch) in info.branches.iter().enumerate() {
-                    if branch.remote.is_none() {
+                    if found[ix] && branch.remote.is_none() {
                         tree.insert(&branch.name.split('/').collect::<Vec<_>>(), ix);
                     }
                 }
-                tree.flatten(&info.branches, "local", 0, &self.expanded, &mut rows);
+                tree.flatten(&info.branches, "local", 0, &is_open, &mut rows);
             }
-            let open = self.expanded.contains("sec:remote");
+        }
+        if !searching || any(true) {
+            let open = is_open("sec:remote");
             rows.push(Row::Section {
                 key: "sec:remote",
                 title: "Remote",
@@ -460,13 +497,14 @@ impl BranchPopup {
                 let mut remotes: Vec<&str> = info
                     .branches
                     .iter()
-                    .filter_map(|b| b.remote.as_deref())
+                    .zip(&found)
+                    .filter_map(|(b, &found)| b.remote.as_deref().filter(|_| found))
                     .collect();
                 remotes.sort_unstable();
                 remotes.dedup();
                 for remote in remotes {
                     let key = format!("remote/{remote}");
-                    let open = self.expanded.contains(&key);
+                    let open = is_open(&key);
                     rows.push(Row::Folder {
                         key: key.clone(),
                         name: remote.to_owned(),
@@ -476,34 +514,55 @@ impl BranchPopup {
                     if open {
                         let mut tree = Node::default();
                         for (ix, branch) in info.branches.iter().enumerate() {
-                            if branch.remote.as_deref() == Some(remote) {
+                            if found[ix] && branch.remote.as_deref() == Some(remote) {
                                 tree.insert(&branch.name.split('/').collect::<Vec<_>>(), ix);
                             }
                         }
-                        tree.flatten(&info.branches, &key, 1, &self.expanded, &mut rows);
+                        tree.flatten(&info.branches, &key, 1, &is_open, &mut rows);
                     }
                 }
             }
-        } else {
-            let found = search_order(&info.branches, &query);
-            let shown = found.len();
-            rows.extend(found.into_iter().map(|ix| Row::Branch {
-                ix,
-                depth: 0,
-                label: Target::of(&info.branches[ix]).full(),
-            }));
-            if shown == 0 && rows.is_empty() {
-                rows.push(Row::Note("No matches".into()));
-            }
+        }
+        if rows.is_empty() {
+            rows.push(Row::Note("No matches".into()));
         }
         self.rows = rows;
         self.active = self.active.min(self.rows.len().saturating_sub(1));
         cx.notify();
     }
 
+    /// Selects what Enter is for after a new search: an action it names, else
+    /// the branch it fits best.
+    fn select_match(&mut self) {
+        let mut best = None;
+        if let (Some(info), Some(Row::Section { .. })) = (&self.info, self.rows.first()) {
+            let rows = self.rows.iter().enumerate();
+            best = rows
+                .filter_map(|(at, row)| {
+                    let Row::Branch { ix, .. } = row else {
+                        return None;
+                    };
+                    let branch = &info.branches[*ix];
+                    let full = Target::of(branch).full();
+                    let (cost, _) = word_match(&self.built_for, &full)?;
+                    let order = (cost, !branch.starred, branch.remote.is_some(), full.len());
+                    Some((order, at))
+                })
+                .min();
+        }
+        self.active = best.map_or(0, |(_, at)| at);
+        self.scroll
+            .scroll_to_item(self.active, ScrollStrategy::Center);
+    }
+
     fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
-        if !self.expanded.remove(key) {
-            self.expanded.insert(key.to_owned());
+        let keys = if self.built_for.is_empty() {
+            &mut self.expanded
+        } else {
+            &mut self.folded
+        };
+        if !keys.remove(key) {
+            keys.insert(key.to_owned());
         }
         self.rebuild(cx);
     }
@@ -514,6 +573,10 @@ impl BranchPopup {
             .active
             .saturating_add_signed(delta)
             .min(count.saturating_sub(1));
+        if matches!(self.mode, Mode::List) {
+            self.scroll
+                .scroll_to_item(self.active, ScrollStrategy::Nearest);
+        }
         cx.notify();
     }
     fn visible_len(&self) -> usize {
@@ -1024,6 +1087,16 @@ impl BranchPopup {
                 };
                 let upstream =
                     shown_upstream(&branch.name, branch.upstream.as_deref()).map(str::to_owned);
+                // The label is the end of the full name the search looked at.
+                let full = Target::of(branch).full();
+                let cut = full.len() - label.len();
+                let marks: Vec<Range<usize>> = word_match(&self.built_for, &full)
+                    .map(|(_, ranges)| ranges)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|r| r.end > cut)
+                    .map(|r| r.start.max(cut) - cut..r.end - cut)
+                    .collect();
                 let behind = branch.behind;
                 let ahead = branch.ahead;
                 wrap(
@@ -1055,7 +1128,7 @@ impl BranchPopup {
                                 .min_w_0()
                                 .truncate()
                                 .when(is_current, |d| d.font_weight(FontWeight::SEMIBOLD))
-                                .child(label),
+                                .child(highlighted(label.into(), &marks, false)),
                         )
                         .when(behind > 0, |d| {
                             d.child(
@@ -1243,19 +1316,67 @@ fn starred_order(branches: &[BranchRow]) -> Vec<usize> {
     order
 }
 
-/// Matches for a lowercase `query`: starred first, then local before remote.
-fn search_order(branches: &[BranchRow], query: &str) -> Vec<usize> {
-    let mut found: Vec<usize> = (0..branches.len())
-        .filter(|&ix| {
-            Target::of(&branches[ix])
-                .full()
-                .to_lowercase()
-                .contains(query)
-        })
+/// Finds a lowercase `query` in `name` the way IntelliJ's search does: its
+/// letters in order, where a skip may only land on the start of a word, so
+/// `cvegroup` finds `cve_123_group`. Answers the cost (skips, then a first
+/// letter inside a word; lower is better) and the byte ranges to highlight.
+fn word_match(query: &str, name: &str) -> Option<(usize, Vec<Range<usize>>)> {
+    let query: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).collect();
+    let chars: Vec<(usize, char, char)> = name
+        .char_indices()
+        .flat_map(|(at, ch)| ch.to_lowercase().map(move |lower| (at, ch, lower)))
         .collect();
-    found.sort_by_key(|&ix| (!branches[ix].starred, branches[ix].remote.is_some()));
-    found.truncate(RESULT_CAP);
-    found
+    let starts_word = |c: usize| {
+        let ch = chars[c].1;
+        c == 0 || !ch.is_alphanumeric() || {
+            let before = chars[c - 1].1;
+            !before.is_alphanumeric()
+                || (ch.is_uppercase() && !before.is_uppercase())
+                || ch.is_numeric() != before.is_numeric()
+        }
+    };
+    // From the last letter back: for each place of letter `q`, the lowest cost
+    // of the letters after it and where the next one goes.
+    let mut places: Vec<Vec<Option<(usize, usize)>>> = vec![];
+    for (q, &letter) in query.iter().enumerate().rev() {
+        let after = places.last();
+        let mut skip: Option<(usize, usize)> = None;
+        let mut row = vec![None; chars.len()];
+        for c in (0..chars.len()).rev() {
+            if chars[c].2 == letter {
+                row[c] = if q + 1 == query.len() {
+                    Some((0, c))
+                } else {
+                    let next = after.and_then(|row| *row.get(c + 1)?);
+                    next.map(|(cost, _)| (cost, c + 1))
+                        .into_iter()
+                        .chain(skip)
+                        .min()
+                };
+            }
+            if let Some((cost, _)) = after.and_then(|row| row[c])
+                && starts_word(c)
+            {
+                skip = skip.into_iter().chain([(cost + 2, c)]).min();
+            }
+        }
+        places.push(row);
+    }
+    let first = places.last()?.iter().enumerate();
+    let (cost, mut at) = first
+        .filter_map(|(c, place)| Some((place.as_ref()?.0 + usize::from(!starts_word(c)), c)))
+        .min()?;
+    let mut ranges: Vec<Range<usize>> = vec![];
+    for row in places.iter().rev() {
+        let (start, ch, _) = chars[at];
+        let end = start + ch.len_utf8();
+        match ranges.last_mut() {
+            Some(last) if last.end >= start => last.end = end,
+            _ => ranges.push(start..end),
+        }
+        at = row[at]?.1;
+    }
+    Some((cost, ranges))
 }
 
 /// The second click of a double click. The actions replace the list under
@@ -1472,9 +1593,8 @@ mod tests {
         for (ix, branch) in branches.iter().enumerate() {
             tree.insert(&branch.name.split('/').collect::<Vec<_>>(), ix);
         }
-        let expanded: HashSet<String> = ["local/AK".to_string()].into();
         let mut rows = vec![];
-        tree.flatten(&branches, "local", 0, &expanded, &mut rows);
+        tree.flatten(&branches, "local", 0, &|key| key == "local/AK", &mut rows);
         let shape: Vec<String> = rows
             .iter()
             .map(|r| match r {
@@ -1628,7 +1748,7 @@ mod tests {
     }
 
     #[test]
-    fn starred_branches_lead_their_section_and_a_search() {
+    fn starred_branches_go_local_first_then_by_name() {
         let star = |name: &str, remote: Option<&str>| BranchRow {
             starred: true,
             ..row(name, remote)
@@ -1650,11 +1770,163 @@ mod tests {
             names(starred_order(&branches)),
             ["Feature/c", "main", "origin/zeta"]
         );
+    }
+
+    /// The parts of `name` a search highlights.
+    fn marked<'a>(query: &str, name: &'a str) -> Option<Vec<&'a str>> {
+        let (_, ranges) = word_match(query, name)?;
+        Some(ranges.into_iter().map(|r| &name[r]).collect())
+    }
+
+    #[test]
+    fn a_search_skips_to_the_starts_of_words() {
+        for (query, name, parts) in [
+            ("cvegroup", "cve_123456_group", &["cve", "group"][..]),
+            (
+                "releaseapi",
+                "RELEASE/billing-service-api",
+                &["RELEASE", "api"],
+            ),
+            ("release api", "RELEASE/new-api", &["RELEASE", "api"]),
+            ("origin/top", "origin/topic", &["origin/top"]),
+            ("cve12", "cve-2024-12", &["cve", "12"]),
+            ("fixbar", "fixFooBar", &["fix", "Bar"]),
+            // Inside a word too, as long as nothing is skipped.
+            ("eatur", "my-feature", &["eatur"]),
+            // A word's start wins over an earlier place inside one.
+            ("main", "domain/main", &["main"]),
+            ("ş", "aŞ-b", &["Ş"]),
+        ] {
+            assert_eq!(marked(query, name).as_deref(), Some(parts), "{query}");
+        }
+        assert_eq!(word_match("main", "domain/main").unwrap().1[0].start, 7);
+        for (query, name) in [
+            ("main", "merge-again"),
+            ("groupcve", "cve_1_group"),
+            ("nothing", "main"),
+            ("", "main"),
+        ] {
+            assert_eq!(marked(query, name), None, "{query}");
+        }
+        let cost = |name| word_match("api", name).unwrap().0;
+        assert!(cost("new-api") < cost("rapid"));
+        assert!(cost("rapid") < cost("a/p/i"));
+        // Many ways to fail, still one pass over the table.
+        assert_eq!(marked(&("a".repeat(60) + "b"), &"a-".repeat(120)), None);
+    }
+
+    /// The list as text: `[Section]`, `folder/` and branch labels, indented.
+    fn outline(
+        window: gpui::WindowHandle<BranchPopup>,
+        cx: &mut gpui::TestAppContext,
+    ) -> Vec<String> {
+        window
+            .read_with(cx, |popup, _| {
+                let rows = popup.rows.iter();
+                rows.map(|r| match r {
+                    Row::Section { title, .. } => format!("[{title}]"),
+                    Row::Folder { name, depth, .. } => format!("{}{name}/", " ".repeat(*depth)),
+                    Row::Branch { label, depth, .. } => format!("{}{label}", " ".repeat(*depth)),
+                    Row::Action { label, .. } => (*label).to_owned(),
+                    Row::Rule => "-".into(),
+                    Row::Note(text) => text.clone(),
+                })
+                .collect()
+            })
+            .unwrap()
+    }
+
+    #[gpui::test]
+    fn a_search_keeps_the_trees_and_selects_the_best_branch(cx: &mut gpui::TestAppContext) {
+        let (root, window) = popup_on_two_branches(Default::default(), cx);
+        let before = outline(window, cx);
+        press(window, "f x", cx);
         assert_eq!(
-            names(search_order(&branches, "feature")),
-            ["Feature/c", "feature/a", "origin/feature/b"]
+            outline(window, cx),
+            [
+                "[Local]", "feat/", " x", "[Remote]", "origin/", " feat/", "  x"
+            ]
         );
-        assert!(search_order(&branches, "nothing").is_empty());
+        assert_eq!(active(window, cx), 2, "the local branch, not its section");
+
+        // A fold made in a search ends with it, and leaves the list's own.
+        point_at(window, 1, cx);
+        press(window, "enter", cx);
+        assert_eq!(
+            outline(window, cx),
+            ["[Local]", "feat/", "[Remote]", "origin/", " feat/", "  x"]
+        );
+        press(window, "backspace", cx);
+        assert!(outline(window, cx).contains(&" x".to_owned()));
+        press(window, "backspace", cx);
+        assert_eq!(outline(window, cx), before);
+        assert_eq!(active(window, cx), 0);
+
+        // An action the search names stays first.
+        press(window, "p u s h", cx);
+        assert_eq!(outline(window, cx)[0], "Push…");
+        assert_eq!(active(window, cx), 0);
+        press(window, "backspace backspace backspace backspace q q", cx);
+        assert_eq!(outline(window, cx), ["No matches"]);
+
+        press(window, "backspace backspace f x enter", cx);
+        assert_eq!(head(&root), "feat/x");
+    }
+
+    #[gpui::test]
+    fn a_search_leads_with_the_starred_branches(cx: &mut gpui::TestAppContext) {
+        let (_root, window) = popup_on_two_branches(Default::default(), cx);
+        window
+            .update(cx, |popup, _, _| {
+                let branches = &mut popup.info.as_mut().unwrap().branches;
+                let topic = |b: &&mut BranchRow| b.name == "topic" && b.remote.is_some();
+                branches.iter_mut().find(topic).unwrap().starred = true;
+            })
+            .unwrap();
+        press(window, "t o p", cx);
+        assert_eq!(
+            outline(window, cx),
+            [
+                "[Starred]",
+                "origin/topic",
+                "[Local]",
+                "topic",
+                "[Remote]",
+                "origin/",
+                " topic"
+            ]
+        );
+        assert_eq!(active(window, cx), 1);
+    }
+
+    #[gpui::test]
+    fn the_selection_stays_in_view(cx: &mut gpui::TestAppContext) {
+        let (_root, window) = popup_on_two_branches(Default::default(), cx);
+        window
+            .update(cx, |popup, _, cx| {
+                let info = popup.info.as_mut().unwrap();
+                info.branches
+                    .extend((0..200).map(|n| row(&format!("b{n:03}"), None)));
+                info.branches.push(row("zz-b", None));
+                popup.rebuild(cx);
+            })
+            .unwrap();
+        let drawn = |cx: &mut gpui::TestAppContext| {
+            let at = active(window, cx);
+            let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            visual.run_until_parked();
+            visual
+                .debug_bounds(Box::leak(format!("branch-row-{at}").into_boxed_str()))
+                .is_some()
+        };
+        press(window, "b", cx);
+        assert!(drawn(cx), "the best match");
+        press(window, &"down ".repeat(60), cx);
+        assert!(active(window, cx) > 50);
+        assert!(drawn(cx), "after the arrow keys");
+        press(window, "backspace", cx);
+        assert_eq!(active(window, cx), 0);
+        assert!(drawn(cx), "the top again");
     }
 
     #[test]
@@ -2045,7 +2317,8 @@ mod tests {
                 .detach()
             })
             .unwrap();
-        for (at, name) in [(local, "topic"), (local + 1, "origin/topic")] {
+        // Remote's section and origin's folder are in between.
+        for (at, name) in [(local, "topic"), (local + 3, "origin/topic")] {
             window
                 .update(cx, |popup, _, cx| {
                     popup.open_branch(branch_at(popup, at), cx);
@@ -2065,11 +2338,11 @@ mod tests {
         for prefs in [Default::default(), actions_on_click()] {
             let (root, window) = popup_on_two_branches(prefs, cx);
             press(window, "t o p", cx);
-            let remote = row_of(window, "topic", cx) + 1;
+            // Past Remote's section and origin's folder.
+            let remote = row_of(window, "topic", cx) + 3;
             assert_eq!(text(window, cx), "top");
             window
                 .update(cx, |popup, _, cx| {
-                    assert_eq!(popup.rows.len(), 2, "topic and origin/topic");
                     popup.active = remote;
                     popup.open_branch(branch_at(popup, remote), cx);
                 })
@@ -2199,10 +2472,10 @@ mod tests {
     fn a_remote_branch_opens_its_actions_too(cx: &mut gpui::TestAppContext) {
         let (root, window) = popup_on_two_branches(actions_on_click(), cx);
         press(window, "o r i g i n / t o p", cx);
-        window
-            .read_with(cx, |popup, _| assert_eq!(popup.rows.len(), 1))
-            .unwrap();
-        click_row(window, 0, gpui::Modifiers::none(), cx);
+        assert_eq!(outline(window, cx), ["[Remote]", "origin/", " topic"]);
+        click_row(window, 2, gpui::Modifiers::none(), cx);
+        // The pointer now rests on another action, which that selects.
+        point_at(window, 0, cx);
         assert_eq!(
             open_actions(window, cx),
             Some(("origin/topic".to_owned(), "checkout", true))

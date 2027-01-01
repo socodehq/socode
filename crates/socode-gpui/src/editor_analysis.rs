@@ -367,19 +367,31 @@ pub(crate) fn analyze(
     source: &str,
     original: Option<&str>,
 ) -> Result<Analysis, String> {
-    let runtime = Runtime::new().map_err(|e| e.to_string())?;
-    runtime.set_memory_limit(64 * 1024 * 1024);
-    runtime.set_max_stack_size(2 * 1024 * 1024);
-    // A headless worker must finish parsing the whole document. A fixed two
-    // seconds interrupts large TSX files (and their diff baseline) before the
-    // complete tree can be published. Keep small requests short and all work
-    // bounded, while allowing about one second per 64 KiB of actual input.
+    analyze_within(time_budget(source, original), path, source, original)
+}
+
+// A headless worker must finish parsing the whole document. A fixed two
+// seconds interrupts large TSX files (and their diff baseline) before the
+// complete tree can be published. Keep small requests short and all work
+// bounded, while allowing about one second per 64 KiB of actual input.
+fn time_budget(source: &str, original: Option<&str>) -> Duration {
     let bytes = source.len().saturating_add(
         original
             .filter(|original| *original != source)
             .map_or(0, str::len),
     );
-    let budget = Duration::from_secs(bytes.div_ceil(64 * 1024).clamp(2, 30) as u64);
+    Duration::from_secs(bytes.div_ceil(64 * 1024).clamp(2, 30) as u64)
+}
+
+fn analyze_within(
+    budget: Duration,
+    path: &str,
+    source: &str,
+    original: Option<&str>,
+) -> Result<Analysis, String> {
+    let runtime = Runtime::new().map_err(|e| e.to_string())?;
+    runtime.set_memory_limit(64 * 1024 * 1024);
+    runtime.set_max_stack_size(2 * 1024 * 1024);
     let deadline = Instant::now() + budget;
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
     let context = Context::full(&runtime).map_err(|e| e.to_string())?;
@@ -562,7 +574,16 @@ mod parity_tests {
             .join("\n");
         let source = source.as_str();
         let original = format!("{source}\nexport const previousHighlightTail = \"tail\";\n");
-        let analysis = analyze("App.tsx", source, Some(&original)).unwrap();
+        // The budget grows with the file, both versions counted.
+        let budget = time_budget(source, Some(&original));
+        assert!(
+            budget >= Duration::from_secs(15),
+            "only {budget:?} for a large file"
+        );
+        // A busy CI machine needs several times what a desktop does (about
+        // four seconds); this checks the whole file is covered, not the speed.
+        let analysis =
+            analyze_within(Duration::from_secs(120), "App.tsx", source, Some(&original)).unwrap();
         let last = analysis
             .tokens
             .iter()
