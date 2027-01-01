@@ -208,6 +208,8 @@ fn tool_environment(
     {
         settings.environment.extend(environment);
     }
+    // Without either, the agent can still say where to set it up.
+    socode_core::missing_tools::mention(settings);
     // The code tools, for a session in a local folder: the capability
     // holds the folder it runs in and its project, and opens only those.
     if socode_core::code::bridge::enabled() && cwd != "~" {

@@ -35,6 +35,7 @@ pub mod kanban;
 pub mod memory;
 pub mod merge3;
 pub mod migrate;
+pub mod missing_tools;
 pub mod monday_note;
 pub mod mono;
 pub mod notes;

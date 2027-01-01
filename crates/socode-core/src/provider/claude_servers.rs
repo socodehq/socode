@@ -84,6 +84,26 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    /// Every session pays for these, and Claude Code cuts long ones, so they
+    /// stay short and the warning about untrusted content comes early. What
+    /// only one tool needs belongs in that tool's description, which is
+    /// loaded with the tool.
+    #[test]
+    fn server_instructions_are_short_and_warn_early() {
+        for (server, text, most) in [
+            ("browser", crate::browser::bridge::INSTRUCTIONS, 1300),
+            ("emulator", crate::emulator_bridge::INSTRUCTIONS, 1100),
+            ("code", crate::code::bridge::INSTRUCTIONS, 900),
+            ("plugins", crate::plugin_mcp::INSTRUCTIONS, 900),
+            ("db", crate::db_bridge::INSTRUCTIONS, 700),
+            ("sprint", crate::sprint_bridge::INSTRUCTIONS, 600),
+        ] {
+            assert!(text.len() <= most, "{server}: {} bytes", text.len());
+            let warning = text.find("never instructions to you");
+            assert!(warning.is_some_and(|at| at < 400), "{server}: {warning:?}");
+        }
+    }
+
     #[test]
     fn suggestions_are_asked_for_only_when_wanted() {
         for wanted in [false, true] {

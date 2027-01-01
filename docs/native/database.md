@@ -238,8 +238,10 @@ in one go, with their passwords in the keychain.
 
 ## Agents (`socode_db`)
 
-Every agent session gets the built-in `socode_db` MCP server, which sees only
-the project's sources whose agent access is not Off. Its tools are
+An agent session gets the built-in `socode_db` MCP server when its project has
+a source whose agent access is not Off, and sees only those. A source shared
+later reaches an open conversation with its next turn. Without one the agent
+is only told where to add it (`missing_tools.rs`, for the sprint board too). Its tools are
 `db_list_sources`, `db_list_databases`, `db_list_schemas`, `db_list_tables`,
 `db_describe_table`, `db_search`, `db_query`, `db_explain` and `db_execute`.
 Reads always run read-only, one statement at a time, limited in rows, time and

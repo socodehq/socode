@@ -436,7 +436,9 @@ note (`Notes::open_note`, past the project scope when needed).
 Agents reach the project's sprint through an MCP server of SOCode's own,
 `socode_sprint` (`crates/socode-core/src/sprint_bridge.rs`), built like
 `socode_db`: a loopback listener in the app, a capability per session, and
-a stdio subcommand (`sprint-mcp`) the provider starts. Each call reads the
+a stdio subcommand (`sprint-mcp`) the provider starts. Only sessions of a
+project with a bound board get it; an open conversation does with the first
+turn after the board is bound. Each call reads the
 session's project binding and goes through the Sprint board's own layer
 and cache, so an agent sees what the board shows.
 
