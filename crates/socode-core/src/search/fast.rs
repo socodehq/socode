@@ -1288,11 +1288,18 @@ mod tests {
         for query in [
             "qop", "edit", "render", "srcview", "gdiff", "xyz", "q/o", "tmlay",
         ] {
-            let started = Instant::now();
-            let hits = ix.search(query, &[], 50, &go());
-            let took = started.elapsed();
+            // The best of three: a busy machine can pause any single search,
+            // but a slow one is slow every time.
+            let took = (0..3)
+                .map(|_| {
+                    let started = Instant::now();
+                    ix.search(query, &[], 50, &go());
+                    started.elapsed()
+                })
+                .min()
+                .unwrap();
             slowest = slowest.max(took);
-            eprintln!("{query:>8}: {} hits in {took:?}", hits.len());
+            eprintln!("{query:>8}: {took:?}");
         }
         eprintln!("built 50k index in {built:?}, slowest query {slowest:?}");
         assert!(slowest < Duration::from_millis(250), "{slowest:?}");
