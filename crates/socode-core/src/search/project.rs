@@ -317,6 +317,23 @@ pub fn warm_project(root: &Path, include_ignored: bool, cancel: &AtomicBool) {
     }
 }
 
+/// Gives back the file contents searches keep once none has run for `idle`.
+pub fn release_idle(idle: std::time::Duration) {
+    if file_cache::release_idle(idle) {
+        let mut warming = WARMING.lock().unwrap_or_else(|p| p.into_inner());
+        warming.retain(|_, done| done.is_none());
+    }
+}
+
+/// Gives back what searches keep of a project that closed or sleeps.
+pub fn release_project(root: &Path) {
+    let expanded = crate::scm::expand_home(root);
+    super::fast::invalidate_index(&root.to_string_lossy());
+    file_cache::release_under(&expanded);
+    let mut warming = WARMING.lock().unwrap_or_else(|p| p.into_inner());
+    warming.retain(|(path, _), done| done.is_none() || !path.starts_with(&expanded));
+}
+
 /// Projects being warmed (None) or warmed at a time.
 type Warming = HashMap<(PathBuf, bool), Option<std::time::Instant>>;
 static WARMING: LazyLock<Mutex<Warming>> = LazyLock::new(Default::default);
