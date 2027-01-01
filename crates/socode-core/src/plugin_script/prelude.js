@@ -1027,6 +1027,73 @@
     }
   }
 
+  // --- WebSockets (host-api.md, "net") --------------------------------------
+  //
+  // `socode.net.connect({ url, onMessage, onClose })`. Messages are pulled:
+  // the next `net.receive` goes out once the last one's messages were
+  // handled, so a slow plugin never has them pile up here.
+
+  const connect = async (options) => {
+    const { onMessage, onClose, ...params } = options || {};
+    for (const handler of [onMessage, onClose]) {
+      if (handler !== undefined && typeof handler !== "function") {
+        throw new TypeError("net.connect: onMessage and onClose are functions");
+      }
+    }
+    const { socket: id, protocol } = await call("net.connect", params);
+    let open = true;
+    const socket = {
+      protocol,
+      get open() {
+        return open;
+      },
+      async send(message) {
+        if (!open) throw new SocodeError({ code: "not_found", message: "The socket is closed." });
+        const body = typeof message === "string" ? { text: message } : { base64: message && message.base64 };
+        await call("net.send", { ...body, socket: id });
+      },
+      async close(code, reason) {
+        if (open) await call("net.close", { socket: id, code, reason });
+      },
+    };
+    // Each handler runs as a job of its own, so each has its own CPU slice
+    // and one that is cut off does not end the loop below.
+    const run = (handler, value) => {
+      if (!handler) return;
+      Promise.resolve()
+        .then(() => handler(value, socket))
+        .then(undefined, (error) => {
+          check(error);
+          logger.error("a socket handler failed:", error);
+        });
+    };
+    const pull = async () => {
+      while (open) {
+        let answer;
+        try {
+          answer = await call("net.receive", { socket: id });
+        } catch (error) {
+          check(error);
+          if (error.code === "rate_limited") {
+            await new Promise((resolve) => setTimeout(resolve, error.retryAfterMs || 100));
+            continue;
+          }
+          answer = { messages: [], closed: { code: 1006, reason: error.message, clean: false } };
+        }
+        for (const message of answer.messages) {
+          run(onMessage, message.text !== undefined ? message.text : { base64: message.base64 });
+          await null;
+        }
+        if (answer.closed) {
+          open = false;
+          run(onClose, answer.closed);
+        }
+      }
+    };
+    pull();
+    return socket;
+  };
+
   // The catalog v1 (ui.md §7), for `socode.ui.has`.
   const CATALOG = new Set([
     "Stack", "Row", "Grid", "Split", "Tabs", "Tab", "Toolbar", "Card", "Separator", "Scroll",
@@ -1110,6 +1177,8 @@
       },
     },
     streams: { open: openStream },
+    // `net.fetch` is added at `init`.
+    net: { connect },
     log: logger,
     SocodeError,
   };

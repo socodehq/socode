@@ -187,7 +187,7 @@ any kind later without a format change. A kind may appear once. `data` and
 | `workspace:write` | — | open files and views, run built-in commands | script, native |
 | `fs:read` | `paths` | read files and list folders | script |
 | `fs:write` | `paths` | write, create, rename, delete files | script |
-| `net` | `hosts` | `net.fetch` | script |
+| `net` | `hosts` | `net.fetch`, `net.connect` | script |
 | `process:run` | `programs` | `process.run` (output captured, no PTY) | script |
 | `terminal:open` | — | open a dock terminal with a command, send text to terminals it opened | script, native |
 | `terminal:read` | — | read the output of any terminal | script, native |

@@ -361,6 +361,10 @@ impl Host for CheckHost {
     fn exited(&self, _key: &str) {
         self.shared.state().exited = true;
     }
+
+    fn release(&self, key: &str) {
+        self.api.release(key);
+    }
 }
 
 fn is_view_event(event: &str) -> bool {

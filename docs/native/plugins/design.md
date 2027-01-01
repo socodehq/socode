@@ -293,7 +293,7 @@ tier allowed → plugin still approved → capability granted (and in scope) →
 params valid → audit (for mutations) → side effect → result valid.
 
 Namespaces in API 1: `workspace`, `project`, `fs` (scoped, `script` only),
-`net.fetch` (host list, `script` only), `process.run` (program list, `script`
+`net.fetch` and `net.connect` (host list, `script` only), `process.run` (program list, `script`
 only), `terminal`, `run`, `agents`, `editor`, `browser` (read-only first),
 `db` (read-only), `notifications`, `clipboard`, `storage`, `secrets`,
 `settings`, `ui`, `stream`, `statusItem`.
@@ -595,7 +595,7 @@ P2, done:
 - [x] Every event of API 1: `project.added`/`removed` (from the shell's
       project list), `run.started`/`finished` (the run registry),
       `agent.statusChanged` (session marks).
-- [x] Host API: `fs.*` (except `fs.watch`), `net.fetch`, `process.run`
+- [x] Host API: `fs.*` (except `fs.watch`), `net.fetch`, `net.connect`, `process.run`
       and `secrets.*`, with scopes checked in
       `socode_core::plugin_host::scope` (paths after resolving symlinks,
       hosts with ports, listed programs only). Uninstalling a plugin deletes

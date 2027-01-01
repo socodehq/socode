@@ -128,8 +128,9 @@ only if the access grows.
 
 A plugin's code starts when something needs it: a command, an event it
 subscribed to, or a view being opened. A plugin with status items or hooks
-starts right away. Others stop after five idle minutes, so keep anything that
-must last in storage, not in a variable.
+starts right away. Others stop after five idle minutes, unless they hold a
+[WebSocket](/docs/plugins/build/script#keep-a-live-connection) open, so keep
+anything that must last in storage, not in a variable.
 
 A plugin has a key, `<publisher>.<id>`. A folder you install or develop has the
 publisher `local`, so the example above is `local.standup`.

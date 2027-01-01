@@ -492,6 +492,76 @@ export interface NetFetchResult {
   encoding: "utf8" | "base64";
 }
 
+/** A WebSocket message: text, or bytes as base64. */
+export type NetMessage = string | { base64: string };
+
+export interface NetClosed {
+  /** The close code; 1006 when the connection broke. */
+  code: number;
+  reason: string;
+  /** One side closed it, rather than the connection breaking. */
+  clean: boolean;
+}
+
+/** The raw host method's params; `socode.net.connect` adds the handlers. */
+export interface NetConnectParams {
+  /** `wss`, to a host in the `net` capability (`ws` to a listed `localhost:<port>`). */
+  url: string;
+  protocols?: string[];
+  /** `Host`, `Connection`, `Upgrade` and `Sec-WebSocket-*` are set by SOCode. */
+  headers?: Record<string, string>;
+  /** For connecting. Default 30 s, at most 120 s. */
+  timeoutMs?: number;
+}
+
+export interface NetConnectResult {
+  socket: string;
+  /** The subprotocol the server chose, or "". */
+  protocol: string;
+}
+
+export interface NetSendParams {
+  socket: string;
+  /** `text` or `base64`, one of them. */
+  text?: string;
+  base64?: string;
+}
+
+export interface NetReceiveParams {
+  socket: string;
+}
+
+export interface NetReceiveResult {
+  messages: ({ text: string } | { base64: string })[];
+  /** The socket is closed; no more calls for it. */
+  closed?: NetClosed;
+}
+
+export interface NetCloseParams {
+  socket: string;
+  /** 1000 (the default), or 3000 to 4999. */
+  code?: number;
+  /** At most 123 bytes. */
+  reason?: string;
+}
+
+export interface SocketOptions extends NetConnectParams {
+  /** One message, in order. At most 1 MiB each. */
+  onMessage?: (message: NetMessage, socket: Socket) => void | Promise<void>;
+  /** Called once, whoever closed it. SOCode does not reconnect. */
+  onClose?: (closed: NetClosed, socket: Socket) => void | Promise<void>;
+}
+
+/** An open WebSocket, from `socode.net.connect`. */
+export interface Socket {
+  readonly protocol: string;
+  readonly open: boolean;
+  /** At most 64 KiB with its JSON around it. */
+  send(message: NetMessage): Promise<void>;
+  /** `onClose` follows. */
+  close(code?: number, reason?: string): Promise<void>;
+}
+
 export interface ProcessRunParams {
   /** A program in the `process:run` capability. */
   program: string;
@@ -2000,6 +2070,10 @@ export interface HostMethods {
   "fs.rename": { params: FsRenameParams; result: Empty };
   "fs.delete": { params: FsDeleteParams; result: Empty };
   "net.fetch": { params: NetFetchParams; result: NetFetchResult };
+  "net.connect": { params: NetConnectParams; result: NetConnectResult };
+  "net.send": { params: NetSendParams; result: Empty };
+  "net.receive": { params: NetReceiveParams; result: NetReceiveResult };
+  "net.close": { params: NetCloseParams; result: Empty };
   "process.run": { params: ProcessRunParams; result: ProcessRunResult };
   "secrets.get": { params: SecretsGetParams; result: SecretsGetResult };
   "secrets.set": { params: SecretsSetParams; result: Empty };
@@ -2138,6 +2212,12 @@ export interface FsApi {
 
 export interface NetApi {
   fetch: HostCall<"net.fetch">;
+  /** Opens a WebSocket. Needs SOCode 0.1.29. */
+  connect(params: SocketOptions): Promise<Socket>;
+  /** The raw host methods behind `connect`; prefer the `Socket` it returns. */
+  send: HostCall<"net.send">;
+  receive: HostCall<"net.receive">;
+  close: HostCall<"net.close">;
 }
 
 export interface ProcessApi {

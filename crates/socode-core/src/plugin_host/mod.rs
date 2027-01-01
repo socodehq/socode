@@ -9,6 +9,7 @@ mod net;
 mod process;
 pub mod scope;
 pub mod secrets;
+mod socket;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -78,6 +79,7 @@ pub struct HostApi {
     plugins: RwLock<HashMap<String, Granted>>,
     /// One lock per plugin's storage file.
     storage: Mutex<()>,
+    sockets: socket::Sockets,
     app: Arc<dyn App>,
 }
 
@@ -87,6 +89,7 @@ impl HostApi {
             data_root,
             plugins: RwLock::new(HashMap::new()),
             storage: Mutex::new(()),
+            sockets: socket::Sockets::default(),
             app,
         }
     }
@@ -102,6 +105,12 @@ impl HostApi {
         if let Ok(mut plugins) = self.plugins.write() {
             plugins.remove(key);
         }
+        self.sockets.release(key);
+    }
+
+    /// Whether `key` holds a WebSocket open (its worker is not idle then).
+    pub fn connected(&self, key: &str) -> bool {
+        self.sockets.any(key)
     }
 
     /// The project open now, as `key` may know it: none while the plugin is
@@ -345,6 +354,7 @@ impl Host for HostApi {
                 fs::call(m, &params, &granted.capabilities, &self.roots(key))
             }
             "net.fetch" => net::fetch(&params, &granted.capabilities),
+            m if m.starts_with("net.") => self.sockets.call(key, m, &params, &granted.capabilities),
             "process.run" => process::run(
                 &params,
                 &granted.capabilities,
@@ -380,6 +390,10 @@ impl Host for HostApi {
 
     fn exited(&self, key: &str) {
         self.app.exited(key);
+    }
+
+    fn release(&self, key: &str) {
+        self.sockets.release(key);
     }
 }
 

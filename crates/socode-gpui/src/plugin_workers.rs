@@ -35,7 +35,7 @@ const BACKOFF: [Duration; 3] = [
 ];
 /// How long a UI-side host call may take (a run's output, an agent launch).
 const UI_CALL_TIMEOUT: Duration = Duration::from_secs(30);
-/// A worker nothing needs (no status item) stops after this long without a
+/// A worker nothing needs (no status item, no open WebSocket) stops after this long without a
 /// command or an event. `Instant` does not count time the Mac slept.
 const IDLE_AFTER: Duration = Duration::from_secs(5 * 60);
 /// How often idle workers are looked for.
@@ -1152,6 +1152,7 @@ fn stop_idle(cx: &mut App) {
         .iter()
         .filter(|(key, worker)| {
             !worker.busy()
+                && !workers.host.connected(key)
                 && !workers.specs.get(*key).is_some_and(is_resident)
                 && workers
                     .last_used

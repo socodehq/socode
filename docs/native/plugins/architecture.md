@@ -111,6 +111,7 @@ after the first window is drawn.
 | Has `hooks` | Resident: started after approval, never idle-stopped. A hook cannot wait for a cold start inside a 200 ms budget. |
 | Has an open mode | Stays running while the app runs, even when the mode is hidden, so an informer-style cache stays warm. The mode's settings offer "stop when hidden", which applies the normal idle rule. |
 | Has `statusItems` | Resident while any of its status items is shown. |
+| Has a WebSocket open (`net.connect`) | Not idle while it is open; the idle rule applies again once it closes. |
 | Everything else | Stopped after 5 minutes without a call. The idle clock does not count time the Mac was asleep. |
 
 ### Supervision

@@ -22,7 +22,7 @@ const MAX_REDIRECTS: usize = 5;
 /// Headers the host sets itself.
 const RESERVED_HEADERS: &[&str] = &["host", "content-length", "transfer-encoding", "connection"];
 
-/// Whether `url` may be fetched with these capabilities.
+/// Whether `url` may be reached with these capabilities.
 pub fn allowed(url: &url::Url, granted: &[Capability]) -> Result<(), WireError> {
     let host = url
         .host_str()
@@ -30,8 +30,8 @@ pub fn allowed(url: &url::Url, granted: &[Capability]) -> Result<(), WireError> 
         .to_ascii_lowercase();
     let port = url.port_or_known_default().unwrap_or(0);
     let ok = match url.scheme() {
-        "https" => host_allowed(&host, port, 443, granted),
-        "http" => http_allowed(&host, port, granted),
+        "https" | "wss" => host_allowed(&host, port, 443, granted),
+        "http" | "ws" => http_allowed(&host, port, granted),
         other => return Err(invalid(format!("\"{other}\" URLs cannot be fetched"))),
     };
     if ok {
@@ -42,6 +42,36 @@ pub fn allowed(url: &url::Url, granted: &[Capability]) -> Result<(), WireError> 
             url.scheme()
         )))
     }
+}
+
+/// The `headers` param; one of `reserved` is refused.
+pub fn headers(params: &Value, reserved: &[&str]) -> Result<Vec<(String, String)>, WireError> {
+    let mut headers = Vec::new();
+    if let Some(map) = params.get("headers") {
+        let map = map
+            .as_object()
+            .ok_or_else(|| invalid("\"headers\" is an object of strings"))?;
+        for (name, value) in map {
+            let value = value
+                .as_str()
+                .ok_or_else(|| invalid("\"headers\" is an object of strings"))?;
+            if reserved.contains(&name.to_ascii_lowercase().as_str()) {
+                return Err(invalid(format!("the \"{name}\" header is set by SOCode")));
+            }
+            headers.push((name.clone(), value.to_owned()));
+        }
+    }
+    Ok(headers)
+}
+
+/// The `timeoutMs` param, or the default.
+pub fn timeout(params: &Value) -> Duration {
+    params
+        .get("timeoutMs")
+        .and_then(Value::as_u64)
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_TIMEOUT)
+        .min(MAX_TIMEOUT)
 }
 
 pub fn fetch(params: &Value, granted: &[Capability]) -> Result<Value, WireError> {
@@ -58,21 +88,7 @@ pub fn fetch(params: &Value, granted: &[Capability]) -> Result<Value, WireError>
     ) {
         return Err(invalid(format!("method \"{method}\" is not supported")));
     }
-    let mut headers = Vec::new();
-    if let Some(map) = params.get("headers") {
-        let map = map
-            .as_object()
-            .ok_or_else(|| invalid("\"headers\" is an object of strings"))?;
-        for (name, value) in map {
-            let value = value
-                .as_str()
-                .ok_or_else(|| invalid("\"headers\" is an object of strings"))?;
-            if RESERVED_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
-                return Err(invalid(format!("the \"{name}\" header is set by SOCode")));
-            }
-            headers.push((name.clone(), value.to_owned()));
-        }
-    }
+    let headers = headers(params, RESERVED_HEADERS)?;
     let mut body = params
         .get("body")
         .map(|b| {
@@ -81,18 +97,16 @@ pub fn fetch(params: &Value, granted: &[Capability]) -> Result<Value, WireError>
                 .ok_or_else(|| invalid("\"body\" is a string"))
         })
         .transpose()?;
-    let timeout = params
-        .get("timeoutMs")
-        .and_then(Value::as_u64)
-        .map(Duration::from_millis)
-        .unwrap_or(DEFAULT_TIMEOUT)
-        .min(MAX_TIMEOUT);
+    let timeout = timeout(params);
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout(timeout)
         .user_agent(&format!("SOCode/{} plugin", socode_plugins::HOST_VERSION))
         .build();
 
+    if matches!(url.scheme(), "ws" | "wss") {
+        return Err(invalid("net.connect opens WebSockets, not net.fetch"));
+    }
     for _ in 0..=MAX_REDIRECTS {
         allowed(&url, granted)?;
         let mut request = agent.request(&method, url.as_str());

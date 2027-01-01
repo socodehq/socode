@@ -46,7 +46,7 @@ enforces.
 | `workspace:worktrees` | — | Create, merge and delete the projects' Git worktrees. |
 | `fs:read` | `paths: [..]` | Read files inside the paths. `script` only. |
 | `fs:write` | `paths: [..]` | Create, write, rename and delete inside the paths. `script` only. |
-| `net` | `hosts: [..]` | `net.fetch` to these hosts (`*.example.com` allowed, no bare `*`). `script` only. |
+| `net` | `hosts: [..]` | `net.fetch` and `net.connect` to these hosts (`*.example.com` allowed, no bare `*`). `script` only. |
 | `process:run` | `programs: [..]` | Run these programs (names looked up on `PATH`, or absolute paths) without a terminal. `script` only. |
 | `terminal:open` | — | Open dock terminals, optionally running a command; send to, focus and close the terminals it opened. |
 | `terminal:send` | — | Type into terminals it did not open (the user's, agents'); the `terminal.send` hook. |
@@ -187,8 +187,31 @@ comes with streams (P3).
 | Method | Capability | Mut | Params → Result |
 |---|---|---|---|
 | `net.fetch` | `net` (host) | ✓ | `{ url, method?, headers?, body?, timeoutMs? }` → `{ status, headers, body }` (body up to 8 MiB; `https` only, redirects re-checked against the scope) |
+| `net.connect` | `net` (host) | ✓ | `{ url, protocols?, headers?, timeoutMs? }` → `{ socket, protocol }` |
+| `net.send` | `net` | ✓ | `{ socket, text }` or `{ socket, base64 }` → `{}` |
+| `net.receive` | `net` | | `{ socket }` → `{ messages: [{ text } \| { base64 }], closed?: { code, reason, clean } }` |
+| `net.close` | `net` | ✓ | `{ socket, code?, reason? }` → `{}` (`code` 1000 or 3000–4999, `reason` at most 123 bytes) |
 | `process.run` | `process:run` (program) | ✓ | `{ program, args, cwd?, env?, stdin?, timeoutMs? }` → `{ code, stdout, stderr }` (output capped at 8 MiB; started with `socode_core::process`, `posix_spawn`, own process group) |
 | `process.spawn` | `process:run` (program) | ✓ | same params → `{ process, stream }`; output arrives as a `bytes` stream, `process.kill { process }` stops it (P3, with streams) |
+
+`net.connect` opens a WebSocket (since 0.1.29): `wss` only, or `ws` to a
+listed `localhost:<port>`, with no redirects. SOCode sets `Host`,
+`Connection`, `Upgrade` and `Sec-WebSocket-*`. The SDK's
+`socode.net.connect({ url, onMessage, onClose })` wraps the four methods and
+returns `{ send, close, open, protocol }`. On the wire the worker pulls:
+`net.receive` stays unanswered until messages arrive or the socket closes,
+then gives up to about 256 KiB of them in order, and the worker calls it
+again once they are handled. What a slow worker has not asked for waits with
+the sender, not in memory. One `net.receive` per socket may wait at a time
+(`conflict`).
+
+- A received message is at most 1 MiB; a longer one closes the socket with
+  1009. A sent one must fit the 64 KiB request limit.
+- At most 8 sockets per plugin (`conflict`).
+- After 30 s without traffic SOCode pings; 30 s more without an answer
+  closes the socket with code 1006. There is no automatic reconnect.
+- A worker with an open socket is not stopped for being idle. Its sockets
+  close when it stops, for any reason.
 
 `net.fetch` answers `encoding: "utf8"` with the body as text, or `"base64"`
 for bytes that are not UTF-8. It sets `Host`, `Content-Length`,

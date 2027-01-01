@@ -62,6 +62,10 @@ pub trait Host: Send + Sync {
     fn event(&self, key: &str, event: &str, payload: Value);
     /// The worker's process ended (crash or stop).
     fn exited(&self, key: &str);
+    /// The worker is gone or replaced, on purpose or not (`exited` does not
+    /// tell of a `script` plugin stopped on purpose): let go of what it
+    /// held open.
+    fn release(&self, _key: &str) {}
 }
 
 /// What starting a worker needs.
@@ -825,6 +829,7 @@ fn read_loop(inner: Arc<Inner>, host: Arc<dyn Host>, stdout: std::process::Child
             crate::process::terminate(&mut child);
         }
     }
+    host.release(&inner.key);
     host.exited(&inner.key);
 }
 
@@ -935,8 +940,13 @@ impl ScriptProcess {
             }
         };
         let inner = Arc::new(Inner::new(&spec.key, Link::Shared(process.clone())));
-        if let Ok(mut plugins) = process.plugins.lock() {
-            plugins.insert(spec.key.clone(), (inner.clone(), host));
+        let replaced = process
+            .plugins
+            .lock()
+            .ok()
+            .and_then(|mut p| p.insert(spec.key.clone(), (inner.clone(), host)));
+        if let Some((_, host)) = replaced {
+            host.release(&spec.key);
         }
         Ok(inner)
     }
@@ -973,18 +983,19 @@ impl ScriptProcess {
         let Ok(mut processes) = PROCESSES.lock() else {
             return;
         };
-        let empty = match self.plugins.lock() {
+        let (removed, empty) = match self.plugins.lock() {
             Ok(mut plugins) => {
-                if plugins
+                let current = plugins
                     .get(&inner.key)
-                    .is_some_and(|(attached, _)| Arc::ptr_eq(attached, inner))
-                {
-                    plugins.remove(&inner.key);
-                }
-                plugins.is_empty()
+                    .is_some_and(|(attached, _)| Arc::ptr_eq(attached, inner));
+                let removed = current.then(|| plugins.remove(&inner.key)).flatten();
+                (removed, plugins.is_empty())
             }
-            Err(_) => false,
+            Err(_) => (None, false),
         };
+        if let Some((_, host)) = removed {
+            host.release(&inner.key);
+        }
         if empty {
             self.close(&mut processes);
         }
@@ -1064,6 +1075,7 @@ impl ScriptProcess {
                 inner.log("socode: the plugin host stopped");
             }
             inner.ended();
+            host.release(&inner.key);
             host.exited(&inner.key);
         }
     }

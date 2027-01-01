@@ -587,3 +587,119 @@ fn a_script_tells_what_it_uses_without_its_code_knowing() {
     assert!(stats.start.is_some());
     worker.stop();
 }
+
+const CHAT: &str = r#"
+let socket;
+const seen = [];
+export default function activate(socode) {
+  socode.commands.handle("join", async (args) => {
+    socket = await socode.net.connect({
+      url: args.url,
+      onMessage(message) {
+        if (message === "spin") for (;;) {}
+        if (message === "throw") throw new Error("handler broke");
+        seen.push(typeof message === "string" ? message : message.base64);
+      },
+      onClose: ({ code }) => { seen.push(`closed ${code}`); },
+    });
+    return String(socket.open);
+  });
+  socode.commands.handle("say", async (args) => { await socket.send(args.message); });
+  socode.commands.handle("leave", () => socket.close(3000, "left"));
+  socode.commands.handle("seen", () => `${seen.join(",")} ${socket.open}`);
+}
+"#;
+
+#[test]
+fn a_script_plugin_talks_over_a_websocket_until_it_stops() {
+    use crate::plugin_host::{Granted, HostApi};
+
+    struct App;
+    impl crate::plugin_host::App for App {
+        fn notify(&self, _: &str, _: &str, _: &str) {}
+        fn clipboard(&self, _: &str, _: &str) {}
+        fn context(&self) -> Value {
+            json!({})
+        }
+        fn status_item(&self, _: &str, _: &str, _: Value) {}
+        fn event(&self, _: &str, _: &str, _: Value) {}
+        fn exited(&self, _: &str) {}
+    }
+
+    // Echoes, and tells when a connection ended.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (ended, ends) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut ws = tungstenite::accept(stream).unwrap();
+            while let Ok(message) = ws.read() {
+                if (message.is_text() || message.is_binary()) && ws.send(message).is_err() {
+                    break;
+                }
+            }
+            let _ = ended.send(());
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let spec = plugin(
+        dir.path(),
+        "local.chat",
+        &["join", "say", "leave", "seen"],
+        CHAT,
+        &format!(r#","capabilities":[{{"kind":"net","hosts":["localhost:{port}"]}}]"#),
+    );
+    let host = Arc::new(HostApi::new(dir.path().to_owned(), Arc::new(App)));
+    host.grant(
+        "local.chat",
+        Granted {
+            tier: spec.manifest.execution,
+            capabilities: spec.manifest.capabilities.clone(),
+            status_items: Vec::new(),
+            settings: json!({}),
+        },
+    );
+    plugin_worker::set_launcher(super::launch_in_process);
+    let worker = Worker::start(&spec, &HashMap::new(), host.clone()).unwrap();
+    let run = |command: &str, args: Value| {
+        worker
+            .request(
+                "command.invoke",
+                json!({ "command": command, "args": args }),
+                Duration::from_secs(10),
+            )
+            .unwrap()["message"]
+            .clone()
+    };
+    let wait_for = |expected: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let seen = run("seen", json!({}));
+            if seen == expected {
+                return;
+            }
+            assert!(Instant::now() < end, "saw {seen}, not {expected}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let url = json!({ "url": format!("ws://localhost:{port}/") });
+    assert_eq!(run("join", url.clone()), "true");
+    assert!(host.connected("local.chat"));
+    // A handler that throws or is cut off does not end the socket.
+    for message in ["one", "throw", "spin", "two"] {
+        run("say", json!({ "message": message }));
+    }
+    run("say", json!({ "message": { "base64": "AP8=" } }));
+    wait_for("one,two,AP8= true");
+    run("leave", json!({}));
+    wait_for("one,two,AP8=,closed 3000 false");
+    assert!(!host.connected("local.chat"));
+    ends.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // Stopping the plugin closes what it left open.
+    assert_eq!(run("join", url), "true");
+    worker.stop();
+    assert!(!host.connected("local.chat"));
+    ends.recv_timeout(Duration::from_secs(10)).unwrap();
+}

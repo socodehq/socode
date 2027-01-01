@@ -73,7 +73,7 @@ under the line.
 | `workspace:worktrees` | — | `workspace.createWorktree`, `workspace.mergeWorktree`, `workspace.removeWorktree` in open projects, through the app's own worktree actions (busy worktrees refused, conversations moved); a forced delete that would lose uncommitted changes asks the user in a prompt naming the plugin | Create, merge and delete your projects' worktrees |
 | `fs:read` | `paths` | `fs.read`, `fs.list`, `fs.stat`, `fs.watch` (`script` only) | Read files in the folders listed |
 | `fs:write` | `paths` | `fs.write`, `fs.delete`, `fs.rename` (`script` only) | Change files in the folders listed |
-| `net` | `hosts` | `net.fetch` (`script` only) | Connect to the hosts listed |
+| `net` | `hosts` | `net.fetch`, `net.connect` (WebSockets) and its `net.send`, `net.receive`, `net.close` (`script` only) | Connect to the hosts listed |
 | `process:run` | `programs` | `process.run` (`script` only) | Run the programs listed |
 | `terminal:open` | — | `terminal.open`, and `terminal.send`/`terminal.close` on terminals it opened | Open terminals and run commands in them |
 | `terminal:read` | — | `terminal.read`, `terminal.list` | Read what terminals show |

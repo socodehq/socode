@@ -148,8 +148,8 @@ the codes.
 
 ### Keep data
 
-The sandbox stops after five idle minutes, and its variables go with it. Keep
-what matters in storage, which needs `storage:own`:
+The sandbox stops after five idle minutes without an open WebSocket, and its
+variables go with it. Keep what matters in storage, which needs `storage:own`:
 
 ```js
 const { value } = await socode.storage.get({ key: "history" });
@@ -170,6 +170,7 @@ the host's methods instead, each with a capability that names its limits:
 | To | Method | Capability |
 |---|---|---|
 | Call a web API | `net.fetch` | `net`, with the hosts |
+| Keep a live connection | `net.connect` | `net`, with the hosts |
 | Read and write files | `fs.readText`, `fs.writeText` | `fs:read`, `fs:write`, with the folders |
 | Run a program | `process.run` | `process:run`, with the programs |
 
@@ -179,6 +180,26 @@ the host's methods instead, each with a capability that names its limits:
 
 Memory defaults to 64 MiB, and a call that uses the processor for more than
 250 ms is cut off. Move heavy work to a [native plugin](/docs/plugins/build/native).
+
+## Keep a live connection
+
+`net.connect` opens a WebSocket, for chat, live status or anything else a
+server sends on its own. It needs SOCode 0.1.29, so set
+`"engines": { "socode": ">=0.1.29" }`, and the `net` capability with the host:
+
+```js
+const socket = await socode.net.connect({
+  url: "wss://chat.example.com/room",
+  onMessage: (message) => console.log("received", message),
+  onClose: ({ code, reason }) => console.log("closed", code, reason),
+});
+await socket.send("hello");
+```
+
+The sandbox keeps running while a socket is open, and its sockets close when it
+stops. SOCode does not reconnect: call `net.connect` again from `onClose`, and
+wait longer after each failure. The limits are in
+[Host API](/docs/plugins/reference/host-api#network-and-programs).
 
 ## Use TypeScript or npm packages
 

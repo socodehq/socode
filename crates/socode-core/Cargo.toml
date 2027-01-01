@@ -58,9 +58,9 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 mongodb = "3"
 # Redis data sources (db::redis): one standalone server per source.
 redis = { version = "1.8", default-features = false, features = ["tokio-comp", "acl"] }
-# The external CDP endpoint's WebSocket framing (browser::proxy); the
-# handshake is ours, so no `handshake` feature.
-tungstenite = { version = "0.30", default-features = false }
+# The external CDP endpoint's WebSocket framing (browser::proxy, with a
+# handshake of its own) and plugins' WebSockets (plugin_host::socket).
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 sha1 = "0.10"
 # Importing cookies and passwords from Chrome, Arc and Brave (browser::import).
 aes = "0.8"

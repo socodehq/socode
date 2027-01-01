@@ -187,6 +187,11 @@ pub const METHODS: &[Method] = &[
     method("plugins.call", Some(Kind::PluginsCall), true, "0.1.16"),
     // A message to one of the plugin's own HTML panels.
     method("panel.post", None, false, "0.1.16"),
+    // WebSockets: `net.receive` waits until messages arrive.
+    method("net.connect", Some(Kind::Net), true, "0.1.29"),
+    method("net.send", Some(Kind::Net), true, "0.1.29"),
+    method("net.receive", Some(Kind::Net), false, "0.1.29"),
+    method("net.close", Some(Kind::Net), true, "0.1.29"),
 ];
 
 /// Namespaces whose methods the app's UI side serves (on its main thread).
