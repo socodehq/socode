@@ -7,6 +7,10 @@ Type `/operator` at the start of a composer message to enable SOCode access in t
 ## CLI actions
 
 Sessions started by an ordinary Operator remain visible in project history.
+The project tree lists them under the session that started them, at any depth,
+where its chevron folds them away; one that is pinned, or works in another
+worktree or folder of the tree, keeps its own place. **New sub-session** in a
+session's menu starts one by hand, without `/operator`.
 Monos use the same project actions, with their **Show started sessions** setting
 controlling whether their launches appear in the user's history. This is
 independent of navigation: `reveal` defaults to `false`, so a background launch

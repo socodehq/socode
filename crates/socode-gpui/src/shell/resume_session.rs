@@ -289,7 +289,7 @@ impl Shell {
             // The id means nothing to another provider.
             self.explicit_choice(session.kind),
             false,
-            None,
+            NewSessionPlace::default(),
             in_worktree,
             Some(session),
             cx,

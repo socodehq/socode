@@ -16,6 +16,10 @@ const MORE_STEP: usize = 10;
 const CHILD_HEIGHT: f32 = 30.;
 /// How far in a worktree's own sessions sit, against the project's 22px.
 pub(super) const NESTED_INDENT: f32 = 38.;
+/// How far in a session sits from the one that started it.
+const CHILD_INDENT: f32 = 16.;
+/// Deeper sessions sit no further in, so a narrow rail keeps their titles.
+const MAX_CHILD_STEPS: usize = 4;
 /// The space between two projects' cards.
 pub(super) const CARD_GAP: f32 = 6.;
 /// How far a project's card sits in from the rail's edges, on both sides.
@@ -33,6 +37,19 @@ pub(super) struct WorktreePlate {
     pub key: String,
     pub top: bool,
     pub bottom: bool,
+}
+
+/// A session the tree lists, `depth` sessions down from one nobody listed
+/// started, with all the `children` below it, whether listed or folded away.
+pub(super) struct RailSession {
+    pub id: i64,
+    pub depth: usize,
+    pub children: Vec<i64>,
+}
+
+/// How far in a session `depth` sessions down sits.
+pub(super) fn child_indent(depth: usize) -> f32 {
+    CHILD_INDENT * depth.min(MAX_CHILD_STEPS) as f32
 }
 
 fn is_worktree_child(row: &ProjectRailRow) -> bool {
@@ -176,12 +193,13 @@ impl Shell {
         };
         // Sessions filed in a folder go under its row, ahead of the rest.
         let folder_rows = self.project_rail_folder_rows(path, &mut ids);
-        let (hidden, extra) = self.rail_listed(&mut ids, path, MAX_SESSIONS, cx);
+        // The compact rail's menu has no chevron, so it lists what is folded.
+        let (sessions, hidden, extra) = self.rail_nested(ids, path, MAX_SESSIONS, worktrees, cx);
         let more = hidden > 0 || extra > 0;
 
         let project = path.to_owned();
         let total = folder_rows.len()
-            + ids.len()
+            + sessions.len()
             + usize::from(more)
             + worktree_rows.len()
             + terminals.len();
@@ -193,10 +211,12 @@ impl Shell {
             }
             rows.push(row);
         }
-        for id in ids {
+        for session in sessions {
             rows.push(ProjectRailRow::Session {
                 project: project.clone(),
-                id,
+                id: session.id,
+                depth: session.depth,
+                children: session.children,
                 last: last(rows.len()),
             });
         }
@@ -633,11 +653,33 @@ impl Shell {
             _ => String::new(),
         };
         let element = match row {
-            ProjectRailRow::Session { project, id, last } => {
-                self.project_rail_session_row(project, id, last, false, None, cx)
+            ProjectRailRow::Session {
+                project,
+                id,
+                depth,
+                children,
+                last,
+            } => {
+                let session = RailSession {
+                    id,
+                    depth,
+                    children,
+                };
+                self.project_rail_session_row(project, session, last, false, None, cx)
             }
-            ProjectRailRow::WorktreeSession { project, id, last } => {
-                self.project_rail_session_row(project, id, last, true, plate, cx)
+            ProjectRailRow::WorktreeSession {
+                project,
+                id,
+                depth,
+                children,
+                last,
+            } => {
+                let session = RailSession {
+                    id,
+                    depth,
+                    children,
+                };
+                self.project_rail_session_row(project, session, last, true, plate, cx)
             }
             ProjectRailRow::Worktree {
                 project,
@@ -656,8 +698,12 @@ impl Shell {
                 session,
                 id,
                 nested,
+                depth,
                 last,
-            } => self.project_rail_subagent_row(project, session, id, nested, last, plate, cx),
+            } => {
+                let indent = if nested { NESTED_INDENT } else { 0. } + child_indent(depth);
+                self.project_rail_subagent_row(project, session, id, indent, last, plate, cx)
+            }
             ProjectRailRow::PendingWorktree { project, id, last } => {
                 self.project_rail_pending_worktree_row(project, id, last, cx)
             }
@@ -687,16 +733,86 @@ impl Shell {
         }
     }
 
+    /// The sessions of `ids` (newest first) the tree lists under `key`, each
+    /// followed by those started from it. A pinned session is listed on its
+    /// own, so its pin still brings it to the top. With `folds`, a folded
+    /// session's children are left out, the one in front of the user too.
+    /// Returns what `rail_listed` does besides, which counts no child.
+    pub(super) fn rail_nested(
+        &self,
+        mut ids: Vec<i64>,
+        key: &str,
+        base: usize,
+        folds: bool,
+        cx: &App,
+    ) -> (Vec<RailSession>, usize, usize) {
+        let pinned = (ids.iter().copied())
+            .filter(|id| self.session_metadata(*id, cx).summary.pinned)
+            .collect();
+        let (started, children) = self.started_groups(&ids, &pinned);
+        let mut direct: HashMap<i64, Vec<i64>> = HashMap::new();
+        for id in ids.iter().filter(|id| children.contains(id)) {
+            direct.entry(self.started_by[id]).or_default().push(*id);
+        }
+        ids.retain(|id| !children.contains(id));
+        let (hidden, extra) = self.rail_listed(&mut ids, &started, key, base, cx);
+        let mut listed = Vec::with_capacity(ids.len() + children.len());
+        for id in ids {
+            self.nest_started(id, 0, true, folds, &direct, &mut listed);
+        }
+        (listed, hidden, extra)
+    }
+
+    /// Lists `id`, if `shown`, and what it started below it, one step further
+    /// in each time. Returns every session below it, listed or not.
+    fn nest_started(
+        &self,
+        id: i64,
+        depth: usize,
+        shown: bool,
+        folds: bool,
+        direct: &HashMap<i64, Vec<i64>>,
+        listed: &mut Vec<RailSession>,
+    ) -> Vec<i64> {
+        let row = listed.len();
+        if shown {
+            listed.push(RailSession {
+                id,
+                depth,
+                children: Vec::new(),
+            });
+        }
+        let open = shown && !(folds && self.folded_started.contains(&id));
+        let mut below = Vec::new();
+        for &child in direct.get(&id).into_iter().flatten() {
+            below.push(child);
+            below.extend(self.nest_started(child, depth + 1, open, folds, direct, listed));
+        }
+        if shown {
+            listed[row].children = below.clone();
+        }
+        below
+    }
+
+    /// Whether the session is the one in front of the user.
+    pub(super) fn rail_session_active(&self, id: i64) -> bool {
+        self.workspace
+            .active
+            .is_some_and(|pane| self.workspace.session_for_pane(pane) == id)
+    }
+
     /// Puts the pinned sessions of `ids` (newest first) first, then keeps the
     /// sessions the tree lists under `key`,
     /// a project or worktree folder: the first `base`, those "N more…" added,
     /// and the one in front of the user or any working, so those always have
-    /// their row. Other open tabs do not count: they pile up, and the list
+    /// their row, as has a session with one of these among those it `started`.
+    /// Other open tabs do not count: they pile up, and the list
     /// would grow with them. Returns how many are left out, and
     /// how many "N more…" added.
-    pub(super) fn rail_listed(
+    fn rail_listed(
         &self,
         ids: &mut Vec<i64>,
+        started: &HashMap<i64, Vec<i64>>,
         key: &str,
         base: usize,
         cx: &App,
@@ -704,16 +820,14 @@ impl Shell {
         let shown = &self.workspace.project_rail_sessions_shown;
         let extra = shown.get(key).copied().unwrap_or(0);
         let limit = base + extra;
-        let active = self
-            .workspace
-            .active
-            .map(|pane| self.workspace.session_for_pane(pane));
+        let in_play = |id: i64| self.rail_session_active(id) || self.session_metadata(id, cx).busy;
         ids.sort_by_key(|id| !self.session_metadata(*id, cx).summary.pinned);
         let (mut seen, mut hidden) = (0, 0);
         ids.retain(|id| {
             seen += 1;
-            let listed =
-                seen <= limit || active == Some(*id) || self.session_metadata(*id, cx).busy;
+            let listed = seen <= limit
+                || in_play(*id)
+                || (started.get(id)).is_some_and(|ids| ids.iter().any(|id| in_play(*id)));
             hidden += usize::from(!listed);
             listed
         });
@@ -840,16 +954,22 @@ impl Shell {
     }
 
     /// A session's row; `nested` when it is listed under one of the project's
-    /// worktrees, one step further in.
+    /// worktrees, one step further in, as is a session another one started.
     fn project_rail_session_row(
         &mut self,
         project: String,
-        id: i64,
+        session: RailSession,
         last: bool,
         nested: bool,
         plate: Option<WorktreePlate>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let RailSession {
+            id,
+            depth,
+            children,
+        } = session;
+        let step = child_indent(depth);
         let (title, updated, provider, approval, working, archived, pinned) = {
             let meta = self.session_metadata(id, cx);
             (
@@ -864,18 +984,13 @@ impl Shell {
         };
         let done = self.unseen_finished.contains(&id);
         let rename = self.rename_field(id, session_groups::RenameHost::Rail, 13., cx);
-        let subagents = self.subagent_disclosure(id, cx);
+        let subagents = self.subagent_disclosure(id, &children, cx);
         // An open subagent view highlights its own row instead, when listed.
         let showing_subagent = subagents.is_some()
-            && self.expanded_subagents.contains(&id)
+            && self.subagents_listed(id, !children.is_empty())
             && (self.sessions.get(&id))
                 .is_some_and(|view| view.read(cx).open_subagent_id(cx).is_some());
-        let selected = !showing_subagent
-            && self
-                .workspace
-                .active
-                .map(|a| self.workspace.session_for_pane(a))
-                == Some(id);
+        let selected = !showing_subagent && self.rail_session_active(id);
         // The row leads with what the agent is doing: working, waiting on
         // an answer, or finished and not yet seen; otherwise its provider.
         let mark = div()
@@ -957,7 +1072,10 @@ impl Shell {
             .entry(tree_row.clone())
             .or_default()
             .clone();
-        let decor = self.tree_row_decor(&tree_row, 22. + if nested { NESTED_INDENT } else { 0. });
+        let decor = self.tree_row_decor(
+            &tree_row,
+            22. + step + if nested { NESTED_INDENT } else { 0. },
+        );
         let dragged = self.tree_row_dragged(&tree_row);
         let (drag_project, drag_title) = (project.clone(), title.clone());
         self.project_rail_child_frame(
@@ -978,7 +1096,7 @@ impl Shell {
             )
             .group("rail-session-hover")
             .debug_selector(move || format!("rail-session-{id}"))
-            .when(nested, |d| d.ml(px(NESTED_INDENT)))
+            .ml(px(step + if nested { NESTED_INDENT } else { 22. }))
             .child(mark)
             .map(|d| match rename {
                 // While renamed, the field takes the title's place and
@@ -1472,6 +1590,234 @@ mod tests {
         assert!(at(visual, format!("rail-session-pin-{newest}")).is_none());
         pin(visual);
         assert!(at(visual, format!("rail-session-{a}")).is_none());
+    }
+
+    const OTHER: &str = "/work/another-project";
+
+    /// `n` sessions of `OTHER` with a message, each newer than the one before
+    /// and than the fixture's.
+    fn add_sessions(
+        window: WindowHandle<Shell>,
+        visual: &mut VisualTestContext,
+        n: u64,
+    ) -> Vec<i64> {
+        window
+            .update(visual, |shell, _, cx| {
+                (1..=n)
+                    .map(|n| {
+                        let mut summary = locked(&shell.store)
+                            .unwrap()
+                            .create("codex", OTHER)
+                            .unwrap();
+                        summary.has_messages = true;
+                        summary.updated_at = socode_core::time::now_ms() + n;
+                        let id = summary.id;
+                        let copy = summary.clone();
+                        shell.add(summary, cx);
+                        shell.session_summaries.insert(id, copy);
+                        id
+                    })
+                    .collect()
+            })
+            .unwrap()
+    }
+
+    /// The sessions listed under `OTHER`, each with its depth.
+    fn listed(window: WindowHandle<Shell>, visual: &mut VisualTestContext) -> Vec<(i64, usize)> {
+        window
+            .update(visual, |shell, _, cx| {
+                (shell.project_rail_tree_children(OTHER, cx).into_iter())
+                    .filter_map(|row| match row {
+                        ProjectRailRow::Session { id, depth, .. } => Some((id, depth)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap()
+    }
+
+    #[gpui::test]
+    fn a_started_session_is_listed_under_the_one_that_started_it(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, parent, _) = window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let ids = add_sessions(window, visual, 3);
+        let (child, grandchild, own) = (ids[0], ids[1], ids[2]);
+        window
+            .update(visual, |shell, _, _| {
+                shell.started_by.insert(child, parent);
+                shell.started_by.insert(grandchild, child);
+            })
+            .unwrap();
+        tree(window, visual, &[OTHER]);
+        let nested = [(own, 0), (parent, 0), (child, 1), (grandchild, 2)];
+        assert_eq!(listed(window, visual), nested);
+        let row = |visual: &mut VisualTestContext, id| at(visual, format!("rail-session-{id}"));
+        let (top, under) = (row(visual, parent).unwrap(), row(visual, child).unwrap());
+        assert!(under.left() > top.left() && under.top() >= top.bottom());
+        let deepest = row(visual, grandchild).unwrap();
+        assert!(deepest.left() > under.left() && deepest.top() >= under.bottom());
+        assert!(at(visual, format!("rail-subagent-toggle-{own}")).is_none());
+
+        let toggle = |visual: &mut VisualTestContext, id: i64| {
+            let at = at(visual, format!("rail-subagent-toggle-{id}")).unwrap();
+            visual.simulate_mouse_move(at.center(), None, Default::default());
+            visual.simulate_click(at.center(), Default::default());
+            visual.run_until_parked();
+        };
+        // A session in the middle folds what it started itself.
+        toggle(visual, child);
+        assert_eq!(listed(window, visual), nested[..3]);
+        toggle(visual, child);
+        // Folded, no row stays, not even the one in front of the user.
+        toggle(visual, parent);
+        assert_eq!(listed(window, visual), [(own, 0), (parent, 0)]);
+        assert!(at(visual, format!("rail-subagent-count-{parent}")).is_some());
+        window
+            .update(visual, |shell, w, cx| shell.open(child, w, cx))
+            .unwrap();
+        visual.run_until_parked();
+        assert_eq!(listed(window, visual), [(own, 0), (parent, 0)]);
+        // The compact rail's menu cannot unfold, so it lists every one.
+        window
+            .update(visual, |shell, _, cx| {
+                let rows = shell.project_rail_children(OTHER, cx);
+                assert_eq!(rows.len(), nested.len());
+            })
+            .unwrap();
+        toggle(visual, parent);
+        assert_eq!(listed(window, visual), nested);
+    }
+
+    #[gpui::test]
+    fn the_menu_starts_a_sub_session_in_the_parents_project(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, parent, shown) = window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        tree(window, visual, &[OTHER]);
+        let offered = |visual: &mut VisualTestContext, id| {
+            window
+                .update(visual, |shell, _, cx| {
+                    shell.session_menu_items(id, cx).iter().any(|item| {
+                        matches!(item, MenuItem::Action(action) if action.id == "new-sub-session")
+                    })
+                })
+                .unwrap()
+        };
+        assert!(offered(visual, parent));
+        assert!(
+            !offered(visual, shown),
+            "a blank chat has no row to nest under"
+        );
+        window
+            .update(visual, |shell, window, cx| {
+                assert_ne!(shell.workspace.project, OTHER);
+                shell.folded_started.insert(parent);
+                shell.run_menu(
+                    MenuTarget::Session(parent),
+                    "new-sub-session",
+                    None,
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let child = window
+            .update(visual, |shell, _, cx| {
+                let child = shell.workspace.active.unwrap();
+                assert_ne!(child, parent);
+                assert_eq!(shell.workspace.project, OTHER);
+                assert!(shell.blank_chat(child, cx), "nothing is sent for the user");
+                let saved = locked(&shell.store).unwrap().started_links().unwrap();
+                assert_eq!(saved.get(&child), Some(&parent));
+                child
+            })
+            .unwrap();
+        assert_eq!(listed(window, visual), [(parent, 0)]);
+        window
+            .update(visual, |shell, _, cx| {
+                let view = shell.sessions[&child].clone();
+                view.update(cx, |view, _| view.summary.has_messages = true);
+                shell
+                    .session_summaries
+                    .get_mut(&child)
+                    .unwrap()
+                    .has_messages = true;
+                shell.invalidate_chrome(cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert_eq!(listed(window, visual), [(parent, 0), (child, 1)]);
+    }
+
+    #[gpui::test]
+    fn a_pin_or_a_parent_put_away_lists_a_started_session_on_its_own(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, parent, _) = window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let ids = add_sessions(window, visual, 2);
+        let (child, grandchild) = (ids[0], ids[1]);
+        window
+            .update(visual, |shell, _, _| {
+                shell.started_by.insert(child, parent);
+                shell.started_by.insert(grandchild, child);
+            })
+            .unwrap();
+        tree(window, visual, &[OTHER]);
+        let run = |visual: &mut VisualTestContext, id, action: &str| {
+            window
+                .update(visual, |shell, window, cx| {
+                    shell.run_menu(MenuTarget::Session(id), action, None, window, cx)
+                })
+                .unwrap();
+            visual.run_until_parked();
+        };
+        // Pinned it leads the project, with what it started itself.
+        run(visual, child, "pin");
+        assert_eq!(
+            listed(window, visual),
+            [(child, 0), (grandchild, 1), (parent, 0)]
+        );
+        run(visual, child, "pin");
+        run(visual, parent, "archive");
+        assert_eq!(listed(window, visual), [(child, 0), (grandchild, 1)]);
+    }
+
+    #[gpui::test]
+    fn started_sessions_take_no_place_from_the_trees_limit(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, oldest, _) = window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let ids = add_sessions(window, visual, MAX_SESSIONS as u64 + 2);
+        let (parent, quiet, busy) = (ids[0], ids[1], ids[2]);
+        window
+            .update(visual, |shell, _, cx| {
+                shell.started_by.insert(quiet, parent);
+                shell.started_by.insert(busy, oldest);
+                shell.sessions[&busy].update(cx, |chat, _| chat.busy = true);
+            })
+            .unwrap();
+        tree(window, visual, &[OTHER]);
+        let rows = listed(window, visual);
+        // As many parents as fit, and past them the one whose child works.
+        let parents = rows.iter().filter(|(_, depth)| *depth == 0).count();
+        assert_eq!(parents, MAX_SESSIONS + 1);
+        assert_eq!(rows[rows.len() - 2..], [(oldest, 0), (busy, 1)]);
+        assert!(rows.contains(&(quiet, 1)));
+        window
+            .update(visual, |shell, _, cx| {
+                shell.sessions[&busy].update(cx, |chat, _| chat.busy = false);
+                let more =
+                    (shell.project_rail_tree_children(OTHER, cx).into_iter()).find_map(|row| {
+                        match row {
+                            ProjectRailRow::More { hidden, .. } => Some(hidden),
+                            _ => None,
+                        }
+                    });
+                assert_eq!(more, Some(1), "a child is not counted");
+            })
+            .unwrap();
     }
 
     #[gpui::test]

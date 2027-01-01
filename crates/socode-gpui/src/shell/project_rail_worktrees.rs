@@ -330,15 +330,16 @@ impl Shell {
                 last: false,
             });
             if self.rail_worktree_open(&tree.path) {
-                let mut sessions = sessions;
-                let (hidden, extra) =
-                    self.rail_listed(&mut sessions, &tree.path, MAX_WORKTREE_SESSIONS, cx);
+                let (sessions, hidden, extra) =
+                    self.rail_nested(sessions, &tree.path, MAX_WORKTREE_SESSIONS, true, cx);
                 rows.extend(
                     sessions
                         .into_iter()
-                        .map(|id| ProjectRailRow::WorktreeSession {
+                        .map(|s| ProjectRailRow::WorktreeSession {
                             project: project.to_owned(),
-                            id,
+                            id: s.id,
+                            depth: s.depth,
+                            children: s.children,
                             last: false,
                         }),
                 );
@@ -997,6 +998,53 @@ mod tests {
         visual.run_until_parked();
     }
 
+    #[gpui::test]
+    fn a_session_started_in_the_same_worktree_is_nested_there(cx: &mut TestAppContext) {
+        let (f, mut visual) = fixture(cx);
+        let visual = &mut visual;
+        expand(&f, visual, &[f.managed.as_str()]);
+        f.window
+            .update(visual, |shell, _, cx| {
+                shell
+                    .session_worktrees
+                    .insert(f.direct, Some(f.managed.clone()));
+                shell.started_by.insert(f.direct, f.in_worktree);
+                let rows: Vec<_> = (shell.project_rail_tree_children(&f.main, cx).into_iter())
+                    .filter_map(|row| match row {
+                        ProjectRailRow::WorktreeSession { id, depth, .. } => Some((id, depth)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(rows, [(f.in_worktree, 0), (f.direct, 1)]);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_sub_session_works_in_its_parents_worktree(cx: &mut TestAppContext) {
+        let (f, mut visual) = fixture(cx);
+        let visual = &mut visual;
+        expand(&f, visual, &[f.managed.as_str()]);
+        for (parent, copy) in [(f.in_worktree, &f.managed), (f.direct, &f.main)] {
+            f.window
+                .update(visual, |shell, window, cx| {
+                    shell.new_sub_session(parent, window, cx)
+                })
+                .unwrap();
+            visual.run_until_parked();
+            f.window
+                .update(visual, |shell, _, cx| {
+                    let child = shell.workspace.active.unwrap();
+                    assert_eq!(shell.started_by.get(&child), Some(&parent));
+                    assert_eq!(
+                        path_key(shell.session_working_copy(child, cx)),
+                        path_key(copy)
+                    );
+                })
+                .unwrap();
+        }
+    }
+
     fn loads(f: &Fixture, visual: &mut VisualTestContext) -> usize {
         f.window
             .update(visual, |shell, _, _| shell.rail_worktrees.loads)
@@ -1334,6 +1382,17 @@ mod tests {
             row.left() > own.left(),
             "a worktree's sessions sit further in"
         );
+
+        // Started by a session of the project, it still stays in its worktree.
+        f.window
+            .update(visual, |shell, _, _| {
+                shell.started_by.insert(f.in_worktree, f.direct);
+            })
+            .unwrap();
+        assert_eq!(rows(visual), listed);
+        f.window
+            .update(visual, |shell, _, _| shell.started_by.clear())
+            .unwrap();
 
         // Once its worktree is removed, a session is the project's again.
         f.window

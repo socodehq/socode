@@ -3,6 +3,8 @@
 //! carries a count and its most urgent child's state. Opened, each running
 //! subagent gets a row (state, name - detail, model, age), and a click opens
 //! its own view in the session's pane. Finished subagents leave the list.
+//! A session that started others (`rail_nested`) has one chevron for both;
+//! its list starts open.
 use super::project_rail::ProjectRailRow;
 use super::*;
 use crate::transcript::subagents::Subagent;
@@ -25,26 +27,34 @@ impl Shell {
         rows: Vec<ProjectRailRow>,
         cx: &App,
     ) -> Vec<ProjectRailRow> {
-        if self.expanded_subagents.is_empty() {
-            return rows;
-        }
         let mut out = Vec::with_capacity(rows.len());
         let mut inserted = false;
         for row in rows {
             let parent = match &row {
-                ProjectRailRow::Session { project, id, .. } => Some((project.clone(), *id, false)),
-                ProjectRailRow::WorktreeSession { project, id, .. } => {
-                    Some((project.clone(), *id, true))
+                ProjectRailRow::Session {
+                    project,
+                    id,
+                    depth,
+                    children,
+                    ..
+                } if self.subagents_listed(*id, !children.is_empty()) => {
+                    Some((project.clone(), *id, false, *depth))
+                }
+                ProjectRailRow::WorktreeSession {
+                    project,
+                    id,
+                    depth,
+                    children,
+                    ..
+                } if self.subagents_listed(*id, !children.is_empty()) => {
+                    Some((project.clone(), *id, true, *depth))
                 }
                 _ => None,
             };
             out.push(row);
-            let Some((project, session, nested)) = parent else {
+            let Some((project, session, nested, depth)) = parent else {
                 continue;
             };
-            if !self.expanded_subagents.contains(&session) {
-                continue;
-            }
             for subagent in self.running_subagents(session, cx) {
                 inserted = true;
                 out.push(ProjectRailRow::Subagent {
@@ -52,6 +62,7 @@ impl Shell {
                     session,
                     id: subagent.row.id,
                     nested,
+                    depth,
                     last: false,
                 });
             }
@@ -68,29 +79,65 @@ impl Shell {
         out
     }
 
-    pub(super) fn toggle_subagent_list(&mut self, session: i64, cx: &mut Context<Self>) {
-        if !self.expanded_subagents.remove(&session) {
-            self.expanded_subagents.insert(session);
+    /// Whether the list under `session` is open. With sessions it started in
+    /// it, it is until folded; with subagents alone, only once opened.
+    pub(super) fn subagents_listed(&self, session: i64, started: bool) -> bool {
+        if started {
+            !self.folded_started.contains(&session)
+        } else {
+            self.expanded_subagents.contains(&session)
+        }
+    }
+
+    fn toggle_subagent_list(&mut self, session: i64, started: bool, cx: &mut Context<Self>) {
+        let list = if started {
+            &mut self.folded_started
+        } else {
+            &mut self.expanded_subagents
+        };
+        if !list.remove(&session) {
+            list.insert(session);
         }
         self.projects_frame.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
-    /// A session row's subagent count and its disclosure. Collapsed, the
-    /// count shows with its most urgent child's state and the chevron waits
-    /// for hover; open, the chevron stays.
+    /// What a folded session tells of itself on the row it is folded under.
+    fn started_state(&self, id: i64, cx: &App) -> Option<State> {
+        let meta = self.session_metadata(id, cx);
+        if meta.needs_approval() {
+            Some(State::Waiting)
+        } else if meta.responding() || meta.busy {
+            Some(State::Working)
+        } else {
+            (self.unseen_finished.contains(&id)).then_some(State::Done)
+        }
+    }
+
+    /// A session row's count of running subagents and of the sessions it
+    /// `started`, and its disclosure. Collapsed, the count shows with its
+    /// most urgent child's state and the chevron waits for hover; open, the
+    /// chevron stays.
     pub(super) fn subagent_disclosure(
         &mut self,
         session: i64,
+        started: &[i64],
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, AnyElement)> {
         let running = self.running_subagents(session, cx);
-        if running.is_empty() {
+        let count = running.len() + started.len();
+        if count == 0 {
             return None;
         }
-        let count = running.len();
-        let expanded = self.expanded_subagents.contains(&session);
-        let signal = model::collapsed_signal(running.iter().map(|s| s.row.state));
+        let has_started = !started.is_empty();
+        let expanded = self.subagents_listed(session, has_started);
+        let states: Vec<State> = (started.iter())
+            .filter_map(|id| self.started_state(*id, cx))
+            .collect();
+        // A session finished out of sight is news; a finished subagent is not.
+        let done = states.contains(&State::Done).then_some(State::Done);
+        let signal =
+            model::collapsed_signal((running.iter().map(|s| s.row.state)).chain(states)).or(done);
         let badge = div()
             .debug_selector(move || format!("rail-subagent-count-{session}"))
             .flex_shrink_0()
@@ -108,15 +155,17 @@ impl Shell {
             .child(format!("+{count}"))
             .into_any_element();
         let label = format!(
-            "{} {count} child agent{}",
+            "{} {count} child {}{}",
             if expanded { "Hide" } else { "Show" },
+            if has_started { "session" } else { "agent" },
             if count == 1 { "" } else { "s" }
         );
         let chevron = div()
             .id(("rail-subagent-toggle", session as u64 as usize))
             .debug_selector(move || format!("rail-subagent-toggle-{session}"))
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(label.clone())
+            .tooltip(crate::theme::tip(label))
             .aria_expanded(expanded)
             .size(px(18.))
             .flex_shrink_0()
@@ -139,7 +188,7 @@ impl Shell {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.toggle_subagent_list(session, cx);
+                this.toggle_subagent_list(session, has_started, cx);
             }))
             .into_any_element();
         Some((badge, chevron))
@@ -206,7 +255,7 @@ impl Shell {
         project: String,
         session: i64,
         id: String,
-        nested: bool,
+        indent: f32,
         last: bool,
         plate: Option<super::project_rail_tree::WorktreePlate>,
         cx: &mut Context<Self>,
@@ -253,12 +302,6 @@ impl Shell {
         };
         let model = row.model.clone();
         let age = model::short_time_ago(subagent.clock.first_seen, now);
-        let indent = SUBAGENT_INDENT
-            + if nested {
-                super::project_rail_tree::NESTED_INDENT
-            } else {
-                0.
-            };
         let target = id.clone();
         frame
             .child(
@@ -269,7 +312,7 @@ impl Shell {
                     selected,
                 )
                 .debug_selector(move || format!("rail-subagent-{target}"))
-                .ml(px(22. + indent))
+                .ml(px(22. + SUBAGENT_INDENT + indent))
                 .gap(px(6.))
                 .text_size(px(12.))
                 .child(crate::subagent_dot::dot(row.state, mark.as_ref()))

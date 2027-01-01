@@ -74,14 +74,18 @@ impl Shell {
     }
     /// groupStartedSessions: each listed session another started joins the
     /// listed session at the top of its chain; one whose caller is not listed
-    /// stays where it is.
-    pub(super) fn started_groups(&self, ids: &[i64]) -> (HashMap<i64, Vec<i64>>, HashSet<i64>) {
+    /// stays where it is, as does one in `apart`.
+    pub(super) fn started_groups(
+        &self,
+        ids: &[i64],
+        apart: &HashSet<i64>,
+    ) -> (HashMap<i64, Vec<i64>>, HashSet<i64>) {
         let listed: HashSet<i64> = ids.iter().copied().collect();
         let caller = |id: i64| {
             self.started_by
                 .get(&id)
                 .copied()
-                .filter(|p| listed.contains(p))
+                .filter(|p| listed.contains(p) && !apart.contains(&id))
         };
         let mut groups: HashMap<i64, Vec<i64>> = HashMap::new();
         let mut children = HashSet::new();
@@ -134,7 +138,7 @@ impl Shell {
             // Original Sidebar.tsx leaves /operator launches in the list.
             (HashMap::new(), HashSet::new())
         } else {
-            self.started_groups(ids)
+            self.started_groups(ids, &HashSet::new())
         };
         let now = Instant::now();
         let mut animating = false;

@@ -465,6 +465,12 @@ impl Shell {
             items.push(MenuAction::new("reminder:cancel", "Cancel reminder").into());
             items.push(MenuItem::Separator);
         }
+        if !multiple && summary.has_messages && !summary.archived {
+            items.extend([
+                MenuAction::new("new-sub-session", "New sub-session").into(),
+                MenuItem::Separator,
+            ]);
+        }
         items.push(MenuAction::new("pin", if all_pinned { "Unpin" } else { "Pin" }).into());
         if !multiple {
             items.extend([
@@ -584,6 +590,7 @@ impl Shell {
                 let host = self.menu_rename_host;
                 self.start_rename_in(RenameTarget::Session(id), host, window, cx)
             }
+            "new-sub-session" => self.new_sub_session(id, window, cx),
             "link-work-item" => self.open_link_dialog(id, window, cx),
             "reminder:cancel" => {
                 let occurrences: Vec<_> = self

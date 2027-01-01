@@ -83,6 +83,9 @@ impl Shell {
                         .map(|id| ProjectRailRow::WorktreeSession {
                             project: project.to_owned(),
                             id,
+                            // Flat: a drop saves the order shown here.
+                            depth: 0,
+                            children: Vec::new(),
                             last: false,
                         }),
                 );
