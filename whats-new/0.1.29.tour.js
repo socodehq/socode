@@ -233,6 +233,55 @@ const ignored = t => {
   return out;
 };
 
-const STEPS = [setup, migrate, sessions, branches, ignored];
+// 6. The So Many Sessions plugin: the open sessions as cards, which get a
+// summary and a tag, and one that is done is archived with its worktree.
+const CARDS = [
+  ['Gift cards', 'Can close', 'positive', 'gift-cards', ['Customers can pay', 'with a gift card.'], ['Merged, and all', 'tests pass.']],
+  ['Email provider', 'Needs you', 'warning', 'order-emails', ['Compares providers', 'for order emails.'], ['Two are left.', 'Pick one.']],
+  ['Faster search', 'Waiting', 'muted', 'faster-search', ['Makes product search', 'six times faster.'], ['The pull request', 'waits for a review.']],
+  ['Stock badges', 'Unfinished', 'accent', 'main', ['Shows a badge when', 'stock runs low.'], ['The badge itself', 'is still missing.']],
+  ['Discount codes', 'Can close', 'positive', 'main', ['Explains how codes', 'are checked.'], ['Answered. Nothing', 'is left to do.']],
+];
+const ASK = 5, DELETE = 7.1;
+const manySessions = t => {
+  const out = [...glow(230, 260, 250, 'positive', t), ...glow(580, 260, 250, 'accent', t)];
+  const w = 172, h = 306, step = w + 12, top = 112;
+  const gone = glide(seg(t, DELETE + .2, DELETE + .6)), moved = glide(seg(t, DELETE + .45, DELETE + 1));
+  CARDS.forEach(([title, tag, color, branch, about, stands], i) => {
+    const first = i === 0, last = i === CARDS.length - 1, come = ease(seg(t, i * .1, .5 + i * .1));
+    const on = come * (first ? 1 - gone : last ? moved : 1);
+    if (on <= 0) return;
+    const x = 38 + (i - moved) * step + (first ? moved * step : 0), y = top + 18 * (1 - come) + (first ? 14 * gone : 0), ix = x + 16;
+    // The summary replaces grey lines, one card after the other.
+    const ready = last ? 1 : seg(t, 2 + i * .4, 2.4 + i * .4), read = seg(ready, .5, 1), grey = on * (1 - seg(ready, 0, .5));
+    const asks = first ? seg(t, ASK + .1, ASK + .35) : 0, body = on * read * (1 - asks);
+    out.push(...pane(x, y, w, h, on));
+    const tw = tag.length * 6.4 + 18;
+    out.push(...box(ix, y + 16, tw, 22, color, .18 * on * read, 7), ...text(ix + tw / 2, y + 20, tag, on * read, {size: 11.5, weight: 'semibold', align: 'center', color}));
+    out.push(...box(ix, y + 16, 62, 22, 'ink', .07 * grey, 7));
+    out.push(...text(ix, y + 50, title, on, {size: 15, weight: 'semibold'}), ...quiet(ix, y + 72, branch, on, {size: 11.5}));
+    [0, 1, 3, 4].forEach((line, k) => out.push(...box(ix, y + 102 + line * 21, k % 2 ? 92 : 136, 9, 'ink', (.07 + .03 * Math.sin(t * 5 + i)) * grey, 4)));
+    about.forEach((line, k) => out.push(...text(ix, y + 98 + k * 18, line, body, {size: 12.5})));
+    out.push(...quiet(ix, y + 146, 'Where it stands', body, {size: 11}));
+    stands.forEach((line, k) => out.push(...text(ix, y + 164 + k * 18, line, body, {size: 12.5})));
+    const foot = on * (1 - asks);
+    out.push(...rule(ix, y + h - 54, x + w - 16, y + h - 54, foot), ...box(x + w - 86, y + h - 42, 70, 28, 'ink', .05 * foot, 7), ...edge(x + w - 86, y + h - 42, 70, 28, .2 * foot, 7));
+    out.push(...text(x + w - 51, y + h - 36, 'Archive', foot, {size: 12, weight: 'medium', align: 'center'}));
+    if (!first) return;
+    // The question about its worktree, in the card itself.
+    out.push(...text(ix, y + 98, 'Delete its worktree', on * asks, {size: 12.5}), ...text(ix, y + 116, 'too?', on * asks, {size: 12.5}));
+    ['Archive and delete', 'Keep worktree'].forEach((label, k) => out.push(
+      ...box(ix, y + 146 + k * 38, w - 32, 30, 'ink', .05 * on * asks, 7), ...edge(ix, y + 146 + k * 38, w - 32, 30, .2 * on * asks, 7),
+      ...text(x + w / 2, y + 153 + k * 38, label, on * asks, {size: 12, weight: 'medium', align: 'center', color: k ? 'ink' : 'negative'})));
+    out.push(...quiet(x + w / 2, y + 228, 'Cancel', on * asks, {size: 12, align: 'center'}));
+    out.push(...pulse(x + w - 51, y + h - 28, t, ASK - .15), ...pulse(x + w / 2, y + 161, t, DELETE - .15));
+  });
+  out.push(...say('So many sessions open?', 'The plugin shows a project’s sessions as cards.', during(t, .1, 2)));
+  out.push(...say('See what each one is about', 'A summary, where it stands, and a tag.', during(t, 2.05, 4.7)));
+  out.push(...say('Archive what is done', 'Its worktree can go with it.', seg(t, 4.75, 5)));
+  return out;
+};
+
+const STEPS = [setup, migrate, sessions, branches, ignored, manySessions];
 
 return (t, step) => visual.canvas(STEPS[step](t), {width: 800, height: 450});
