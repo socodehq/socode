@@ -318,7 +318,7 @@ fn superset_and_conductor_find_their_sessions_in_the_agents_files() {
     );
     for tool in [Tool::Superset, Tool::Conductor] {
         let found = home.found(tool);
-        assert_eq!(found.projects, [app.clone()], "{tool:?}");
+        assert_eq!(found.projects, std::slice::from_ref(&app), "{tool:?}");
         let [session] = &found.sessions[..] else {
             panic!("{tool:?}: {:?}", found.sessions);
         };
