@@ -308,6 +308,9 @@ pub struct ModeEntry {
     pub sidebar: bool,
 }
 
+/// The SOCode version `panels[].areas` came with.
+pub const PANEL_AREAS_SINCE: &str = "0.1.30";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PanelArea {
@@ -325,13 +328,26 @@ pub struct PanelEntry {
     pub id: String,
     pub title: String,
     pub icon: String,
+    /// Where it goes unless the user picks another of `areas`.
     pub area: PanelArea,
+    /// Every place the panel works in, `area` among them; the user picks one
+    /// in the plugin's settings. Empty: `area` only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<PanelArea>,
     /// An HTML page of the plugin drawn in a Chromium view instead of a
     /// declarative tree (ui.md §10). Without a worker the page has no host
     /// methods; with one it talks to the worker (`panel.message`,
     /// `panel.post`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
+}
+
+impl PanelEntry {
+    /// The places the panel can go, its own first.
+    pub fn places(&self) -> Vec<PanelArea> {
+        let others = self.areas.iter().copied().filter(|a| *a != self.area);
+        std::iter::once(self.area).chain(others).collect()
+    }
 }
 
 /// Where a plugin button shows.
@@ -862,6 +878,14 @@ impl Contributes {
             check_text("service description", &service.description, 1024)?;
         }
         for panel in &self.panels {
+            let twice =
+                (panel.areas.iter().enumerate()).any(|(ix, area)| panel.areas[..ix].contains(area));
+            if twice || (!panel.areas.is_empty() && !panel.areas.contains(&panel.area)) {
+                return Err(Error::invalid(format!(
+                    "panel \"{}\" areas must name each place once, its area among them",
+                    panel.id
+                )));
+            }
             if let Some(entry) = &panel.entry
                 && !(entry.ends_with(".html") || entry.ends_with(".htm"))
             {

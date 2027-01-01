@@ -19,16 +19,12 @@ pub(crate) struct SurfaceView {
 }
 
 impl SurfaceView {
-    pub(crate) fn new(
-        view: Entity<PluginView>,
-        surface: &'static str,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(crate) fn new(view: Entity<PluginView>, surface: &'static str, focus: FocusHandle) -> Self {
         let mut context = KeyContext::default();
         context.add(surface);
         Self {
             view,
-            focus: cx.focus_handle(),
+            focus,
             surface,
             context,
         }

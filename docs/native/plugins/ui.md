@@ -12,8 +12,8 @@ is the detail.
 |---|---|---|---|
 | Mode | `modes` | a full window mode, pinned by the user to a ⌃1–⌃4 slot, or opened from Everywhere and the palette | open until the app quits, unless the user sets "stop when hidden" |
 | Mode rail | `modes[].sidebar` | the rail beside the mode, above the mode bar: a second view of the mode with `area: "sidebar"` | as its mode |
-| Right panel tab | `panels` with `"area": "right"` | a tab in the right panel strip (`panel_tabs`, stored by string key like `ExtraTab`) | while the tab is open |
-| Dock tab | `panels` with `"area": "dock"` | a tab in the terminal dock (`code_shell::dock::add_tab`) | while the tab is open |
+| Right panel tab | `panels` with `"area": "right"` | a tab in the right panel strip (`panel_tabs`, stored by string key like `ExtraTab`) | there from the start, until the user closes it or turns the panel off |
+| Dock tab | `panels` with `"area": "dock"` | a tab in the terminal dock (`code_shell::dock::add_tab`) | in every open dock, until the user closes it or turns the panel off |
 | Title tab | `panels` with `"area": "tab"` | a tab in a tab group, splittable like any pane | while the tab is open; reopened on restart from its side record |
 | Settings page | `settings` | Plugins → Installed → the plugin's settings | drawn by the host from the declared settings; no tree |
 | Status item | `statusItems` | a row at the top of the footer's Plugins menu, with the plugin's name | text, tone and command; updated with `statusItem.update` |
@@ -22,6 +22,9 @@ is the detail.
 | Notification | `notifications.show` | SOCode's notice area | — |
 | Custom editor | `customEditors` (`web` tier) | the file pane, with a toggle beside Source | while the file is open; see §10 |
 | HTML panel | `panels` with an `entry` (`web` tier and up) | any panel area above, drawn as the plugin's page instead of a tree | as the panel; see §10 |
+
+A right-panel or dock tab opens its view the first time it is looked at. A
+panel with `areas` goes where the user picked (contribution-points.md §13).
 
 Each open surface is a **view** with an id the host assigns (`v12`). A mode,
 panel or dialog sends its own trees; one plugin can have several views open at

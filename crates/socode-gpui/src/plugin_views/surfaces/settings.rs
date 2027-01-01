@@ -1,14 +1,103 @@
-//! A plugin's modes under its row in Plugins → Installed: each mode's place on
-//! the mode bar with Pin / Unpin, and whether its program keeps running
-//! once a mode was opened or stops while its modes are hidden.
+//! A plugin's panels and modes under its row in Plugins → Installed: each
+//! panel's switch and place, each mode's place on the mode bar with Pin /
+//! Unpin, and whether its program keeps running once a mode was opened or
+//! stops while its modes are hidden. What is not in place says how to open it.
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, ElementId, SharedString, Window, div, px};
+use socode_plugins::contributions::PanelArea;
 
 use super::store::{set_stop_when_hidden, stops_when_hidden};
-use super::{Kind, PluginModeId, Surfaces, entries};
+use super::{Entry, Kind, PluginModeId, Surfaces, entries, panels};
 use crate::modes::{AppMode, MAX_MODES};
+use crate::settings::widgets::{segmented_control, switch_control};
 use crate::theme::content;
+
+/// A panel's line in its plugin's settings.
+pub(crate) struct PanelLine {
+    pub title: String,
+    pub note: String,
+    /// Where it goes, when the plugin offers more than one place, and the
+    /// switch.
+    pub control: AnyElement,
+}
+
+/// "press ⌘P and choose “Lounge: Open Lounge”".
+fn how_to_open(entry: &Entry, cx: &App) -> String {
+    let choose = format!("choose “{}”", super::command_title(entry));
+    match crate::shell::empty_workspace::bound_shortcut(&crate::shell::OpenCommandPalette, cx) {
+        Some(keys) => format!("press {keys} and {choose}"),
+        None => format!("open the command palette and {choose}"),
+    }
+}
+
+/// The panels of plugin `key`, when it is on here.
+pub(crate) fn panel_lines(key: &str, cx: &App) -> Vec<PanelLine> {
+    (entries().into_iter().map(|(_, e)| e))
+        .filter(|e| e.kind != Kind::Mode && e.key == key && e.available)
+        .map(|entry| panel_line(entry, cx))
+        .collect()
+}
+
+fn panel_line(entry: Entry, cx: &App) -> PanelLine {
+    let id = entry.id;
+    let on = panels::is_on(&entry, cx);
+    let note = match entry.kind {
+        _ if !on => format!("Not shown. To open it, {}.", how_to_open(&entry, cx)),
+        Kind::Right => "Has its tab in the right panel.".to_owned(),
+        Kind::Dock => "Has its tab in the terminal dock, whenever the dock is open.".to_owned(),
+        _ => "Open as a tab.".to_owned(),
+    };
+    let places: Vec<PanelArea> = entry.places.iter().flatten().copied().collect();
+    let place = (places.len() > 1).then(|| {
+        let options: Vec<(&'static str, &str)> = places.iter().map(|a| name_of(*a)).collect();
+        let current = places.iter().find(|a| panels::kind_of(**a) == entry.kind);
+        let value = current.map_or("", |area| name_of(*area).0);
+        let name = format!("plugin-panel-place-{id}");
+        segmented_control(
+            &name,
+            &name,
+            "Place",
+            value,
+            &options,
+            move |pick, window, cx| {
+                if let Some(area) = places.iter().find(|a| name_of(**a).0 == pick) {
+                    panels::set_area(id, *area, window, cx);
+                }
+            },
+        )
+    });
+    let name = format!("plugin-panel-{id}");
+    let switch = switch_control(
+        SharedString::from(name.clone()),
+        name,
+        format!("Show {}", entry.title),
+        on,
+        false,
+        move |on, window, cx| panels::set_on(id, on, window, cx),
+    );
+    PanelLine {
+        title: entry.title.to_owned(),
+        note,
+        control: div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(10.))
+            .children(place)
+            .child(switch)
+            .into_any_element(),
+    }
+}
+
+/// A place's id and the name the user reads.
+fn name_of(area: PanelArea) -> (&'static str, &'static str) {
+    match area {
+        PanelArea::Right => ("right", "Right panel"),
+        PanelArea::Dock => ("dock", "Terminal dock"),
+        PanelArea::Tab => ("tab", "Tab"),
+    }
+}
 
 /// The card's mode rows for plugin `key`, when it has modes and is on.
 pub(crate) fn card(key: &str, cx: &App) -> Option<AnyElement> {
@@ -30,8 +119,9 @@ pub(crate) fn card(key: &str, cx: &App) -> Option<AnyElement> {
         let place = match slot {
             Some(slot) => format!("{} mode · on the mode bar, ⌃{slot}", id.title()),
             None => format!(
-                "{} mode · not pinned; open it from the palette or the mode bar's +",
-                id.title()
+                "{} mode · not pinned. To open it, {}, or use the mode bar's +.",
+                id.title(),
+                (id.entry()).map_or_else(String::new, |entry| how_to_open(&entry, cx))
             ),
         };
         let pinned = slot.is_some();

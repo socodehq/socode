@@ -812,13 +812,15 @@ fn declared_views(manifest: &Manifest) -> Vec<Target> {
             })
             .chain(rail)
         })
-        .chain(contributes.panels.iter().map(|p| Target {
-            id: p.id.clone(),
-            area: match p.area {
-                PanelArea::Right => "right",
-                PanelArea::Dock => "dock",
-                PanelArea::Tab => "tab",
-            },
+        .chain(contributes.panels.iter().flat_map(|p| {
+            p.places().into_iter().map(|area| Target {
+                id: p.id.clone(),
+                area: match area {
+                    PanelArea::Right => "right",
+                    PanelArea::Dock => "dock",
+                    PanelArea::Tab => "tab",
+                },
+            })
         }))
         .collect()
 }

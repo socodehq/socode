@@ -1127,3 +1127,77 @@ fn a_plugins_panel_is_drawn_in_every_frame_of_the_window(cx: &mut TestAppContext
         assert_eq!(draws("fake-outline", dock, visual), 0);
     }
 }
+
+#[gpui::test]
+fn a_plugins_panel_joins_an_open_dock_and_stays_away_once_closed(cx: &mut TestAppContext) {
+    const LOGS: &str = "plugin:local.logs/logs";
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("socode-plugin.json"),
+        r#"{"manifestVersion":1,"id":"logs","name":"Logs","version":"1.0.0",
+            "engines":{"socode":">=0.1.0"},"execution":"web",
+            "contributes":{"panels":[{"id":"logs","title":"Logs","icon":"web",
+                "area":"dock","areas":["dock","tab"],"entry":"panel.html"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("panel.html"), "<p>Logs</p>").unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let store = socode_core::store::Store::open_monocode(&data.path().join("app.db")).unwrap();
+    socode_core::plugins::add_dev_folder(&store, dir.path()).unwrap();
+    let lockfile = socode_core::plugins::socode_plugins::discovery::Verify::Lockfile;
+    for found in socode_core::plugins::load(&store, lockfile) {
+        let fingerprint = found.fingerprint().unwrap();
+        socode_core::plugins::approve(&store, found.key(), fingerprint).unwrap();
+    }
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let store = std::sync::Arc::new(std::sync::Mutex::new(store));
+    visual.update(|_, cx| crate::plugins::init(store, cx));
+    visual.run_until_parked();
+    let tabs = |visual: &mut VisualTestContext| {
+        let count = |shell: &Shell| shell.terminals.get(PROJECT).map_or(0, Vec::len);
+        window
+            .update(visual, |shell, _, cx| {
+                let plugin = shell.find_dock_view(PROJECT, LOGS, cx).is_some();
+                (count(shell), plugin, shell.workspace.docks[PROJECT].active)
+            })
+            .unwrap()
+    };
+    let add = |id: &'static str, visual: &mut VisualTestContext| {
+        feature(window, visual, |window, cx| {
+            let tab = DockTab {
+                id: id.into(),
+                title: id.into(),
+                icon: "clock",
+                view: cx.new(|_| FakeView("fake-dock-view")).into(),
+                focus: None,
+                controls: None,
+                checkout: context::focused_checkout(cx).unwrap_or_default(),
+                on_close: None,
+                on_placement: None,
+                reveal: true,
+            };
+            dock::add_tab(tab, window, cx).unwrap();
+        });
+        visual.run_until_parked();
+    };
+    // A closed dock is left alone: opening it would show no terminal.
+    window
+        .update(visual, |shell, _, cx| {
+            assert!(shell.find_dock_view(PROJECT, LOGS, cx).is_none());
+            cx.notify();
+        })
+        .unwrap();
+    add("first", visual);
+    assert_eq!(tabs(visual), (2, true, 0), "behind the tab in front");
+
+    // The user closes it: it does not come back with the next frame.
+    window
+        .update(visual, |shell, window, cx| {
+            shell.close_terminal(1, window, cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    add("second", visual);
+    assert_eq!(tabs(visual), (2, false, 1));
+}

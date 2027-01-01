@@ -64,7 +64,7 @@ const KEY_WIDTH: f32 = 112.;
 /// The shortcut the live keymap gives `action`, written as the menus write it.
 /// The binding with the fewest modifiers wins, so ⌘P shows rather than its
 /// ⇧⌘P alias; among equals the last one does (⌘T over ⌘N).
-pub(super) fn bound_shortcut(action: &dyn Action, cx: &App) -> Option<String> {
+pub(crate) fn bound_shortcut(action: &dyn Action, cx: &App) -> Option<String> {
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
     let modifiers = |binding: &gpui::KeyBinding| -> usize {

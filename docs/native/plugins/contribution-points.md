@@ -397,7 +397,7 @@ the workspace loads normally.
 
 ```json
 "panels": [
-  { "id": "pods", "title": "Pods", "icon": "server", "area": "right" },
+  { "id": "pods", "title": "Pods", "icon": "server", "area": "right", "areas": ["right", "dock"] },
   { "id": "logs", "title": "Logs", "icon": "terminal", "area": "dock" },
   { "id": "release", "title": "Release", "icon": "rocket", "area": "tab" },
   { "id": "counter", "title": "Counter", "icon": "rocket", "area": "dock", "entry": "panel.html" }
@@ -431,6 +431,29 @@ Messages are untrusted both ways.
 | `right` | a right-panel tab through `code_shell::panel_tabs` (`RightTab::Extra`, string-keyed) |
 | `dock` | a dock tab through `code_shell::dock::add_tab` |
 | `tab` | a title-bar tab that can be split, grouped and moved like other tabs |
+
+`areas` (since 0.1.30) lists every place the panel works in, `area` among
+them; `area` is where it goes unless the user picks another. `view.open`
+says which one it is in. Without `areas` the panel stays in `area`. An older
+SOCode refuses a manifest with `areas`, so `engines.socode` must be at least
+`>=0.1.30`.
+
+A panel has its tab without being opened first
+(`plugin_views/surfaces/panels.rs`):
+
+- `right`: the tab is in the right panel's strip, never selected by itself.
+- `dock`: the tab joins a project's dock whenever the dock is open, behind
+  the tab in front. A closed dock is left alone, so opening it still starts a
+  terminal.
+- `tab`: only when the user opens it; the workspace keeps it from then on.
+
+The view opens (and a worker or page starts) once the tab is looked at.
+Plugins → Installed → the plugin has a switch for each panel, the place when
+`areas` offers more than one, and, for a panel that is not shown, the palette
+entry that opens it. Closing a right-panel or dock tab turns its switch off;
+opening the panel from the palette turns it on. Kept in
+`plugins.panels.<key>/<id>` as `{ "shown": false, "area": "dock" }`, where an
+absent part is the plugin's own.
 
 `TitleTab` gets no plugin variant in the saved workspace. Plugin title tabs
 are kept in a side record (`Workspace::plugin_tabs`, keyed by tab id, holding

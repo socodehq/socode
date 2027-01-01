@@ -50,7 +50,7 @@ mod drag_ghost;
 pub(crate) use detached_window::DetachedRoot;
 #[cfg(test)]
 mod detached_window_tests;
-mod empty_workspace;
+pub(crate) mod empty_workspace;
 // The mobile emulator's hub and tool jobs (P2), and its panes (P5).
 mod edit_environment;
 pub(crate) mod emulator_agent;
@@ -4078,7 +4078,8 @@ impl Shell {
         if let Some(live) = self.terminals.get_mut(project)
             && ix < live.len()
         {
-            live.remove(ix);
+            let closed = live.remove(ix);
+            crate::plugin_views::surfaces::dock_tab_closed(&closed, cx);
         }
         let Some(dock) = self.workspace.docks.get_mut(project) else {
             return;

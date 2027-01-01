@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use crate::capabilities::REASON_SINCE;
-use crate::contributions::Point;
+use crate::contributions::{PANEL_AREAS_SINCE, Point};
 use crate::manifest::{Manifest, field_since};
 use crate::version::Version;
 use crate::{Error, Result, hooks, host_api, ui};
@@ -69,6 +69,9 @@ pub fn requirements(
                 format!("contribution `{}`", policy.key),
             ));
         }
+    }
+    if contributes.panels.iter().any(|p| !p.areas.is_empty()) {
+        reqs.extend(requirement(PANEL_AREAS_SINCE, "panel `areas`".to_owned()));
     }
     for event in &contributes.events {
         if let Some(since) = host_api::event_since(&event.on) {
@@ -158,7 +161,7 @@ mod tests {
 
     /// The release after the newest tag when the tables were derived;
     /// raise it with each release.
-    const NEXT_RELEASE: &str = "0.1.29";
+    const NEXT_RELEASE: &str = "0.1.30";
 
     fn manifest(engine: &str, capabilities: &str, contributes: &str) -> Manifest {
         Manifest::parse(&format!(
@@ -210,10 +213,31 @@ mod tests {
                 .map(|(f, s)| (format!("field {f}"), *s)),
         );
         all.push(("capability reason".to_owned(), REASON_SINCE));
+        all.push(("panel areas".to_owned(), PANEL_AREAS_SINCE));
         for (what, since) in all {
             let version = Version::parse(since).unwrap_or_else(|e| panic!("{what}: {e}"));
             assert!(version <= next, "{what}: {since} is after {NEXT_RELEASE}");
             assert!(version.pre.is_none(), "{what}: {since}");
+        }
+    }
+
+    #[test]
+    fn a_panel_names_the_places_it_can_go() {
+        let with = |areas: &str| {
+            let panels = format!(
+                r#""panels":[{{"id":"b","title":"B","icon":"web","area":"right","areas":{areas}}}]"#
+            );
+            manifest(">=0.1.29", "", &panels)
+        };
+        let m = with(r#"["dock","right"]"#);
+        use crate::contributions::PanelArea::{Dock, Right};
+        assert_eq!(m.contributes.panels[0].places(), [Right, Dock]);
+        let tier = crate::tier::Tier::Script;
+        m.contributes.validate(tier).unwrap();
+        let error = check_engine(&m, &set(&[]), &set(&[])).unwrap_err();
+        assert!(error.to_string().contains("0.1.30"), "{error}");
+        for wrong in [r#"["dock"]"#, r#"["right","right"]"#] {
+            assert!(with(wrong).contributes.validate(tier).is_err(), "{wrong}");
         }
     }
 

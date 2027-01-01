@@ -940,3 +940,100 @@ fn a_click_on_a_plugins_picture_opens_it_with_the_others(cx: &mut TestAppContext
         Source::Path(dir.path().join("c.webp"))
     );
 }
+
+/// A plugin with a page for the right panel or the dock, and one for a tab.
+fn panels_plugin(store: &Database) -> tempfile::TempDir {
+    let plugin = tempfile::tempdir().unwrap();
+    std::fs::write(
+        plugin.path().join("socode-plugin.json"),
+        r#"{"manifestVersion":1,"id":"board","name":"Board","version":"1.0.0",
+            "engines":{"socode":">=0.1.0"},"execution":"web",
+            "contributes":{"panels":[
+                {"id":"main","title":"Board","icon":"web","area":"right",
+                 "areas":["right","dock"],"entry":"panel.html"},
+                {"id":"wide","title":"Wide","icon":"web","area":"tab","entry":"panel.html"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(plugin.path().join("panel.html"), "<p>Board</p>").unwrap();
+    socode_core::plugins::add_dev_folder(store, plugin.path()).unwrap();
+    let lockfile = socode_core::plugins::socode_plugins::discovery::Verify::Lockfile;
+    for found in socode_core::plugins::load(store, lockfile) {
+        let fingerprint = found.fingerprint().expect("a valid manifest");
+        socode_core::plugins::approve(store, found.key(), fingerprint).unwrap();
+    }
+    plugin
+}
+
+#[gpui::test]
+fn a_panel_has_its_tab_until_it_is_turned_off_and_says_how_to_open_it(cx: &mut TestAppContext) {
+    use crate::code_shell::panel_tabs;
+    const MAIN: &str = "plugin:local.board/main";
+    let dir = tempfile::tempdir().unwrap();
+    let database = Database::open_monocode(&dir.path().join("monocode.db")).unwrap();
+    let _plugin = panels_plugin(&database);
+    let database = Arc::new(Mutex::new(database));
+    cx.update(crate::shell::bind_keys);
+    let window = window(database.clone(), cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let notes = |visual: &mut VisualTestContext| {
+        visual.update(|_, cx| {
+            crate::plugin_views::surfaces::settings::panel_lines("local.board", cx)
+                .into_iter()
+                .map(|line| line.note)
+                .collect::<Vec<_>>()
+        })
+    };
+    let shown =
+        |visual: &mut VisualTestContext| visual.update(|_, cx| panel_tabs::is_shown(MAIN, cx));
+    let saved = || {
+        let db = database.lock().unwrap();
+        db.setting("plugins.panels.local.board/main").unwrap()
+    };
+    // It is there at once, and nobody had to open it.
+    assert!(shown(visual));
+    assert_eq!(saved(), None);
+    let keys = crate::settings::shortcut_label(if cfg!(target_os = "macos") {
+        "cmd-p"
+    } else {
+        "ctrl-p"
+    });
+    assert_eq!(
+        notes(visual),
+        [
+            "Has its tab in the right panel.".to_owned(),
+            format!("Not shown. To open it, press {keys} and choose “Board: Open Wide”."),
+        ]
+    );
+
+    click(visual, "plugins-section-installed");
+    click(visual, "plugin-settings-local.board");
+    click(visual, "plugin-panel-plugin:local.board/main");
+    assert!(!shown(visual));
+    assert_eq!(saved().as_deref(), Some(r#"{"shown":false}"#));
+    assert!(notes(visual)[0].ends_with("choose “Board: Open Board”."));
+    click(visual, "plugin-panel-plugin:local.board/main");
+    assert!(shown(visual));
+
+    // Closing the tab is turning it off, and moving it away is not.
+    visual.update(|_, cx| panel_tabs::remove(MAIN, cx));
+    visual.run_until_parked();
+    assert_eq!(saved().as_deref(), Some(r#"{"shown":false}"#));
+    click(visual, "plugin-panel-plugin:local.board/main");
+    click(visual, "plugin-panel-place-plugin:local.board/main-dock");
+    assert!(!shown(visual));
+    assert_eq!(saved().as_deref(), Some(r#"{"shown":true,"area":"dock"}"#));
+    assert!(notes(visual)[0].starts_with("Has its tab in the terminal dock"));
+    // A panel with one place has nothing to pick.
+    assert!(
+        visual
+            .debug_bounds("plugin-panel-place-plugin:local.board/wide-tab")
+            .is_none()
+    );
+
+    // Its plugin turned off takes the tab along, and brings it back.
+    click(visual, "plugin-panel-place-plugin:local.board/main-right");
+    visual.update(|_, cx| crate::plugins::disable("local.board".into(), cx));
+    visual.run_until_parked();
+    assert!(!shown(visual));
+    assert_eq!(saved().as_deref(), Some(r#"{"shown":true,"area":"right"}"#));
+}

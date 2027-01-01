@@ -589,6 +589,11 @@ impl PluginsView {
         {
             body = body.child(self.plugin_settings(&key, &m.contributes.settings, ink, cx));
         }
+        if plugin.active() {
+            for panel in crate::plugin_views::surfaces::settings::panel_lines(&key, cx) {
+                body = body.child(line(panel.title, panel.note, panel.control));
+            }
+        }
         if plugin.active()
             && let Some(modes) = crate::plugin_views::surfaces::settings::card(&key, cx)
         {

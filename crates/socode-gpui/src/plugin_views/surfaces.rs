@@ -12,13 +12,16 @@
 //!   placed view is shown or hidden by whether it was drawn, so a mode
 //!   switched away from, a panel tab behind another and a title tab in the
 //!   back of its group are all hidden the same way.
+//! - Panels have their tabs without being opened first ([`panels`]).
 //! - Records ([`store`]): `plugins.modePins` (pinned modes and their slots),
+//!   `plugins.panels.<key>/<id>` (a panel turned off or moved),
 //!   `plugins.keepWarm.<key>` ("stop when hidden") and
 //!   `plugins.viewState.<key>/<contribution>` (what modes and panels saved).
 //!   Title tabs keep theirs in `Workspace::plugin_tabs`.
 
 pub(crate) mod keys;
 mod modes;
+mod panels;
 pub(crate) mod settings;
 mod store;
 mod view;
@@ -29,8 +32,8 @@ use std::rc::Rc;
 use std::sync::{LazyLock, Mutex, RwLock};
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, Global, IntoElement, ParentElement, Styled,
-    Window, div, px,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Global, IntoElement, ParentElement,
+    Styled, Window, div, px,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -38,7 +41,6 @@ use socode_plugins::contributions::PanelArea;
 
 use super::Area;
 use super::render::style::{FALLBACK_ICON, icon_path};
-use crate::code_shell::dock::DockTabHandle;
 use crate::modes::{AppMode, ModeBar};
 use crate::shell::Shell;
 use crate::theme::content;
@@ -47,6 +49,7 @@ use crate::workspace::{TitleTab, Workspace};
 pub(crate) use modes::{
     mode_body, mode_tip, overflow_items, overflow_pick, rail_body, unavailable,
 };
+pub(crate) use panels::dock_tab_closed;
 pub(crate) use store::Pin;
 use view::SurfaceView;
 
@@ -98,6 +101,8 @@ struct Entry {
     off_here: bool,
     /// A mode that draws its own rail (`modes[].sidebar`).
     sidebar: bool,
+    /// The places a panel can go, the plugin's own first.
+    places: [Option<PanelArea>; 3],
     /// Its plugin is in the list at all (on or off).
     installed: bool,
 }
@@ -149,6 +154,7 @@ fn intern(id: &str, kind: Kind) -> Option<u32> {
         off_here: false,
         installed: false,
         sidebar: false,
+        places: [None; 3],
     });
     Some((registry.len() - 1) as u32)
 }
@@ -300,10 +306,14 @@ struct Surfaces {
     modes: HashMap<PluginModeId, Entity<SurfaceView>>,
     /// The rails of modes that draw their own.
     sidebars: HashMap<PluginModeId, Entity<SurfaceView>>,
-    right: HashMap<&'static str, Entity<SurfaceView>>,
-    dock: HashMap<&'static str, (Entity<SurfaceView>, DockTabHandle)>,
+    right: HashMap<&'static str, Entity<panels::Placed>>,
+    docked: Vec<panels::Docked>,
+    /// Docks (by project) that would not take a panel's tab.
+    refused: HashSet<(String, &'static str)>,
     /// Title tabs, by pane.
     tabs: HashMap<i64, Entity<SurfaceView>>,
+    /// The panels with a title tab, whether or not it was drawn.
+    open_tabs: HashSet<String>,
     records: store::Records,
     /// The palette's commands are registered.
     registered: bool,
@@ -311,11 +321,11 @@ struct Surfaces {
 impl Global for Surfaces {}
 
 impl Surfaces {
-    fn all(&self) -> Vec<Entity<SurfaceView>> {
+    fn all(&self, cx: &App) -> Vec<Entity<SurfaceView>> {
+        let placed = (self.right.values()).chain(self.docked.iter().map(|d| &d.placed));
         (self.modes.values().cloned())
             .chain(self.sidebars.values().cloned())
-            .chain(self.right.values().cloned())
-            .chain(self.dock.values().map(|(view, _)| view.clone()))
+            .chain(placed.filter_map(|placed| placed.read(cx).surface.clone()))
             .chain(self.tabs.values().cloned())
             .collect()
     }
@@ -324,20 +334,22 @@ impl Surfaces {
         !(self.modes.is_empty()
             && self.sidebars.is_empty()
             && self.right.is_empty()
-            && self.dock.is_empty())
+            && self.docked.is_empty())
             || !self.tabs.is_empty()
     }
 }
 
-/// A new view of `entry` in its area, wrapped for its surface.
-fn new_surface(entry: &Entry, cx: &mut App) -> Entity<SurfaceView> {
-    new_surface_in(entry, entry.kind.area(), cx)
+/// A new view of `entry` in its area, wrapped for its surface, which takes
+/// the keyboard with `focus`.
+fn new_surface(entry: &Entry, focus: FocusHandle, cx: &mut App) -> Entity<SurfaceView> {
+    let view = super::open(entry.key, entry.contribution, entry.kind.area(), cx);
+    cx.new(|_| SurfaceView::new(view, entry.id, focus))
 }
 
 fn new_surface_in(entry: &Entry, area: Area, cx: &mut App) -> Entity<SurfaceView> {
     let view = super::open(entry.key, entry.contribution, area, cx);
-    let surface = entry.id;
-    cx.new(|cx| SurfaceView::new(view, surface, cx))
+    let focus = cx.focus_handle();
+    cx.new(|_| SurfaceView::new(view, entry.id, focus))
 }
 
 /// Closes the view inside `surface` (`view.close`).
@@ -369,7 +381,8 @@ fn ensure_mode(id: PluginModeId, cx: &mut App) -> Option<Entity<SurfaceView>> {
     if let Some(surface) = cx.try_global::<Surfaces>().and_then(|s| s.modes.get(&id)) {
         return Some(surface.clone());
     }
-    let surface = new_surface(&entry, cx);
+    let focus = cx.focus_handle();
+    let surface = new_surface(&entry, focus, cx);
     cx.default_global::<Surfaces>()
         .modes
         .insert(id, surface.clone());
@@ -443,94 +456,14 @@ fn open_entry(ix: u32, window: &mut Window, cx: &mut App) {
     }
     match entry.kind {
         Kind::Mode => open_mode(PluginModeId(ix), window, cx),
-        Kind::Right => open_right(&entry, window, cx),
-        Kind::Dock => open_dock(&entry, window, cx),
+        Kind::Right => panels::open_right(&entry, window, cx),
+        Kind::Dock => panels::open_dock(&entry, window, cx),
         Kind::Tab => {
             let id = entry.id.to_owned();
             crate::code_shell::with_shell(window, cx, move |shell, window, cx| {
                 shell.plugin_open_tab(id, window, cx)
             });
         }
-    }
-}
-
-fn open_right(entry: &Entry, window: &mut Window, cx: &mut App) {
-    use crate::code_shell::panel_tabs::{self, PanelTab};
-    let id = entry.id;
-    let open = cx
-        .try_global::<Surfaces>()
-        .is_some_and(|s| s.right.contains_key(id))
-        && panel_tabs::is_shown(id, cx);
-    if !open {
-        let surface = new_surface(entry, cx);
-        let focus = surface.read(cx).focus.clone();
-        cx.default_global::<Surfaces>()
-            .right
-            .insert(id, surface.clone());
-        panel_tabs::show(
-            PanelTab {
-                id,
-                title: entry.title,
-                icon: entry.icon,
-                view: surface.into(),
-                focus: Some(focus),
-                closable: true,
-                on_close: Some(Rc::new(move |cx: &mut App| panel_closed(id, cx))),
-            },
-            cx,
-        );
-    }
-    panel_tabs::reveal(id, window, cx);
-}
-
-fn open_dock(entry: &Entry, window: &mut Window, cx: &mut App) {
-    use crate::code_shell::dock::{self, DockTab};
-    let id = entry.id;
-    let open = cx
-        .try_global::<Surfaces>()
-        .and_then(|s| s.dock.get(id))
-        .map(|(_, handle)| handle.clone())
-        .filter(DockTabHandle::is_open);
-    if let Some(handle) = open {
-        handle.reveal(window, cx);
-        return;
-    }
-    let surface = new_surface(entry, cx);
-    let focus = surface.read(cx).focus.clone();
-    let tab = DockTab {
-        id: id.into(),
-        title: entry.title.into(),
-        icon: entry.icon,
-        view: surface.clone().into(),
-        focus: Some(focus),
-        controls: None,
-        checkout: crate::code_shell::context::focused_checkout(cx).unwrap_or_default(),
-        on_close: Some(Box::new(move |cx: &mut App| panel_closed(id, cx))),
-        on_placement: None,
-        reveal: true,
-    };
-    match dock::add_tab(tab, window, cx) {
-        Ok(handle) => {
-            cx.default_global::<Surfaces>()
-                .dock
-                .insert(id, (surface, handle));
-        }
-        Err(error) => {
-            close_surface(&surface, cx);
-            crate::code_shell::context::notice(error, window, cx);
-        }
-    }
-}
-
-/// A right-panel or dock tab of a plugin closed: so does its view.
-fn panel_closed(id: &'static str, cx: &mut App) {
-    if !cx.has_global::<Surfaces>() {
-        return;
-    }
-    let surfaces = cx.global_mut::<Surfaces>();
-    let surface = (surfaces.right.remove(id)).or_else(|| surfaces.dock.remove(id).map(|(s, _)| s));
-    if let Some(surface) = surface {
-        close_surface(&surface, cx);
     }
 }
 
@@ -674,6 +607,7 @@ pub(crate) fn frame(shell: &mut Shell, window: &mut Window, cx: &mut Context<She
     DRAWN.with(|drawn| drawn.borrow_mut().clear());
     sync_pins(&mut shell.workspace.mode_bar, cx);
     sync_tabs(&mut shell.workspace, cx);
+    panels::frame(shell, cx);
     if cx.try_global::<Surfaces>().is_some_and(Surfaces::any) {
         window.on_next_frame(|_, cx| after_frame(cx));
     }
@@ -749,6 +683,12 @@ fn sync_tabs(workspace: &mut Workspace, cx: &mut App) {
             _ => None,
         })
         .collect();
+    let open: HashSet<String> = panes.iter().map(|(_, mode)| mode.clone()).collect();
+    if (cx.try_global::<Surfaces>()).is_some_and(|s| s.open_tabs != open) {
+        cx.global_mut::<Surfaces>().open_tabs = open;
+        // The plugin's settings say whether its tab is open.
+        cx.defer(|cx| cx.refresh_windows());
+    }
     let gone: Vec<i64> = cx
         .try_global::<Surfaces>()
         .map(|s| {
@@ -792,7 +732,7 @@ fn after_frame(cx: &mut App) {
     let drawn = DRAWN.with(|drawn| drawn.borrow().clone());
     let all = cx
         .try_global::<Surfaces>()
-        .map(Surfaces::all)
+        .map(|s| s.all(cx))
         .unwrap_or_default();
     for surface in all {
         let view = surface.read(cx).view.clone();
@@ -851,6 +791,7 @@ pub(crate) fn reconcile(cx: &mut App) {
         plugin: String,
         available: bool,
         sidebar: bool,
+        places: [Option<PanelArea>; 3],
     }
     let off = crate::plugins::off_here();
     let mut seen = Vec::new();
@@ -869,6 +810,7 @@ pub(crate) fn reconcile(cx: &mut App) {
                 plugin: manifest.name.clone(),
                 available,
                 sidebar: mode.sidebar,
+                places: [None; 3],
             });
         }
         for panel in &manifest.contributes.panels {
@@ -876,16 +818,13 @@ pub(crate) fn reconcile(cx: &mut App) {
             let available = available || (plugin.active() && panel.entry.is_some());
             seen.push(Seen {
                 id: format!("{PREFIX}{key}/{}", panel.id),
-                kind: match panel.area {
-                    PanelArea::Right => Kind::Right,
-                    PanelArea::Dock => Kind::Dock,
-                    PanelArea::Tab => Kind::Tab,
-                },
+                kind: panels::kind_of(panel.area),
                 title: panel.title.clone(),
                 icon: panel.icon.clone(),
                 plugin: manifest.name.clone(),
                 available,
                 sidebar: false,
+                places: std::array::from_fn(|ix| panel.places().get(ix).copied()),
             });
         }
     }
@@ -902,6 +841,7 @@ pub(crate) fn reconcile(cx: &mut App) {
                     entry.available = item.available && !off_here;
                     entry.off_here = item.available && off_here;
                     entry.sidebar = item.sidebar;
+                    entry.places = item.places;
                     entry.installed = true;
                     if entry.title != item.title {
                         entry.title = leak(&item.title);
@@ -922,7 +862,9 @@ pub(crate) fn reconcile(cx: &mut App) {
             }
         }
     }
+    panels::apply_choices(cx);
     close_unavailable(cx);
+    panels::sync(cx);
     let first = !cx.try_global::<Surfaces>().is_some_and(|s| s.registered);
     if first {
         cx.default_global::<Surfaces>().registered = true;
@@ -933,7 +875,7 @@ pub(crate) fn reconcile(cx: &mut App) {
 }
 
 /// Views whose plugin went away or was turned off close; their surfaces
-/// show placeholders (modes, title tabs) or go (panel tabs).
+/// show placeholders. Right-panel and dock tabs go too ([`panels::sync`]).
 fn close_unavailable(cx: &mut App) {
     let Some(surfaces) = cx.try_global::<Surfaces>() else {
         return;
@@ -941,16 +883,6 @@ fn close_unavailable(cx: &mut App) {
     let gone = |id: &str| find(id).is_none_or(|(_, e)| !e.available);
     let modes: Vec<PluginModeId> = (surfaces.modes.keys().copied())
         .filter(|id| !id.available())
-        .collect();
-    let right: Vec<&'static str> = (surfaces.right.keys().copied())
-        .filter(|id| gone(id))
-        .collect();
-    let dock: Vec<DockTabHandle> = (surfaces.dock.iter())
-        .filter(|(id, _)| gone(id))
-        .map(|(_, (_, handle))| handle.clone())
-        .collect();
-    let dock_ids: Vec<&'static str> = (surfaces.dock.keys().copied())
-        .filter(|id| gone(id))
         .collect();
     let tabs: Vec<i64> = (surfaces.tabs.iter())
         // A tab belongs to its project, which may not be the focused one:
@@ -974,20 +906,11 @@ fn close_unavailable(cx: &mut App) {
             close_surface(&surface, cx);
         }
     }
-    for id in right {
-        // Its `on_close` closes the view.
-        crate::code_shell::panel_tabs::remove(id, cx);
-    }
-    for handle in dock {
-        let closed = crate::code_shell::in_window(cx, |window, cx| handle.close(window, cx));
-        if closed.is_none() {
-            break;
-        }
-    }
-    // Tabs the dock could not close now still lose their view.
-    for id in dock_ids {
-        panel_closed(id, cx);
-    }
+}
+
+/// What the palette calls opening `entry`.
+fn command_title(entry: &Entry) -> String {
+    format!("{}: Open {}", entry.plugin, entry.title)
 }
 
 /// The palette's entries: "<Plugin>: Open <title>" for every mode and
@@ -1004,7 +927,7 @@ fn commands() -> Vec<crate::code_shell::commands::Command> {
                 Kind::Tab => "Tab",
             };
             crate::code_shell::commands::Command {
-                title: format!("{}: Open {}", e.plugin, e.title).into(),
+                title: command_title(&e).into(),
                 subtitle: subtitle.into(),
                 run: Rc::new(move |window: &mut Window, cx: &mut App| open_entry(ix, window, cx)),
             }

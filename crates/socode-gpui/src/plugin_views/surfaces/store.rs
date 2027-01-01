@@ -5,6 +5,9 @@
 //! - `plugins.keepWarm.<key>`: `false` when the user chose "stop when
 //!   hidden" for the plugin; absent keeps its worker running once one of
 //!   its modes was opened.
+//! - `plugins.panels.<key>/<id>`: `{ "shown": false, "area": "dock" }`, a
+//!   panel whose tab the user turned off or moved; absent parts are the
+//!   plugin's own.
 //! - `plugins.viewState.<key>/<contribution>`: what a mode or panel view
 //!   last saved with `view.saveState` (at most 64 KiB), given back to the
 //!   view when it opens after a restart.
@@ -14,11 +17,13 @@ use std::collections::{HashMap, HashSet};
 use gpui::App;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use socode_plugins::contributions::PanelArea;
 
 use super::{Kind, Surfaces, find};
 
 const PINS: &str = "plugins.modePins";
 const KEEP_WARM: &str = "plugins.keepWarm.";
+const PANELS: &str = "plugins.panels.";
 const VIEW_STATE: &str = "plugins.viewState.";
 
 /// A plugin mode pinned to a slot of the mode bar.
@@ -28,6 +33,17 @@ pub(crate) struct Pin {
     pub slot: usize,
     /// `plugin:<key>/<id>`.
     pub mode: String,
+}
+
+/// What the user chose for a panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct PanelChoice {
+    /// It has its tab in the right panel or the dock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shown: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<PanelArea>,
 }
 
 #[derive(Default)]
@@ -42,11 +58,21 @@ pub(super) struct Records {
     pub pins: Vec<Pin>,
     /// Plugins set to "stop when hidden".
     pub stop_when_hidden: HashSet<String>,
+    /// Choices about panels, by `plugin:<key>/<id>`.
+    pub panels: HashMap<String, PanelChoice>,
     /// View states as last written, by (plugin key, contribution).
     pub view_states: HashMap<(String, String), Value>,
 }
 
-type Read = (Option<String>, Vec<(String, String)>, Vec<(String, String)>);
+type Named = Vec<(String, String)>;
+
+/// The pins, and the records under each prefix.
+struct Read {
+    pins: Option<String>,
+    warm: Named,
+    panels: Named,
+    states: Named,
+}
 
 /// Reads the records off the main thread, then hands them to the surfaces
 /// and the views.
@@ -57,10 +83,12 @@ pub(super) fn load(cx: &mut App) {
     };
     let task = cx.background_executor().spawn(async move {
         let db = crate::runtime::locked(&store)?;
-        let pins = db.setting(PINS)?;
-        let warm = db.settings_by_prefix(KEEP_WARM)?;
-        let states = db.settings_by_prefix(VIEW_STATE)?;
-        Ok::<Read, String>((pins, warm, states))
+        Ok::<Read, String>(Read {
+            pins: db.setting(PINS)?,
+            warm: db.settings_by_prefix(KEEP_WARM)?,
+            panels: db.settings_by_prefix(PANELS)?,
+            states: db.settings_by_prefix(VIEW_STATE)?,
+        })
     });
     cx.spawn(async move |cx| {
         let result = task.await;
@@ -70,13 +98,20 @@ pub(super) fn load(cx: &mut App) {
 }
 
 fn loaded(result: Result<Read, String>, cx: &mut App) {
-    let (pins, warm, states) = match result {
-        Ok(read) => read,
-        Err(error) => {
-            log::warn!("plugins: view records: {error}");
-            (None, Vec::new(), Vec::new())
+    let Read {
+        pins,
+        warm,
+        panels,
+        states,
+    } = result.unwrap_or_else(|error| {
+        log::warn!("plugins: view records: {error}");
+        Read {
+            pins: None,
+            warm: Vec::new(),
+            panels: Vec::new(),
+            states: Vec::new(),
         }
-    };
+    });
     let states: Vec<((String, String), Value)> = states
         .into_iter()
         .filter_map(|(name, text)| {
@@ -93,11 +128,21 @@ fn loaded(result: Result<Read, String>, cx: &mut App) {
         .filter(|(_, value)| value.trim() == "false")
         .filter_map(|(name, _)| name.get(KEEP_WARM.len()..).map(str::to_owned))
         .collect();
+    for (name, text) in panels {
+        if let Some(panel) = name.get(PANELS.len()..)
+            && let Ok(choice) = serde_json::from_str(&text)
+        {
+            // What was chosen since the start is newer.
+            (records.panels.entry(format!("{}{panel}", super::PREFIX))).or_insert(choice);
+        }
+    }
     records.view_states = states.iter().cloned().collect();
     let views = cx.default_global::<crate::plugin_views::Views>();
     for (at, state) in states {
         views.saved.entry(at).or_insert(state);
     }
+    super::panels::apply_choices(cx);
+    super::panels::sync(cx);
     cx.refresh_windows();
 }
 
@@ -148,6 +193,21 @@ pub(crate) fn set_stop_when_hidden(key: &str, stop: bool, cx: &mut App) {
         );
         super::update_warm(cx);
         cx.refresh_windows();
+    }
+}
+
+/// Changes the choice about panel `id` (`plugin:<key>/<panel>`).
+pub(super) fn set_panel(id: &str, change: impl FnOnce(&mut PanelChoice), cx: &mut App) {
+    let Some(name) = id.strip_prefix(super::PREFIX) else {
+        return;
+    };
+    let records = &mut cx.default_global::<Surfaces>().records;
+    let choice = records.panels.entry(id.to_owned()).or_default();
+    let before = *choice;
+    change(choice);
+    if *choice != before {
+        let text = serde_json::to_string(choice).ok();
+        write(format!("{PANELS}{name}"), text, cx);
     }
 }
 

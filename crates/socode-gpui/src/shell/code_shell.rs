@@ -771,6 +771,16 @@ impl Shell {
         self.open_view_tab(view, super::tab_router::OpenIn::default(), window, cx)
     }
 
+    /// Closes a plugin's title tab.
+    pub(crate) fn close_plugin_pane(
+        &mut self,
+        pane: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_pane(pane, window, cx);
+    }
+
     /// A plugin mode the bar does not show: a title tab in Dev mode.
     pub(crate) fn plugin_mode_as_tab(
         &mut self,

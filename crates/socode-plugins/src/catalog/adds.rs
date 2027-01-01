@@ -149,13 +149,19 @@ fn note(key: &str, item: &Value) -> String {
             _ => "",
         }
         .into(),
-        "panels" => match text(item, "area").as_str() {
-            "right" => "Right panel",
-            "dock" => "Dock",
-            "tab" => "Tab",
-            _ => "",
+        "panels" => {
+            let mut areas = list(item, "areas");
+            if areas.is_empty() {
+                areas.push(text(item, "area"));
+            }
+            let names = areas.iter().map(|area| match area.as_str() {
+                "right" => "Right panel",
+                "dock" => "Dock",
+                "tab" => "Tab",
+                _ => "",
+            });
+            names.collect::<Vec<_>>().join(", ")
         }
-        .into(),
         _ => String::new(),
     }
 }

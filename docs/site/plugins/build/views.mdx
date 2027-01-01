@@ -17,8 +17,18 @@ app. Views work in `script` and `native` plugins.
 | `panels` with `"area": "tab"` | A tab like a file, which can be split and moved |
 | `modes` | The whole window, with a place on the mode bar when the user pins it |
 
-Users open any of them from <Kbd>⌘P</Kbd> as **Plugin name: Open Title**. A
-plugin can have two modes and sixteen panels.
+A panel in the right panel or the dock has its tab there as soon as the plugin
+is on; your view opens the first time the user looks at it. Users open tabs
+and modes from <Kbd>⌘P</Kbd> as **Plugin name: Open Title**. A plugin can have
+two modes and sixteen panels.
+
+If your panel works in more than one place, list them in `areas` and set
+`engines.socode` to `>=0.1.30`. The user picks one in the plugin's settings,
+and `area` is where it starts:
+
+```json
+{ "id": "board", "title": "Worktree Board", "icon": "git-branch", "area": "right", "areas": ["right", "dock", "tab"] }
+```
 
 ## Build a panel
 
