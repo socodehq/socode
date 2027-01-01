@@ -1892,7 +1892,7 @@ pub(crate) fn hint(keys: &[&'static str], label: &'static str) -> gpui::Div {
         .children(keys.iter().map(|k| keycap(*k)))
         .child(div().pl(px(2.)).child(label))
 }
-fn highlighted(text: SharedString, ranges: &[Range<usize>], strong: bool) -> StyledText {
+pub(crate) fn highlighted(text: SharedString, ranges: &[Range<usize>], strong: bool) -> StyledText {
     let len = text.len();
     let ranges: Vec<_> = ranges
         .iter()
