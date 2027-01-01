@@ -354,6 +354,8 @@ pub(crate) struct Everywhere {
     cancel: Arc<AtomicBool>,
     /// Set when the modal closes: listing the project outlives queries.
     index_cancel: Arc<AtomicBool>,
+    /// Stops reading the project into memory; set once that has started.
+    warm_cancel: Option<Arc<AtomicBool>>,
 
     files: Found,
     content: Found,
@@ -387,6 +389,9 @@ impl Drop for Everywhere {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
         self.index_cancel.store(true, Ordering::Release);
+        if let Some(cancel) = &self.warm_cancel {
+            cancel.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -517,6 +522,7 @@ impl Everywhere {
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             index_cancel: Arc::new(AtomicBool::new(false)),
+            warm_cancel: None,
             files: Found::default(),
             content: Found::default(),
             content_truncated: false,
@@ -538,7 +544,6 @@ impl Everywhere {
         };
         this.recount_languages(cx);
         this.load_index(cx);
-        this.warm_content(cx);
         this.refresh(cx);
         this
     }
@@ -697,19 +702,22 @@ impl Everywhere {
     }
 
     /// Reads the project's files into memory while the query is typed, so
-    /// even the first content search does not open them one by one.
-    fn warm_content(&self, cx: &mut Context<Self>) {
+    /// even the first content search does not open them one by one. Once per
+    /// opening, and it stops when the window closes.
+    fn warm_content(&mut self, cx: &mut Context<Self>) {
         let root = self.cwd.clone();
         let include_ignored = self.include_ignored;
-        if root.is_empty() || root == "~" {
+        if self.warm_cancel.is_some() || root.is_empty() || root == "~" {
             return;
         }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.warm_cancel = Some(cancel.clone());
         cx.background_executor()
             .spawn(async move {
                 core_search::project::warm_project(
                     std::path::Path::new(&root),
                     include_ignored,
-                    &AtomicBool::new(false),
+                    &cancel,
                 );
             })
             .detach();
@@ -894,8 +902,13 @@ impl Everywhere {
         self.cancel = Arc::new(AtomicBool::new(false));
         self.generation += 1;
         self.tasks.clear();
-        let (tab, _) = self.effective(cx);
+        let (tab, query) = self.effective(cx);
         let all = tab == Tab::All;
+        // Only where contents are about to be searched: finding a file by
+        // name must not read the whole project.
+        if tab == Tab::Content || all && !query.is_empty() {
+            self.warm_content(cx);
+        }
         // Cheap enough to run for every tab, so the Files badge is right.
         self.search_files(cx);
         if all || tab == Tab::Content {
@@ -2857,6 +2870,12 @@ mod all_projects_tests {
             })
         });
         wait(visual, &|f| f.len() == 1);
+        let warming =
+            |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).warm_cancel.clone());
+        assert!(
+            warming(visual).is_none(),
+            "finding a file by name reads no contents"
+        );
         visual.update(|_, cx| view.update(cx, |v, cx| v.set_all_projects(true, cx)));
         wait(visual, &|f| f.len() == 2);
         let found = files(visual);
@@ -2874,6 +2893,16 @@ mod all_projects_tests {
         assert!(
             detail.starts_with(&crate::open_projects::project_name(&b)),
             "{detail}"
+        );
+        visual.update(|window, cx| view.update(cx, |v, cx| v.select_tab(Tab::Content, window, cx)));
+        let cancel = warming(visual).expect("the Content tab reads the project ahead");
+        assert!(!cancel.load(Ordering::Acquire));
+        drop(view);
+        visual.update(|window, _| window.remove_window());
+        visual.run_until_parked();
+        assert!(
+            cancel.load(Ordering::Acquire),
+            "closing the window stops the reading"
         );
     }
 }
