@@ -234,7 +234,7 @@ table; a point missing from it does not compile.
 | `customEditors` | web | file pane, view toggle beside Source | P1 |
 | `commands` with a handler | script | palette, Everywhere `>` | P2 |
 | `events` | script | worker subscriptions | P2 |
-| `statusItems` | script | `code_shell::chips` | P2 |
+| `statusItems` | script | the footer's Plugins menu | P2 |
 | `settings` | script | Settings → plugin page (drawn by the host) | P2 |
 | `modes` | script | `AppMode::Plugin(key)`, pinned by the user | P3 |
 | `panels` (`area`: right, dock, tab) | script (web with an HTML `entry`) | `panel_tabs`, `dock::add_tab`, plugin title tabs; HTML panels in `plugin_views/web.rs` | P3, HTML P4 |
@@ -639,9 +639,9 @@ P2, smaller follow-ups:
 - [x] Runs a plugin starts open as dock tabs ("<plugin>: <command>",
       `reveal`), never the project's last run; `run.stop` stays open to
       any run (decided 2026-11-30).
-- [x] Plugin status items share one footer chip, "Plugins" (with a count
-      when several are shown, coloured by the most urgent), whose list
-      shows each item with its plugin's name; a row runs its command.
+- [x] Plugin status items are rows at the top of the footer's Plugins
+      menu, each with its plugin's name; a row runs its command. They had a
+      chip of their own until 2027-01-01.
 - [ ] Decorations and terminals of a plugin cleared when it is turned off;
       an `error` agent status.
 - [ ] `plugin open`, `dev request`/`hook`/`tool`, `plugin_check`/`shot`/

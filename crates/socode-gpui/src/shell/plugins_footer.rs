@@ -1,7 +1,7 @@
-//! The footer's Plugins button: a menu with the installed plugins that leads
-//! to the Plugins screen, and a right-click menu that takes the button off
-//! the footer. Also what the updates chip (`harness_footer`) shows and does
-//! about plugins.
+//! The footer's Plugins button: a menu with the plugins' status items and the
+//! installed plugins that leads to the Plugins screen, and a right-click menu
+//! that takes the button off the footer. Also what the updates chip
+//! (`harness_footer`) shows and does about plugins.
 use super::*;
 use crate::plugin_store::{
     installed::attention,
@@ -179,7 +179,7 @@ impl Shell {
         self.harness_updates_changed(cx);
     }
 
-    fn refresh_plugins_menu(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_plugins_menu(&mut self, cx: &mut Context<Self>) {
         let Some(open) = (self.menu.as_ref()).filter(|m| m.target == MenuTarget::Plugins) else {
             return;
         };
@@ -217,6 +217,21 @@ impl Shell {
             MenuItem::Heading("Plugins".into(), state.into()),
             MenuItem::Separator,
         ];
+        let statuses = crate::plugin_workers::status_rows(cx);
+        if !statuses.is_empty() {
+            for status in statuses {
+                let mut row =
+                    MenuAction::new(format!("status:{}/{}", status.key, status.id), status.text)
+                        .icon("package")
+                        .icon_color(code_shell::tone_color(status.tone))
+                        .value(status.plugin);
+                if !status.tooltip.is_empty() {
+                    row = row.description(status.tooltip);
+                }
+                items.push(row.into());
+            }
+            items.push(MenuItem::Separator);
+        }
         let more = plugins.len().saturating_sub(LISTED);
         for (key, name, state) in plugins.into_iter().take(LISTED) {
             let mut action = MenuAction::new(format!("plugin:{key}"), name)
@@ -251,7 +266,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(key) = action.strip_prefix("plugin:") {
+        let status = (action.strip_prefix("status:")).and_then(|row| row.split_once('/'));
+        // A status item without a command leads to its plugin.
+        let key = match status {
+            Some((key, id)) if crate::plugin_workers::run_status(key, id, cx) => return,
+            Some((key, _)) => Some(key),
+            None => action.strip_prefix("plugin:"),
+        };
+        if let Some(key) = key {
             self.open_plugins(window, cx);
             self.ensure_plugins(cx)
                 .update(cx, |view, cx| view.show_settings(key, cx));
@@ -483,5 +505,67 @@ mod tests {
         assert!(visual.debug_bounds("footer-plugins").is_none());
         // Updates still show without the button.
         assert!(visual.debug_bounds("footer-harness-updates").is_some());
+    }
+
+    /// Status items are rows of the Plugins menu, never a chip of their own.
+    #[gpui::test]
+    fn status_items_are_listed_in_the_plugins_menu(cx: &mut TestAppContext) {
+        let window = with_updates(cx);
+        let data = tempfile::tempdir().unwrap();
+        cx.update(|cx| crate::plugin_workers::init(data.path().into(), cx));
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let button = visual.debug_bounds("footer-plugins").unwrap().center();
+        visual.simulate_click(button, Default::default());
+        visual.run_until_parked();
+        let status = |visual: &mut VisualTestContext, update: serde_json::Value| {
+            visual.update(|_, cx| {
+                crate::plugin_workers::update_status("acme.guard", "guard", update, cx)
+            });
+            visual.run_until_parked();
+        };
+        // The open menu follows along.
+        status(
+            visual,
+            serde_json::json!({
+                "text": "Guard 1", "tone": "warning", "tooltip": "Stopped 1 action",
+            }),
+        );
+        assert!(
+            visual
+                .debug_bounds("menu-action-status:acme.guard/guard")
+                .is_some()
+        );
+        assert!(visual.debug_bounds("plugins").is_none());
+        window
+            .update(visual, |shell, _, cx| {
+                assert!(crate::code_shell::chips::find("plugins", cx).is_none());
+                let items = shell.plugins_menu(cx);
+                assert_eq!(ids(&items), ["status:acme.guard/guard", "browse"]);
+                let row = (items.iter())
+                    .find_map(|i| match i {
+                        MenuItem::Action(a) => Some(a),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert_eq!(row.label, "Guard 1");
+                assert_eq!(row.value.as_deref(), Some("acme.guard"));
+                assert_eq!(row.description.as_deref(), Some("Stopped 1 action"));
+            })
+            .unwrap();
+        status(visual, serde_json::json!({ "hidden": true }));
+        assert!(
+            visual
+                .debug_bounds("menu-action-status:acme.guard/guard")
+                .is_none()
+        );
+        // Without a command the row leads to the plugin.
+        window
+            .update(visual, |shell, window, cx| {
+                shell.close_menu(cx);
+                shell.run_plugins_menu("status:acme.guard/guard", window, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("plugins").is_some());
     }
 }

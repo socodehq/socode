@@ -60,7 +60,7 @@ pub(crate) struct FooterChip {
     /// A row or one of its actions was chosen. Runs after the menu closed.
     pub pick: ChipPick,
     /// A click runs `pick("")` at once instead of opening the list (a
-    /// chip that is a button, such as a plugin status item with a command).
+    /// chip that is a button).
     pub direct: bool,
 }
 

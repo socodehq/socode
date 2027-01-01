@@ -45,7 +45,7 @@ impl Render for ChipTip {
     }
 }
 
-fn tone_color(tone: Tone) -> gpui::Hsla {
+pub(super) fn tone_color(tone: Tone) -> gpui::Hsla {
     match tone {
         Tone::Quiet => content(0.55),
         Tone::Busy => rgb(0xe39b4a).into(),
@@ -59,6 +59,7 @@ impl Shell {
     /// Redraws everything a feature's contribution shows in.
     pub(crate) fn code_refresh(&mut self, cx: &mut Context<Self>) {
         self.refresh_actions_menu(cx);
+        self.refresh_plugins_menu(cx);
         self.invalidate_chrome(cx);
         cx.notify();
     }

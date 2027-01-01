@@ -339,14 +339,15 @@ event is delivered only with the capability of its domain
 "statusItems": [{ "id": "health", "text": "Cluster", "icon": "server", "tooltip": "Cluster health", "command": "open" }]
 ```
 
-A row in the footer's one "Plugins" chip, shared by every plugin
-(`code_shell::chips`, `crates/socode-gpui/src/code_shell/chips.rs`): the
-chip shows "Plugins" (with a count when several items are shown) in the
-most urgent item's tone, and its list shows each item's text with its
-plugin's name. The manifest gives the initial state; the worker updates
-`text`, `tone` and `tooltip` with `statusItem.update` (`hidden: true`
-removes the row). Choosing a row runs `command`, which must be one of the
-plugin's own commands. Text at most 32 characters.
+A row at the top of the footer's Plugins menu
+(`crates/socode-gpui/src/shell/plugins_footer.rs`), above the installed
+plugins: the item's text with its plugin's name, its tooltip underneath and
+its icon in the item's tone. Status items add nothing else to the footer.
+The manifest gives the initial state; the worker updates `text`, `tone` and
+`tooltip` with `statusItem.update` (`hidden: true` removes the row).
+Choosing a row runs `command`, which must be one of the plugin's own
+commands; without one it opens the plugin's settings. Text at most 32
+characters.
 
 ## 11. `settings` (P2, script)
 

@@ -748,9 +748,9 @@ Body, in tabs or sections:
 
 A title tab named **Plugins** (`plugin_store` in `socode-gpui`), opened from
 the command palette and Everywhere ("Open Plugins"), the View menu, the
-footer ("Plugins", whose menu lists the installed plugins and leads to the
-screen; a right click takes the button off the footer and Settings → Plugins
-brings it back),
+footer ("Plugins", whose menu lists status items and the installed plugins
+and leads to the screen; a right click takes the button off the footer and
+Settings → Plugins brings it back),
 Settings → Plugins (which only leads here) and deep links. It is not
 restored after a restart. Three tabs, in a bar that stays over every page (a
 plugin's page has its way back there):

@@ -188,7 +188,7 @@ the GPUI side reconciles each registry against it:
 |---|---|
 | `commands` | `code_shell::commands::register_commands` (one scope per plugin) |
 | search modes (later) | `code_shell::commands::register_mode` |
-| `statusItems` | `code_shell::chips::register` / `unregister` |
+| `statusItems` | rows of the footer's Plugins menu (`plugin_workers::status_rows`) |
 | `panels` (right panel) | `code_shell::panel_tabs::show` / `remove` |
 | `panels` (dock) | `code_shell::dock::add_tab` |
 | `settings` | `code_shell::settings::register` |
