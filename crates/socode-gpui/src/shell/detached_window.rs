@@ -749,7 +749,7 @@ impl DetachedRoot {
                 review.clone().into_any_element()
             }
             DetachedBody::Review(review) => review.clone().cached(full()).into_any_element(),
-            DetachedBody::Terminal(terminal) => terminal.clone().cached(full()).into_any_element(),
+            DetachedBody::Terminal(terminal) => Terminal::placed(terminal.clone(), cx),
             DetachedBody::Browser(page) => page.clone().into_any_element(),
             DetachedBody::Database(view) => view.clone().cached(full()).into_any_element(),
             DetachedBody::Api(view) => view.clone().cached(full()).into_any_element(),

@@ -361,11 +361,13 @@ impl Shell {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h_0().min_w_0().children(
-                // The grid shapes every line; redraw it only when the
-                // terminal itself changes.
-                view.map(|t| t.cached(StyleRefinement::default().size_full())),
-            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .children(view.map(|t| Terminal::placed(t, cx))),
+            )
             .into_any_element()
     }
 }

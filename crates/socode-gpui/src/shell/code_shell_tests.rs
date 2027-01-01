@@ -1068,3 +1068,62 @@ fn a_press_in_a_file_panes_find_bar_keeps_the_keyboard_there(cx: &mut TestAppCon
     visual.run_until_parked();
     assert_eq!(state(visual), (true, ";x".into(), true, false));
 }
+
+/// Counts how often it is drawn.
+struct Counted(Rc<Cell<usize>>);
+impl Render for Counted {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.0.set(self.0.get() + 1);
+        div().size_full()
+    }
+}
+
+#[gpui::test]
+fn a_plugins_panel_is_drawn_in_every_frame_of_the_window(cx: &mut TestAppContext) {
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let draws = |id: &'static str, dock: bool, visual: &mut VisualTestContext| {
+        let count = Rc::new(Cell::new(0));
+        feature(window, visual, |window, cx| {
+            let view = cx.new(|_| Counted(count.clone())).into();
+            if dock {
+                let tab = DockTab {
+                    id: id.into(),
+                    title: id.into(),
+                    icon: "clock",
+                    view,
+                    focus: None,
+                    controls: None,
+                    checkout: context::focused_checkout(cx).unwrap_or_default(),
+                    on_close: None,
+                    on_placement: None,
+                    reveal: true,
+                };
+                dock::add_tab(tab, window, cx).unwrap();
+            } else {
+                let tab = PanelTab {
+                    id,
+                    title: id,
+                    icon: "clock",
+                    view,
+                    focus: None,
+                    closable: true,
+                    on_close: None,
+                };
+                panel_tabs::show(tab, cx);
+                assert!(panel_tabs::reveal(id, window, cx));
+            }
+        });
+        visual.run_until_parked();
+        assert!(count.get() > 0, "{id} is not on screen");
+        let before = count.get();
+        // Only the shell changed, as when an agent's status moves.
+        window.update(visual, |_, _, cx| cx.notify()).unwrap();
+        visual.run_until_parked();
+        count.get() - before
+    };
+    for dock in [false, true] {
+        assert!(draws("plugin:local.lounge/lounge", dock, visual) > 0);
+        assert_eq!(draws("fake-outline", dock, visual), 0);
+    }
+}

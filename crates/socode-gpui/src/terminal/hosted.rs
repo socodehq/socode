@@ -5,7 +5,10 @@
 // Reached through `code_shell::dock`, whose callers are the feature modules.
 #![allow(dead_code)]
 use super::{GridSize, Terminal, detached};
-use gpui::{AnyElement, AnyView, App, Context, FocusHandle, Role, SharedString, div, prelude::*};
+use gpui::{
+    AnyElement, AnyView, App, Context, Entity, FocusHandle, Role, SharedString, StyleRefinement,
+    div, prelude::*,
+};
 use std::rc::Rc;
 
 /// Where the dock holding a tab is.
@@ -92,6 +95,21 @@ impl Terminal {
             }
         }));
         this
+    }
+
+    /// `terminal` filling its place. The grid shapes every line, so it is
+    /// redrawn only when the terminal itself changes; a plugin's panel is
+    /// drawn in every frame (see `RightPanel::shows_plugin`).
+    pub(crate) fn placed(terminal: Entity<Self>, cx: &App) -> AnyElement {
+        let plugin =
+            (terminal.read(cx).hosted.as_ref()).is_some_and(|h| h.id.starts_with("plugin:"));
+        if plugin {
+            terminal.into_any_element()
+        } else {
+            terminal
+                .cached(StyleRefinement::default().size_full())
+                .into_any_element()
+        }
     }
 
     pub(crate) fn hosted_view(&self) -> Option<&Hosted> {

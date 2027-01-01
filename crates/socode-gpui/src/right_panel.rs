@@ -405,6 +405,12 @@ impl RightPanel {
             })
             .collect()
     }
+    /// A plugin's panel is in front. Its page is a native view, and its
+    /// worker hears whether it is drawn: replaying a cached frame would skip
+    /// both, and the panel would hide until the next real paint (a blink).
+    pub(crate) fn shows_plugin(&self) -> bool {
+        matches!(self.tab, RightTab::Extra(tab) if tab.0.starts_with("plugin:"))
+    }
     fn extra(&self, tab: RightTab) -> Option<&crate::code_shell::panel_tabs::PanelTab> {
         match tab {
             RightTab::Extra(tab) => self.extras.iter().find(|extra| extra.id == tab.0),

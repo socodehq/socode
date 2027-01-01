@@ -4206,9 +4206,7 @@ impl Shell {
                     self.terminals
                         .get(&project)
                         .and_then(|t| t.get(dock.active))
-                        // The grid shapes every line; redraw it only when the
-                        // terminal itself changes.
-                        .map(|t| t.clone().cached(StyleRefinement::default().size_full())),
+                        .map(|t| Terminal::placed(t.clone(), cx)),
                 ),
             );
         let sash = div()
@@ -5967,6 +5965,8 @@ impl Shell {
                         .cached(StyleRefinement::default().size_full())
                         .into_any_element()
                 }
+            } else if panel.read(cx).shows_plugin() {
+                panel.into_any_element()
             } else {
                 panel
                     .cached(StyleRefinement::default().size_full())

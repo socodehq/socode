@@ -486,7 +486,15 @@ impl Shell {
         div()
             .size_full()
             .min_h_0()
-            .children(panel.map(|panel| panel.cached(StyleRefinement::default().size_full())))
+            .children(panel.map(|panel| {
+                if panel.read(cx).shows_plugin() {
+                    panel.into_any_element()
+                } else {
+                    panel
+                        .cached(StyleRefinement::default().size_full())
+                        .into_any_element()
+                }
+            }))
             .into_any_element()
     }
 
