@@ -1,22 +1,24 @@
-//! The app's data folders, and the one-time move from the names SOCode had as
-//! a fork of MonoCode (renamed on 2026-12-06).
+//! The app's data folders, and the one-time moves of what SOCode's own
+//! earlier builds kept under other names.
 //!
-//! | Data | Folder | Before |
-//! |---|---|---|
-//! | Installed (release builds) | `SOCode` | `com.monocode.desktop` |
-//! | Development | `SOCode Development` | `Monocode Development` |
+//! | Data | Folder |
+//! |---|---|
+//! | Installed (release builds) | `SOCode` |
+//! | Development | `SOCode Development` |
 //!
 //! Both sit under macOS's Application Support, Linux's XDG data directory, or
 //! Windows' `%APPDATA%` (installed) and `%LOCALAPPDATA%` (development).
 //!
-//! At startup, before the database or Chromium's profile opens, [`move_dir`]
-//! renames the old folder to the new name when only the old one exists,
+//! At startup, before the database or Chromium's profile opens,
 //! [`copy_development_items`] copies the files release builds used to keep in
 //! the development folder into the installed one, and [`migrate_keychain`]
-//! moves the Keychain items of the old services (`dev.usemono.gpui.*`,
-//! `com.monocode.db`) to the new ones (`dev.socode.desktop.*`), and Chromium's
-//! Safe Storage item from the account `Monocode` to `SOCode`, once per data
-//! folder.
+//! moves the Keychain items of the old services (`dev.usemono.gpui.*`) to the
+//! new ones (`dev.socode.desktop.*`), and Chromium's Safe Storage item from
+//! the account `Monocode` to `SOCode`, once per data folder.
+//!
+//! MonoCode's own data (the folders `com.monocode.desktop` and `Monocode
+//! Development`, the Keychain service `com.monocode.db`) belongs to that app,
+//! which may still be in use: nothing here moves or deletes it.
 
 use std::path::{Path, PathBuf};
 
@@ -24,24 +26,13 @@ use std::path::{Path, PathBuf};
 pub const INSTALLED_DIR: &str = "SOCode";
 /// The development data folder name.
 pub const DEVELOPMENT_DIR: &str = "SOCode Development";
-/// The installed data folder before 2026-12-06 (the earlier desktop app's bundle identifier).
-pub const LEGACY_INSTALLED_DIR: &str = "com.monocode.desktop";
-/// The development data folder before 2026-12-06.
-pub const LEGACY_DEVELOPMENT_DIR: &str = "Monocode Development";
-
 /// Keychain services before 2026-12-06, and the ones that replace them.
 pub const LEGACY_PLUGINS_SERVICE: &str = "dev.usemono.gpui.plugins";
 pub const LEGACY_BROWSER_PASSWORDS_SERVICE: &str = "dev.usemono.gpui.browser-passwords";
-pub const LEGACY_DB_SERVICE: &str = "com.monocode.db";
 
 /// Written into a data folder once its plugin and browser Keychain items were
 /// moved.
 pub const KEYCHAIN_MARKER: &str = ".socode-keychain-migrated";
-/// Written into a data folder once its data source passwords were moved. A
-/// marker of its own, so the step runs once also where [`KEYCHAIN_MARKER`]
-/// was written before it existed.
-pub const KEYCHAIN_DB_MARKER: &str = ".socode-keychain-db-migrated";
-
 /// Written into a data folder once Chromium's Safe Storage item was given
 /// its new account ([`Services::browser_storage`]).
 pub const KEYCHAIN_BROWSER_STORAGE_MARKER: &str = ".socode-keychain-browser-storage-migrated";
@@ -106,88 +97,14 @@ pub fn installed_data_dir() -> PathBuf {
     installed_base().join(INSTALLED_DIR)
 }
 
-/// [`installed_data_dir`] before 2026-12-06.
-pub fn legacy_installed_data_dir() -> PathBuf {
-    installed_base().join(LEGACY_INSTALLED_DIR)
-}
-
 /// The development data folder (without `SOCODE_NATIVE_DATA_DIR`).
 pub fn development_data_dir() -> PathBuf {
     development_base().join(DEVELOPMENT_DIR)
 }
 
-/// [`development_data_dir`] before 2026-12-06.
-pub fn legacy_development_data_dir() -> PathBuf {
-    development_base().join(LEGACY_DEVELOPMENT_DIR)
-}
-
-/// What [`move_dir`] did.
-#[derive(Debug, PartialEq, Eq)]
-pub enum DirMove {
-    /// The old folder now has the new name.
-    Moved,
-    /// The new folder already exists (moved earlier, or made new); the old
-    /// one, if any, is left as it is.
-    Kept { old_left: bool },
-    /// Neither exists: a fresh install.
-    Fresh,
-    /// The rename failed; the old folder is untouched and the app starts with
-    /// the new (empty) one.
-    Failed(String),
-}
-
-/// Renames `old` to `new` when `new` does not exist and `old` does. Never
-/// merges and never deletes: when both exist, `new` wins and `old` stays.
-pub fn move_dir(old: &Path, new: &Path) -> DirMove {
-    if new.exists() {
-        return DirMove::Kept {
-            old_left: old.exists(),
-        };
-    }
-    if !old.is_dir() {
-        return DirMove::Fresh;
-    }
-    if let Some(parent) = new.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            return DirMove::Failed(e.to_string());
-        }
-    }
-    match std::fs::rename(old, new) {
-        Ok(()) => DirMove::Moved,
-        Err(e) => DirMove::Failed(e.to_string()),
-    }
-}
-
-/// [`move_dir`], reported on standard error. Returns whether the old folder
-/// was moved.
-pub fn move_dir_logged(old: &Path, new: &Path) -> bool {
-    match move_dir(old, new) {
-        DirMove::Moved => {
-            eprintln!(
-                "Moved the data folder {} to {}.",
-                old.display(),
-                new.display()
-            );
-            true
-        }
-        DirMove::Kept { old_left: true } => {
-            eprintln!(
-                "Both {} and {} exist; using the second and leaving the first untouched.",
-                old.display(),
-                new.display()
-            );
-            false
-        }
-        DirMove::Kept { old_left: false } | DirMove::Fresh => false,
-        DirMove::Failed(why) => {
-            eprintln!(
-                "Cannot move the data folder {} to {}: {why}. It is left in place.",
-                old.display(),
-                new.display()
-            );
-            false
-        }
-    }
+/// MonoCode's data folder. It belongs to that app: only read it.
+pub fn monocode_data_dir() -> PathBuf {
+    installed_base().join("com.monocode.desktop")
 }
 
 /// The database's file name in a data folder.
@@ -431,8 +348,6 @@ pub struct Services {
     pub new_plugins: String,
     pub old_browser_passwords: String,
     pub new_browser_passwords: String,
-    pub old_db: String,
-    pub new_db: String,
     /// Chromium's Safe Storage item, old → new. `None` where the browser
     /// does not use the Keychain (development builds encrypt with a fixed
     /// key), so they neither ask for the item nor move it from under the
@@ -447,8 +362,6 @@ impl Default for Services {
             new_plugins: crate::plugin_host::secrets::SERVICE.into(),
             old_browser_passwords: LEGACY_BROWSER_PASSWORDS_SERVICE.into(),
             new_browser_passwords: crate::browser::passwords::keychain::KEYCHAIN_SERVICE.into(),
-            old_db: LEGACY_DB_SERVICE.into(),
-            new_db: crate::db::source::KEYRING_SERVICE.into(),
             browser_storage: Some((
                 Item::new(BROWSER_STORAGE_SERVICE, LEGACY_BROWSER_STORAGE_ACCOUNT),
                 Item::new(BROWSER_STORAGE_SERVICE, BROWSER_STORAGE_ACCOUNT),
@@ -459,29 +372,15 @@ impl Default for Services {
 
 /// The items of `data_dir` to move, old → new.
 ///
-/// - The browser password vault key: its account is derived from the data
-///   folder's path, so a folder moved from `legacy_dir` has its key under
-///   `legacy_dir`'s account.
+/// - The browser password vault key (its account is derived from the data
+///   folder's path).
 /// - Every plugin secret listed in `Plugin Data/<key>/secrets.json`.
-pub fn keychain_items(
-    data_dir: &Path,
-    legacy_dir: Option<&Path>,
-    services: &Services,
-) -> Vec<(Item, Item)> {
-    use crate::browser::passwords::keychain::account_for;
-    let mut items = Vec::new();
-    let new_account = account_for(Some(data_dir));
-    let mut old_accounts = vec![account_for(Some(data_dir))];
-    if let Some(legacy) = legacy_dir {
-        old_accounts.insert(0, account_for(Some(legacy)));
-    }
-    old_accounts.dedup();
-    for old_account in old_accounts {
-        items.push((
-            Item::new(&services.old_browser_passwords, &old_account),
-            Item::new(&services.new_browser_passwords, &new_account),
-        ));
-    }
+pub fn keychain_items(data_dir: &Path, services: &Services) -> Vec<(Item, Item)> {
+    let account = crate::browser::passwords::keychain::account_for(Some(data_dir));
+    let mut items = vec![(
+        Item::new(&services.old_browser_passwords, &account),
+        Item::new(&services.new_browser_passwords, &account),
+    )];
     let plugin_data = data_dir.join("Plugin Data");
     let mut keys: Vec<String> = std::fs::read_dir(&plugin_data)
         .into_iter()
@@ -505,68 +404,19 @@ pub fn keychain_items(
     items
 }
 
-/// The data source passwords of `data_dir` to move, old → new (same
-/// account). The service is not tied to a folder; its accounts are the one
-/// item holding every password as a JSON map ([`VAULT_ACCOUNT`]), plus the
-/// item per password that older versions kept: one per data source listed in
-/// `db/datasources.json`, and one per tracker token (`integration:<id>`).
-///
-/// [`VAULT_ACCOUNT`]: crate::db::source::VAULT_ACCOUNT
-pub fn db_keychain_items(data_dir: &Path, services: &Services) -> Vec<(Item, Item)> {
-    let mut accounts = vec![crate::db::source::VAULT_ACCOUNT.to_owned()];
-    accounts.extend(
-        crate::db::source::DataSourceStore::new(&data_dir.join("db"))
-            .load()
-            .into_iter()
-            .map(|source| source.id)
-            .filter(|id| !id.is_empty()),
-    );
-    accounts.extend(
-        crate::integrations::Provider::ALL
-            .iter()
-            .map(|provider| provider.credential_id()),
-    );
-    let mut seen = std::collections::HashSet::new();
-    accounts.retain(|account| seen.insert(account.clone()));
-    accounts
-        .into_iter()
-        .map(|account| {
-            (
-                Item::new(&services.old_db, &account),
-                Item::new(&services.new_db, &account),
-            )
-        })
-        .collect()
-}
-
 /// Moves `data_dir`'s Keychain items to the new services, once per step: a
 /// marker in the folder records that a step ran, failed items included
 /// ([`KEYCHAIN_MARKER`] for plugin secrets and the browser vault key,
-/// [`KEYCHAIN_DB_MARKER`] for data source passwords,
 /// [`KEYCHAIN_BROWSER_STORAGE_MARKER`] for Chromium's Safe Storage item). Reading an item the
 /// earlier app made may make macOS ask once for access; a refused item stays
 /// where it was. Delete a marker to try its step again.
 ///
 /// Returns `false` when every step had already run.
-pub fn migrate_keychain(
-    secrets: &dyn Secrets,
-    data_dir: &Path,
-    legacy_dir: Option<&Path>,
-    services: &Services,
-) -> bool {
+pub fn migrate_keychain(secrets: &dyn Secrets, data_dir: &Path, services: &Services) -> bool {
     let mut ran = false;
     let marker = data_dir.join(KEYCHAIN_MARKER);
     if !marker.exists() {
-        move_items_once(
-            secrets,
-            &marker,
-            keychain_items(data_dir, legacy_dir, services),
-        );
-        ran = true;
-    }
-    let marker = data_dir.join(KEYCHAIN_DB_MARKER);
-    if !marker.exists() {
-        move_items_once(secrets, &marker, db_keychain_items(data_dir, services));
+        move_items_once(secrets, &marker, keychain_items(data_dir, services));
         ran = true;
     }
     if let Some((old, new)) = &services.browser_storage {
@@ -910,8 +760,6 @@ mod tests {
             new_plugins: "test.new.plugins".into(),
             old_browser_passwords: "test.old.passwords".into(),
             new_browser_passwords: "test.new.passwords".into(),
-            old_db: "test.old.db".into(),
-            new_db: "test.new.db".into(),
             browser_storage: Some((
                 Item::new("test.storage", "Old"),
                 Item::new("test.storage", "New"),
@@ -925,13 +773,13 @@ mod tests {
         let data = root.path().join("SOCode");
         let memory = Memory::default();
         memory.put("test.storage", "Old", "key");
-        assert!(migrate_keychain(&memory, &data, None, &services()));
+        assert!(migrate_keychain(&memory, &data, &services()));
         assert_eq!(memory.value("test.storage", "New").as_deref(), Some("key"));
         assert_eq!(memory.value("test.storage", "Old"), None);
         assert!(data.join(KEYCHAIN_BROWSER_STORAGE_MARKER).is_file());
 
         memory.put("test.storage", "Old", "again");
-        assert!(!migrate_keychain(&memory, &data, None, &services()));
+        assert!(!migrate_keychain(&memory, &data, &services()));
         assert_eq!(memory.value("test.storage", "New").as_deref(), Some("key"));
     }
 
@@ -945,86 +793,9 @@ mod tests {
             browser_storage: None,
             ..services()
         };
-        migrate_keychain(&memory, &data, None, &services);
+        migrate_keychain(&memory, &data, &services);
         assert_eq!(memory.value("test.storage", "Old").as_deref(), Some("key"));
         assert!(!data.join(KEYCHAIN_BROWSER_STORAGE_MARKER).exists());
-    }
-
-    #[test]
-    fn data_source_passwords_move_once_even_after_the_first_migration() {
-        let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("SOCode");
-        let db = data.join("db");
-        std::fs::create_dir_all(&db).unwrap();
-        let mut first = crate::db::source::DataSource::new("prod");
-        first.id = "source-1".into();
-        let mut second = crate::db::source::DataSource::new("stage");
-        second.id = "source-2".into();
-        crate::db::source::DataSourceStore::new(&db)
-            .save(&[first, second])
-            .unwrap();
-        // The plugin and browser step ran before the data source step existed.
-        std::fs::write(data.join(KEYCHAIN_MARKER), "").unwrap();
-
-        let memory = Memory::default();
-        memory.put("test.old.db", "passwords", r#"{"source-1":"a"}"#);
-        memory.put("test.old.db", "source-2", "b");
-        memory.put("test.old.db", "integration:monday", "token");
-        memory.put("test.old.db", "unlisted", "kept");
-        // Already in the new service with another value: both stay.
-        memory.put("test.new.db", "integration:monday", "newer");
-
-        assert!(migrate_keychain(&memory, &data, None, &services()));
-        assert_eq!(
-            memory.value("test.new.db", "passwords").as_deref(),
-            Some(r#"{"source-1":"a"}"#)
-        );
-        assert_eq!(memory.value("test.old.db", "passwords"), None);
-        assert_eq!(
-            memory.value("test.new.db", "source-2").as_deref(),
-            Some("b")
-        );
-        assert_eq!(memory.value("test.old.db", "source-2"), None);
-        assert_eq!(
-            memory.value("test.old.db", "integration:monday").as_deref(),
-            Some("token")
-        );
-        assert_eq!(
-            memory.value("test.new.db", "integration:monday").as_deref(),
-            Some("newer")
-        );
-        assert_eq!(
-            memory.value("test.old.db", "unlisted").as_deref(),
-            Some("kept")
-        );
-        let log = std::fs::read_to_string(data.join(KEYCHAIN_DB_MARKER)).unwrap();
-        assert!(log.contains("test.old.db\tsource-2\tMoved"), "{log}");
-        assert!(log.contains("Conflict"), "{log}");
-
-        memory.put("test.old.db", "source-1", "again");
-        assert!(!migrate_keychain(&memory, &data, None, &services()));
-        assert_eq!(
-            memory.value("test.old.db", "source-1").as_deref(),
-            Some("again")
-        );
-    }
-
-    #[test]
-    fn a_refused_data_source_password_stays_in_the_old_service() {
-        let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("SOCode Development");
-        let memory = Memory {
-            refuse_write: Some("test.new.db".into()),
-            ..Default::default()
-        };
-        memory.put("test.old.db", "passwords", "{}");
-        assert!(migrate_keychain(&memory, &data, None, &services()));
-        assert_eq!(
-            memory.value("test.old.db", "passwords").as_deref(),
-            Some("{}")
-        );
-        assert_eq!(memory.value("test.new.db", "passwords"), None);
-        assert!(data.join(KEYCHAIN_DB_MARKER).is_file());
     }
 
     /// Every file under `root`, relative, with its contents.
@@ -1153,50 +924,6 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_moves_once_and_never_over_a_newer_one() {
-        let root = tempfile::tempdir().unwrap();
-        let old = root.path().join("com.monocode.desktop");
-        let new = root.path().join("SOCode");
-        assert_eq!(move_dir(&old, &new), DirMove::Fresh);
-
-        std::fs::create_dir_all(old.join("Browser")).unwrap();
-        std::fs::write(old.join("monocode.db"), "db").unwrap();
-        assert_eq!(move_dir(&old, &new), DirMove::Moved);
-        assert!(!old.exists());
-        assert_eq!(
-            std::fs::read_to_string(new.join("monocode.db")).unwrap(),
-            "db"
-        );
-        assert!(new.join("Browser").is_dir());
-        // Idempotent.
-        assert_eq!(move_dir(&old, &new), DirMove::Kept { old_left: false });
-
-        // Both exist: the new one wins, the old one is untouched.
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join("monocode.db"), "older").unwrap();
-        assert_eq!(move_dir(&old, &new), DirMove::Kept { old_left: true });
-        assert_eq!(
-            std::fs::read_to_string(old.join("monocode.db")).unwrap(),
-            "older"
-        );
-        assert_eq!(
-            std::fs::read_to_string(new.join("monocode.db")).unwrap(),
-            "db"
-        );
-    }
-
-    #[test]
-    fn a_file_in_the_old_place_is_not_moved() {
-        let root = tempfile::tempdir().unwrap();
-        let old = root.path().join("Monocode Development");
-        std::fs::write(&old, "not a folder").unwrap();
-        let new = root.path().join("SOCode Development");
-        assert_eq!(move_dir(&old, &new), DirMove::Fresh);
-        assert!(old.is_file());
-        assert!(!new.exists());
-    }
-
-    #[test]
     fn an_item_is_deleted_only_after_the_new_one_holds_it() {
         let old = Item::new("old", "a");
         let new = Item::new("new", "a");
@@ -1241,7 +968,6 @@ mod tests {
     fn a_data_folder_moves_its_vault_key_and_plugin_secrets_once() {
         use crate::browser::passwords::keychain::account_for;
         let root = tempfile::tempdir().unwrap();
-        let legacy = root.path().join("com.monocode.desktop");
         let data = root.path().join("SOCode");
         let plugin = data.join("Plugin Data/acme.launchpad");
         std::fs::create_dir_all(&plugin).unwrap();
@@ -1250,19 +976,20 @@ mod tests {
 
         let memory = Memory::default();
         let services = services();
-        let old_account = account_for(Some(&legacy));
-        let new_account = account_for(Some(&data));
-        memory.put("test.old.passwords", &old_account, "vault key");
+        let vault_account = account_for(Some(&data));
+        memory.put("test.old.passwords", &vault_account, "vault key");
         memory.put("test.old.plugins", "acme.launchpad/token", "t");
         memory.put("test.old.plugins", "acme.launchpad/refresh", "r");
         memory.put("test.old.plugins", "someone.else/token", "untouched");
 
-        assert!(migrate_keychain(&memory, &data, Some(&legacy), &services));
+        assert!(migrate_keychain(&memory, &data, &services));
         assert_eq!(
-            memory.value("test.new.passwords", &new_account).as_deref(),
+            memory
+                .value("test.new.passwords", &vault_account)
+                .as_deref(),
             Some("vault key")
         );
-        assert_eq!(memory.value("test.old.passwords", &old_account), None);
+        assert_eq!(memory.value("test.old.passwords", &vault_account), None);
         assert_eq!(
             memory
                 .value("test.new.plugins", "acme.launchpad/token")
@@ -1290,7 +1017,7 @@ mod tests {
 
         // The marker stops a second run, so a refused prompt is not repeated.
         memory.put("test.old.plugins", "acme.launchpad/token", "again");
-        assert!(!migrate_keychain(&memory, &data, Some(&legacy), &services));
+        assert!(!migrate_keychain(&memory, &data, &services));
         assert_eq!(
             memory
                 .value("test.old.plugins", "acme.launchpad/token")
@@ -1311,13 +1038,13 @@ mod tests {
             ..Default::default()
         };
         memory.put("test.old.plugins", "local.p/k", "v");
-        assert!(migrate_keychain(&memory, &data, None, &services()));
+        assert!(migrate_keychain(&memory, &data, &services()));
         assert_eq!(
             memory.value("test.old.plugins", "local.p/k").as_deref(),
             Some("v")
         );
         assert_eq!(memory.value("test.new.plugins", "local.p/k"), None);
-        assert!(!migrate_keychain(&memory, &data, None, &services()));
+        assert!(!migrate_keychain(&memory, &data, &services()));
     }
 
     #[test]
@@ -1335,8 +1062,6 @@ mod tests {
     #[test]
     fn folder_names() {
         assert!(installed_data_dir().ends_with("SOCode"));
-        assert!(legacy_installed_data_dir().ends_with("com.monocode.desktop"));
         assert!(development_data_dir().ends_with("SOCode Development"));
-        assert!(legacy_development_data_dir().ends_with("Monocode Development"));
     }
 }

@@ -53,7 +53,8 @@ impl HarnessUpdates {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::idle(unavailable);
-        if check && harness_updates::claim_launch_check() {
+        // Tests must not see the agents of the machine they run on.
+        if check && !cfg!(test) && harness_updates::claim_launch_check() {
             this.check_now(hidden, cx);
         }
         this

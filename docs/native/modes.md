@@ -610,7 +610,7 @@ the user's Chromium profile and its passwords into that profile's vault
 (`modes::user_engine_profile`; the first user's are the default ones). With
 one user the choice is the shared profile or the project's own, as before.
 
-The import reads Chrome, Arc and Brave (`socode_core::browser::import`).
+The import reads Chrome, Arc, Brave, Dia, Edge and Vivaldi (`socode_core::browser::import`).
 Besides cookies and passwords it brings the source profile's **bookmarks**
 (`import/bookmarks.rs` reads Chromium's `Bookmarks` file): Settings emits
 `SettingsEvent::ImportBrowserBookmarks` and `Shell::browse_import_bookmarks`

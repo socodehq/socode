@@ -941,6 +941,8 @@ pub(crate) struct Shell {
     action_dialog: Option<actions::ActionDialog>,
     /// The onboarding, while it covers the window (`shell/onboard.rs`).
     onboarding: Option<onboard::OnboardingOpen>,
+    /// A first setup left with "Set up later", its choices kept.
+    onboarding_later: Option<onboard::OnboardingOpen>,
     actions_anchor: AnchorSlot,
     databases_anchor: AnchorSlot,
     keep_awake_anchor: AnchorSlot,
@@ -1441,6 +1443,7 @@ impl Shell {
             resume_lookup: None,
             action_dialog: None,
             onboarding: None,
+            onboarding_later: None,
             actions_anchor: AnchorSlot::default(),
             databases_anchor: AnchorSlot::default(),
             keep_awake_anchor: AnchorSlot::default(),

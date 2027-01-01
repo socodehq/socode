@@ -419,7 +419,9 @@ impl Shell {
                 group: "Browser".into(),
                 title: "Import from Another Browser…".into(),
                 keys: None,
-                note: Some("Chrome, Arc or Brave: cookies, passwords, bookmarks and tabs".into()),
+                note: Some(
+                    "Chrome, Arc, Brave, Dia, Edge or Vivaldi: cookies, passwords, bookmarks and tabs".into(),
+                ),
                 glyph: "globe",
                 run: Rc::new(move |window, cx| {
                     let _ = weak.update(cx, |this, cx| {

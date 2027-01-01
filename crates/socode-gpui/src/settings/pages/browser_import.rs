@@ -1,4 +1,4 @@
-//! Browser → "Import from another browser": pick Chrome, Arc or Brave and one of its
+//! Browser → "Import from another browser": pick a browser and one of its
 //! profiles, choose cookies, passwords, bookmarks and open tabs, and import once. Importing again merges.
 use crate::browser::import::{CookieWrite, importer};
 use crate::modes::{BrowseUser, user_engine_profile};
@@ -368,7 +368,7 @@ impl SettingsView {
             Some("browser-import"),
             first,
             "Import from another browser",
-            Some("Cookies, saved passwords, bookmarks and open tabs from Chrome, Arc or Brave, once; importing again merges, and the newer password wins. Passwords go to Saved passwords below, and bookmarks to a pinned folder named after the browser (Arc's Favorites and pinned tabs arrive as they are). Google sign-ins stay behind: sign in to Google in SOCode directly.".into()),
+            Some("Cookies, saved passwords, bookmarks and open tabs from Chrome, Arc, Brave, Dia, Edge or Vivaldi, once; importing again merges, and the newer password wins. Passwords go to Saved passwords below, and bookmarks to a pinned folder named after the browser (Arc's Favorites and pinned tabs arrive as they are). Google sign-ins stay behind: sign in to Google in SOCode directly.".into()),
             vec![
                 secondary_button("browser-import-open", "Import…", false, false)
                     .child(if open { "Close" } else { "Import…" })
@@ -396,7 +396,7 @@ impl SettingsView {
                 None,
                 false,
                 "No browser to import from",
-                Some("Chrome, Arc and Brave are not installed for this user.".into()),
+                Some("None of Chrome, Arc, Brave, Dia, Edge or Vivaldi is installed for this user.".into()),
                 vec![],
             ));
             return rows;

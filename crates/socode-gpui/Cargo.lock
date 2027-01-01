@@ -6776,6 +6776,7 @@ dependencies = [
  "libc",
  "mongodb",
  "pbkdf2 0.12.2",
+ "plist",
  "rand 0.9.5",
  "redis",
  "regex",

@@ -1,4 +1,4 @@
-//! Which of Chrome, Arc and Brave are installed, and their profiles. Only
+//! Which of the browsers in [`SourceBrowser`] are installed, and their profiles. Only
 //! folder and file names and the profile names in `Local State` are read here;
 //! nothing of a profile's contents.
 

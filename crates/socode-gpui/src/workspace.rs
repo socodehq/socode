@@ -453,9 +453,6 @@ pub(crate) struct Workspace {
     pub chats: Option<String>,
 }
 
-/// The icons an action can wear; actions are `run_ui`'s now.
-pub(crate) use crate::run_ui::actions::ACTION_ICONS;
-
 /// An action as an earlier build saved it: a command the footer typed into
 /// a dock terminal. Actions are run configurations now (`migrate_actions`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

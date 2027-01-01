@@ -30,7 +30,7 @@ pub(crate) use browser_users::BrowserUserAction;
 pub(super) use browser_users::UsersState;
 pub(super) use extensions::ExtensionsState;
 pub(super) use integrations::IntegrationsState;
-pub(crate) use keybindings::{command_shortcut, shortcut_label};
+pub(crate) use keybindings::{command_shortcut, shortcut_label, usable_shortcuts};
 pub(super) use link_routing::LinkDraft;
 pub(super) use passwords::PasswordsState;
 pub(crate) use performance::{

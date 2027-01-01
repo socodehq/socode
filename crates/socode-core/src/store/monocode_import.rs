@@ -1,15 +1,16 @@
-//! One-time copies of saved desktop conversations into the native store.
+//! What the onboarding brings over from MonoCode, the app SOCode began as a
+//! fork of: its projects, conversations, notes and automations.
+//!
+//! MonoCode keeps running on its own database, which is only ever read here.
+//! Both apps share the schema, so a conversation is copied as the row it is,
+//! under the same id. Each item is copied once: one that is already here, or
+//! that was deleted here after an earlier import, is left alone.
 use super::Store;
-use crate::{
-    agent::Settings,
-    provider::Kind,
-    tool::{ToolCall, ToolState},
-    transcript::Transcript,
-};
-use rusqlite::{params, Connection, OpenFlags};
-use serde_json::{json, Value};
+use crate::provider::Kind;
+use rusqlite::{params, types::Value as Sql, Connection, OpenFlags, OptionalExtension};
+use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -20,209 +21,319 @@ pub fn monocode_database() -> PathBuf {
     crate::app_dirs::database_in(&crate::app_dirs::installed_data_dir())
 }
 
-#[derive(Debug, Default)]
-pub struct ImportReport {
-    pub imported: usize,
-    pub existing: usize,
-    pub skipped: usize,
-    pub latest_project: Option<String>,
+/// The setting listing every id an import copied, so that what is deleted
+/// here does not come back with a later import.
+const COPIED: &str = "import:monocode";
+
+/// A conversation that can be brought over: the user wrote in it, it is
+/// neither a draft nor another app part's worker, and it is not a remote
+/// machine's.
+const OFFERED: &str = "sidebar_hidden=0 AND inbox_ask IS NULL AND is_draft=0 \
+                       AND has_user_message=1 AND cwd NOT LIKE '%://%'";
+
+/// What a MonoCode install holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MonocodeData {
+    /// Folders with conversations, the last used first.
+    pub projects: Vec<String>,
+    pub sessions: usize,
+    /// Those that changed since the time asked for.
+    pub recent_sessions: usize,
+    pub notes: usize,
+    pub automations: usize,
+}
+
+impl MonocodeData {
+    pub fn is_empty(&self) -> bool {
+        self.sessions == 0 && self.notes == 0 && self.automations == 0
+    }
+}
+
+/// MonoCode's database, open for reading.
+pub struct MonocodeSource {
+    conn: Connection,
+}
+
+fn text(error: rusqlite::Error) -> String {
+    error.to_string()
+}
+
+fn columns(conn: &Connection, table: &str) -> Result<HashSet<String>, String> {
+    let mut query = conn
+        .prepare("SELECT name FROM pragma_table_info(?1)")
+        .map_err(text)?;
+    let names = query.query_map([table], |row| row.get(0)).map_err(text)?;
+    names.collect::<rusqlite::Result<_>>().map_err(text)
+}
+
+/// The columns both `from` and `to` have in `table`, in a fixed order.
+fn common(from: &Connection, to: &Connection, table: &str) -> Result<Vec<String>, String> {
+    let there = columns(from, table)?;
+    let mut both: Vec<String> = (columns(to, table)?.into_iter())
+        .filter(|name| there.contains(name))
+        .collect();
+    both.sort();
+    Ok(both)
+}
+
+/// The row `id` of `table`, as (column, value).
+fn read_row(
+    conn: &Connection,
+    table: &str,
+    columns: &[String],
+    id: &str,
+) -> Result<Option<Vec<(String, Sql)>>, String> {
+    conn.query_row(
+        &format!("SELECT {} FROM {table} WHERE id=?1", columns.join(",")),
+        [id],
+        |row| {
+            (columns.iter().enumerate())
+                .map(|(ix, name)| Ok((name.clone(), row.get(ix)?)))
+                .collect()
+        },
+    )
+    .optional()
+    .map_err(text)
+}
+
+fn insert_row(conn: &Connection, table: &str, row: Vec<(String, Sql)>) -> Result<bool, String> {
+    let names: Vec<&str> = row.iter().map(|(name, _)| name.as_str()).collect();
+    let slots = vec!["?"; names.len()].join(",");
+    let sql = format!(
+        "INSERT OR IGNORE INTO {table}({}) VALUES({slots})",
+        names.join(",")
+    );
+    let values = rusqlite::params_from_iter(row.into_iter().map(|(_, value)| value));
+    Ok(conn.execute(&sql, values).map_err(text)? > 0)
+}
+
+fn set(row: &mut [(String, Sql)], column: &str, value: Sql) {
+    if let Some(slot) = row.iter_mut().find(|(name, _)| name == column) {
+        slot.1 = value;
+    }
+}
+
+impl MonocodeSource {
+    /// The database of the MonoCode installed for this user, if there is one.
+    pub fn installed() -> Option<PathBuf> {
+        let path = crate::app_dirs::monocode_data_dir().join("monocode.db");
+        path.is_file().then_some(path)
+    }
+
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let fail = |error: String| format!("{}: {error}", path.display());
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| fail(text(e)))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| fail(text(e)))?;
+        let found = columns(&conn, "sessions").map_err(fail)?;
+        let needed = [
+            "id",
+            "cwd",
+            "harness",
+            "blocks_json",
+            "updated_at",
+            "has_user_message",
+            "is_draft",
+            "sidebar_hidden",
+            "inbox_ask",
+        ];
+        if let Some(missing) = needed.iter().find(|name| !found.contains(**name)) {
+            return Err(fail(format!(
+                "this MonoCode is too old to bring over (no {missing})"
+            )));
+        }
+        Ok(Self { conn })
+    }
+
+    fn has(&self, table: &str) -> bool {
+        columns(&self.conn, table).is_ok_and(|columns| !columns.is_empty())
+    }
+
+    fn ids(&self, sql: &str, since: i64) -> Result<Vec<String>, String> {
+        let mut query = self.conn.prepare(sql).map_err(text)?;
+        let rows = query.query_map([since], |row| row.get(0)).map_err(text)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(text)
+    }
+
+    /// The conversations changed since `since` (Unix milliseconds), the
+    /// newest first.
+    pub fn sessions(&self, since: i64) -> Result<Vec<String>, String> {
+        let mut query = self
+            .conn
+            .prepare(&format!(
+                "SELECT id,harness FROM sessions WHERE {OFFERED} AND updated_at>=?1
+                 ORDER BY updated_at DESC,id"
+            ))
+            .map_err(text)?;
+        let rows = query
+            .query_map([since], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(text)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(text)?;
+        Ok((rows.into_iter())
+            .filter(|(_, provider)| Kind::parse(provider).is_some())
+            .map(|(id, _)| id)
+            .collect())
+    }
+
+    pub fn notes(&self) -> Result<Vec<String>, String> {
+        if !self.has("notes") {
+            return Ok(Vec::new());
+        }
+        let kind = if columns(&self.conn, "notes")?.contains("content_kind") {
+            "content_kind='note' AND"
+        } else {
+            ""
+        };
+        self.ids(
+            &format!("SELECT id FROM notes WHERE {kind} updated_at>=?1 ORDER BY updated_at,id"),
+            0,
+        )
+    }
+
+    pub fn automations(&self) -> Result<Vec<String>, String> {
+        if !self.has("automations") {
+            return Ok(Vec::new());
+        }
+        self.ids(
+            "SELECT id FROM automations WHERE updated_at>=?1 ORDER BY id",
+            0,
+        )
+    }
+
+    /// What there is to bring over; `since` splits off the recent sessions.
+    pub fn data(&self, since: i64) -> Result<MonocodeData, String> {
+        let mut query = self
+            .conn
+            .prepare(&format!(
+                "SELECT cwd FROM sessions WHERE {OFFERED} GROUP BY cwd ORDER BY MAX(updated_at) DESC"
+            ))
+            .map_err(text)?;
+        let projects = query
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(text)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(text)?;
+        Ok(MonocodeData {
+            // A folder that is gone cannot be a project.
+            projects: (projects.into_iter())
+                .filter(|path| Path::new(path).is_dir())
+                .collect(),
+            sessions: self.sessions(0)?.len(),
+            recent_sessions: self.sessions(since)?.len(),
+            notes: self.notes()?.len(),
+            automations: self.automations()?.len(),
+        })
+    }
 }
 
 impl Store {
-    /// Import each source session once. Existing native conversations, including
-    /// previously imported copies, are never overwritten by a later launch.
-    pub fn import_monocode(&mut self, path: &Path) -> Result<ImportReport, String> {
-        let path = path
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut source = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| e.to_string())?;
-        source
-            .busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e| e.to_string())?;
-        // A read transaction includes committed WAL records and holds a consistent
-        // snapshot even when the desktop app is still saving conversations.
-        let source = source.transaction().map_err(|e| e.to_string())?;
-        let result = import_sessions(self, &source, &path);
-        result.map_err(|e| format!("Cannot import {}: {e}", path.display()))
+    /// The ids earlier imports copied.
+    pub fn monocode_copied(&self) -> Result<BTreeSet<String>, String> {
+        Ok(match self.setting(COPIED)? {
+            Some(saved) => serde_json::from_str(&saved).unwrap_or_default(),
+            None => BTreeSet::new(),
+        })
     }
-}
 
-fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(error.into())
-}
+    pub fn save_monocode_copied(&self, ids: &BTreeSet<String>) -> Result<(), String> {
+        self.save_setting(
+            COPIED,
+            &serde_json::to_string(ids).map_err(|e| e.to_string())?,
+        )
+    }
 
-fn import_sessions(
-    store: &mut Store,
-    source: &Connection,
-    path: &Path,
-) -> rusqlite::Result<ImportReport> {
-    let columns = source
-        .prepare("PRAGMA table_info(sessions)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<HashSet<_>>>()?;
-    for required in [
-        "id",
-        "cwd",
-        "harness",
-        "model",
-        "model_settings",
-        "runtime_mode",
-        "title",
-        "provider_session_id",
-        "blocks_json",
-        "updated_at",
-    ] {
-        if !columns.contains(required) {
-            return Err(invalid(format!(
-                "Not a SOCode session database (missing {required})"
-            )));
+    fn imports_here(&self) -> Result<(), String> {
+        if self.shared.is_none() {
+            return Err("This store cannot take MonoCode's data".into());
         }
+        self.shared_writable()
     }
-    let mut fields = "id,cwd,harness,model,model_settings,runtime_mode,title,provider_session_id,blocks_json,updated_at".to_owned();
-    for optional in [
-        "archived",
-        "pinned",
-        "worktree_cwd",
-        "worktree_removed",
-        "context_used",
-        "context_window",
-        "sidebar_hidden",
-        "inbox_ask",
-        "linked_work_item_json",
-    ] {
-        fields.push(',');
-        fields.push_str(if columns.contains(optional) {
-            optional
-        } else {
-            "NULL"
-        });
-    }
-    // Sort only small metadata rows. Sorting full transcripts can spill hundreds
-    // of megabytes to disk, and repeat launches shouldn't load imported bodies.
-    let summaries = source
-        .prepare("SELECT id,cwd FROM sessions ORDER BY updated_at DESC,id")?
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut sessions = source.prepare(&format!("SELECT {fields} FROM sessions WHERE id=?1"))?;
-    let tx = store.conn.transaction()?;
-    let mut report = ImportReport::default();
-    let source_key = path.to_string_lossy();
-    for (source_id, cwd) in summaries {
-        let key = format!("import:monocode:{}", json!([source_key, source_id]));
-        let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM native_settings WHERE key=?1)",
-            [&key],
-            |r| r.get(0),
-        )?;
-        if exists {
-            report.existing += 1;
-            report.latest_project.get_or_insert(cwd);
-            continue;
-        }
-        let mut rows = sessions.query([&source_id])?;
-        let session = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-        let provider: String = session.get(2)?;
-        // Internal workers and remote connections need their own migration;
-        // don't expose them as ordinary local chats.
-        if session.get::<_, Option<bool>>(16)?.unwrap_or(false)
-            || session.get::<_, Option<String>>(17)?.is_some()
-            || !Path::new(&cwd).is_absolute()
-            || Kind::parse(&provider).is_none()
-        {
-            report.skipped += 1;
-            continue;
-        }
-        let raw: String = session.get(8)?;
-        let blocks: Vec<Value> = serde_json::from_str(&raw).map_err(invalid)?;
-        // Empty/Mono-only histories and unsent drafts aren't completed chats.
-        if !blocks
-            .iter()
-            .any(|b| b["role"] == "user" && b["draft"] != true && b["internal"] != true)
-        {
-            report.skipped += 1;
-            continue;
-        }
-        let model_settings: String = session.get(4)?;
-        let model_settings: HashMap<String, String> =
-            serde_json::from_str(&model_settings).map_err(invalid)?;
-        let mut settings = Settings {
-            model: native_model(&session.get::<_, String>(3)?, &provider),
-            effort: ["effort", "reasoningEffort", "reasoning_effort", "variant"]
-                .into_iter()
-                .find_map(|key| model_settings.get(key).cloned()),
-            access: crate::agent::AccessMode::from_id(&session.get::<_, String>(5)?),
-            fast: model_settings.get("fast").is_some_and(|v| v == "true"),
-            service_tier: model_settings.get("serviceTier").cloned(),
-            thinking: model_settings.get("thinking").and_then(|v| v.parse().ok()),
-            model_settings,
-            worktree_cwd: session.get(12)?,
-            worktree_removed: session.get::<_, Option<bool>>(13)?.unwrap_or(false),
-            ..Settings::default()
+
+    /// Copies one conversation, unless it is here already. Nothing it had
+    /// queued is sent, and it uses the agent's own account here.
+    pub fn copy_monocode_session(&self, source: &MonocodeSource, id: &str) -> Result<bool, String> {
+        self.imports_here()?;
+        let columns = common(&source.conn, &self.conn, "sessions")?;
+        let Some(mut row) = read_row(&source.conn, "sessions", &columns, id)? else {
+            return Ok(false);
         };
-        let transcript = transcript(&blocks)?;
-        let mut offset = 0;
-        for block in &blocks {
-            let rows = self::transcript(std::slice::from_ref(block))?.rows;
-            if let Some(prompt) = rows.iter().rposition(crate::transcript::Row::is_prompt) {
-                if let Some(info) = super::shared::project_turns(std::slice::from_ref(block))
-                    .map_err(invalid)?
-                    .into_values()
-                    .next()
-                {
-                    settings.turns.insert(offset + prompt + 1, info);
-                }
-            }
-            offset += rows.len();
+        set(&mut row, "queued_messages_json", Sql::Text("[]".into()));
+        for column in ["queue_status", "provider_account_id", "automation_id"] {
+            set(&mut row, column, Sql::Null);
         }
-        tx.execute("INSERT INTO native_sessions(title,provider,cwd,provider_id,updated_at,archived,pinned,work_item) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![session.get::<_, String>(6)?, provider, cwd, session.get::<_, Option<String>>(7)?,
-                session.get::<_, i64>(9)?, session.get::<_, Option<bool>>(10)?.unwrap_or(false),
-                session.get::<_, Option<bool>>(11)?.unwrap_or(false), session.get::<_, Option<String>>(18)?])?;
-        let id = tx.last_insert_rowid();
-        {
-            let mut insert = tx.prepare("INSERT INTO native_rows(session_id,row_ix,role,body,first,sent_at) VALUES(?1,?2,?3,?4,?5,?6)")?;
-            for (ix, row) in transcript.rows.iter().enumerate() {
-                insert.execute(params![
-                    id,
-                    ix as i64,
-                    row.role,
-                    row.text,
-                    row.first,
-                    row.sent_at.map(|at| at.min(i64::MAX as u64) as i64)
-                ])?;
-            }
-        }
-        tx.execute(
-            "INSERT INTO native_settings(key,value) VALUES(?1,?2)",
-            params![
-                format!("agent:{id}"),
-                serde_json::to_string(&settings).map_err(invalid)?
-            ],
-        )?;
-        if let Some(used) = session.get::<_, Option<i64>>(14)?.filter(|used| *used >= 0) {
-            tx.execute(
-                "INSERT INTO native_settings(key,value) VALUES(?1,?2)",
-                params![
-                    format!("context:{id}"),
-                    json!({"used":used,"window":session.get::<_, Option<i64>>(15)?.filter(|window| *window > 0)}).to_string()
-                ],
-            )?;
-        }
-        tx.execute(
-            "INSERT INTO native_settings(key,value) VALUES(?1,?2)",
-            params![
-                key,
-                json!({"session_id":id,"source_id":source_id,"source_path":source_key}).to_string()
-            ],
-        )?;
-        report.imported += 1;
-        report.latest_project.get_or_insert(cwd);
+        insert_row(&self.conn, "sessions", row)
     }
-    tx.commit()?;
-    Ok(report)
+
+    /// Copies one note. Another note's address is not taken over: the copy
+    /// gets one of its own.
+    pub fn copy_monocode_note(&self, source: &MonocodeSource, id: &str) -> Result<bool, String> {
+        self.imports_here()?;
+        super::notes::ensure_notes_table(&self.conn).map_err(text)?;
+        let columns = common(&source.conn, &self.conn, "notes")?;
+        let Some(mut row) = read_row(&source.conn, "notes", &columns, id)? else {
+            return Ok(false);
+        };
+        let slug = (row.iter()).find_map(|(name, value)| match value {
+            Sql::Text(slug) if name == "slug" => Some(slug.clone()),
+            _ => None,
+        });
+        if let Some(slug) = slug {
+            let taken = |slug: &str| {
+                self.conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM notes WHERE slug=?1 AND id<>?2)",
+                        params![slug, id],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .map_err(text)
+            };
+            let mut free = slug.clone();
+            let mut n = 2;
+            while taken(&free)? {
+                free = format!("{slug}-{n}");
+                n += 1;
+            }
+            set(&mut row, "slug", Sql::Text(free));
+        }
+        insert_row(&self.conn, "notes", row)
+    }
+
+    /// Copies one automation, switched off: MonoCode may still run its own.
+    pub fn copy_monocode_automation(
+        &self,
+        source: &MonocodeSource,
+        id: &str,
+    ) -> Result<bool, String> {
+        self.imports_here()?;
+        crate::automations::ensure_tables(&self.conn).map_err(text)?;
+        let columns = common(&source.conn, &self.conn, "automations")?;
+        let Some(mut row) = read_row(&source.conn, "automations", &columns, id)? else {
+            return Ok(false);
+        };
+        let definition = (row.iter()).find_map(|(name, value)| match value {
+            Sql::Text(json) if name == "definition_json" => serde_json::from_str(json).ok(),
+            _ => None,
+        });
+        // One this build cannot read would break the list of automations.
+        let Some(mut definition): Option<Value> = definition else {
+            return Ok(false);
+        };
+        definition["enabled"] = Value::Bool(false);
+        if serde_json::from_value::<crate::automations::Automation>(definition.clone()).is_err() {
+            return Ok(false);
+        }
+        set(
+            &mut row,
+            "definition_json",
+            Sql::Text(definition.to_string()),
+        );
+        set(&mut row, "enabled", Sql::Integer(0));
+        insert_row(&self.conn, "automations", row)
+    }
 }
 
 pub fn native_model(model: &str, provider: &str) -> Option<String> {
@@ -243,327 +354,182 @@ pub fn native_model(model: &str, provider: &str) -> Option<String> {
     Some(model)
 }
 
-fn transcript(blocks: &[Value]) -> rusqlite::Result<Transcript> {
-    let mut transcript = Transcript::default();
-    for block in blocks {
-        if block["draft"] == true || block["internal"] == true {
-            continue;
-        }
-        let role = block["role"].as_str().unwrap_or("system");
-        let text = block["text"].as_str().unwrap_or("");
-        if block["interjection"].is_object() {
-            let note = crate::transcript::Interjection {
-                text: text.into(),
-                custom_type: block["interjection"]["customType"]
-                    .as_str()
-                    .unwrap_or("custom")
-                    .into(),
-                severity: block["interjection"]["severity"]
-                    .as_str()
-                    .map(str::to_owned),
-            };
-            transcript.begin("interjection");
-            transcript.append(&serde_json::to_string(&note).map_err(invalid)?);
-        } else if role == "tool" {
-            let tool = &block["tool"];
-            let preview = &tool["preview"];
-            let name = match tool["kind"].as_str().unwrap_or("") {
-                "read" => "Read",
-                "write" => "Write",
-                "edit" => "Edit",
-                "search" => "Grep",
-                "execute" => "Bash",
-                _ => tool["title"].as_str().unwrap_or(text),
-            };
-            let mut call = ToolCall {
-                id: tool["callId"].as_str().or(block["id"].as_str()).unwrap_or("imported-tool").into(),
-                name: name.into(),
-                input: json!({"command":preview["title"].as_str().or(tool["title"].as_str()).unwrap_or(text),
-                    "path":preview["path"],"query":preview["query"]}).to_string(),
-                output: tool["detail"].as_str().filter(|s| !s.is_empty()).or(preview["output"].as_str()).unwrap_or("").into(),
-                panel: crate::tool::tasks::from_desktop(block),
-                display: None,
-                images: Vec::new(),
-                // Imported activity is historical, never an active native job.
-                state: match tool["status"].as_str() {
-                    Some("failed" | "error") => ToolState::Failed,
-                    Some("cancelled" | "canceled" | "aborted") => ToolState::Cancelled,
-                    _ => ToolState::Completed,
-                },
-            };
-            call.bound_output();
-            transcript.begin("tool");
-            transcript.rows.last_mut().unwrap().text =
-                serde_json::to_string(&call).map_err(invalid)?;
-        } else if role == "tasks" && crate::tool::tasks::from_desktop(block).is_some() {
-            let mut call = ToolCall::new(block["id"].as_str().unwrap_or(""), "update_plan");
-            call.input = block["taskList"].to_string();
-            call.panel = crate::tool::tasks::from_desktop(block);
-            call.state = ToolState::Completed;
-            transcript.begin("tool");
-            transcript.rows.last_mut().unwrap().text =
-                serde_json::to_string(&call).map_err(invalid)?;
-        } else {
-            if text.is_empty() {
-                continue;
-            }
-            transcript.begin(match role {
-                "user" | "assistant" | "reasoning" => role,
-                "plan" | "tasks" => "assistant",
-                _ => "system",
-            });
-            transcript.append(text);
-        }
-        // Imported history must not acquire today's send time.
-        if let Some(row) = transcript.rows.iter_mut().rev().find(|r| r.first) {
-            row.sent_at = block["sentAt"].as_u64().or(block["startedAt"].as_u64());
-        }
-    }
-    Ok(transcript)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    fn source(path: &Path) -> Connection {
-        let source = Connection::open(path).unwrap();
-        source.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
-            CREATE TABLE sessions(id TEXT PRIMARY KEY,cwd TEXT NOT NULL,harness TEXT NOT NULL,
-                model TEXT NOT NULL,model_settings TEXT NOT NULL,runtime_mode TEXT NOT NULL,
-                title TEXT NOT NULL,provider_session_id TEXT,blocks_json TEXT NOT NULL,updated_at INTEGER NOT NULL);")
-            .unwrap();
-        source
+    /// A MonoCode database with SOCode's own schema, which it shares.
+    fn monocode(dir: &Path) -> (PathBuf, Connection) {
+        let path = dir.join("monocode.db");
+        drop(Store::open_monocode(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        super::super::notes::ensure_notes_table(&conn).unwrap();
+        crate::automations::ensure_tables(&conn).unwrap();
+        (path, conn)
     }
 
-    fn add(source: &Connection, id: &str, cwd: &Path, blocks: Value, updated: i64) {
-        source.execute(r#"INSERT INTO sessions(id,cwd,harness,model,model_settings,runtime_mode,title,provider_session_id,blocks_json,updated_at)
-            VALUES(?1,?2,'codex','codex:test-model','{"reasoningEffort":"high","fast":"true","serviceTier":"fast"}','auto-accept-edits','Saved conversation','original-thread',?3,?4)"#,
-            params![id,cwd.to_string_lossy(),blocks.to_string(),updated]).unwrap();
+    fn session(conn: &Connection, id: &str, cwd: &str, provider: &str, updated: i64) {
+        conn.execute(
+            "INSERT INTO sessions(id,cwd,harness,model,runtime_mode,title,provider_session_id,
+               blocks_json,created_at,updated_at,has_user_message,queued_messages_json,
+               provider_account_id)
+             VALUES(?1,?2,?3,'codex:test','supervised','Saved','thread',?4,1,?5,1,'[{}]','work')",
+            params![
+                id,
+                cwd,
+                provider,
+                json!([{"role":"user","text":"Hello"}]).to_string(),
+                updated
+            ],
+        )
+        .unwrap();
     }
 
     #[test]
-    fn copies_committed_wal_history_and_settings_without_changing_the_source() {
+    fn counts_what_can_be_brought_over() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("monocode.db");
-        let source = source(&path);
-        source
-            .execute_batch(
-                "ALTER TABLE sessions ADD COLUMN archived INTEGER DEFAULT 1;
-            ALTER TABLE sessions ADD COLUMN pinned INTEGER DEFAULT 1;
-            ALTER TABLE sessions ADD COLUMN worktree_cwd TEXT;
-            ALTER TABLE sessions ADD COLUMN worktree_removed INTEGER DEFAULT 0;
-            ALTER TABLE sessions ADD COLUMN context_used INTEGER DEFAULT 42;
-            ALTER TABLE sessions ADD COLUMN context_window INTEGER DEFAULT 1000;",
+        let project = dir.path().to_string_lossy().into_owned();
+        let (path, conn) = monocode(dir.path());
+        session(&conn, "old", &project, "codex", 100);
+        session(&conn, "new", &project, "claude", 300);
+        session(&conn, "gone", "/no/such/folder", "claude", 400);
+        session(&conn, "remote", "ssh://host/project", "claude", 400);
+        session(&conn, "unknown", &project, "future-provider", 400);
+        session(&conn, "hidden", &project, "claude", 400);
+        session(&conn, "draft", &project, "claude", 400);
+        conn.execute_batch(
+            "UPDATE sessions SET sidebar_hidden=1 WHERE id='hidden';
+             UPDATE sessions SET is_draft=1 WHERE id='draft';",
+        )
+        .unwrap();
+        let source = MonocodeSource::open(&path).unwrap();
+        assert_eq!(source.sessions(0).unwrap(), ["gone", "new", "old"]);
+        let data = source.data(300).unwrap();
+        assert_eq!(data.projects, [project]);
+        assert_eq!((data.sessions, data.recent_sessions), (3, 2));
+        assert!(!data.is_empty());
+    }
+
+    #[test]
+    fn copies_a_conversation_once_and_leaves_the_source_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, conn) = monocode(dir.path());
+        session(&conn, "chat", "/work/shop", "codex", 200);
+        let source = MonocodeSource::open(&path).unwrap();
+        let store = Store::open_monocode(&dir.path().join("socode.db")).unwrap();
+        assert!(store.copy_monocode_session(&source, "chat").unwrap());
+        let saved = &store.sessions().unwrap()[0];
+        assert_eq!(
+            (saved.title.as_str(), saved.updated_at, saved.has_messages),
+            ("Saved", 200, true)
+        );
+        assert_eq!(saved.provider_id.as_deref(), Some("thread"));
+        assert_eq!(store.load(saved.id).unwrap().rows[0].text, "Hello");
+        // Nothing queued there is sent from here, nor under an account that
+        // is not known here.
+        let (queue, account): (String, Option<String>) = store
+            .conn
+            .query_row(
+                "SELECT queued_messages_json,provider_account_id FROM sessions",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        let text = "🙂漢字 café\n\n".repeat(3000);
-        add(
-            &source,
-            "original",
-            dir.path(),
-            json!([
-                {"role":"user","text":"Saved prompt","startedAt":100},
-                {"role":"reasoning","text":"Visible summary"},
-                {"role":"tool","id":"tool-1","text":"Run tests","tool":{
-                    "kind":"execute","title":"cargo test","status":"error","detail":"🙂".repeat(20000)}},
-                {"role":"assistant","text":text},
-                {"role":"user","text":"Unsent draft","draft":true},
-                {"role":"user","text":"Internal prompt","internal":true}
-            ]),
-            200,
-        );
-        source
-            .execute(
-                "UPDATE sessions SET worktree_cwd=?1",
-                [dir.path().join("worktree").to_string_lossy()],
+        assert_eq!((queue.as_str(), account), ("[]", None));
+        store.title(saved.id, "Renamed here").unwrap();
+        assert!(!store.copy_monocode_session(&source, "chat").unwrap());
+        assert_eq!(store.sessions().unwrap()[0].title, "Renamed here");
+        let there: String = conn
+            .query_row("SELECT queued_messages_json FROM sessions", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(there, "[{}]");
+    }
+
+    #[test]
+    fn a_note_whose_address_is_taken_gets_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, conn) = monocode(dir.path());
+        let add = |conn: &Connection, id: &str| {
+            conn.execute(
+                "INSERT INTO notes(id,slug,title,body,created_at,updated_at)
+                 VALUES(?1,'plan','Plan',?1,1,1)",
+                [id],
             )
             .unwrap();
-        let original = std::fs::read(&path).unwrap();
-        let mut store = Store::open(&dir.path().join("native.sqlite3")).unwrap();
-        let existing = store
-            .create("claude", &dir.path().to_string_lossy())
-            .unwrap();
-        store
-            .title(existing.id, "Existing native conversation")
-            .unwrap();
-        let report = store.import_monocode(&path).unwrap();
-        assert_eq!(
-            (report.imported, report.existing, report.skipped),
-            (1, 0, 0)
-        );
-        assert_eq!(report.latest_project.as_deref(), dir.path().to_str());
-        let sessions = store.sessions().unwrap();
-        let imported = sessions.iter().find(|s| s.id != existing.id).unwrap();
-        assert_eq!(imported.provider_id.as_deref(), Some("original-thread"));
-        assert_eq!(imported.updated_at, 200);
-        assert!(imported.archived && imported.pinned && imported.has_messages);
-        let settings = store.agent_settings(imported.id).unwrap().unwrap();
-        assert_eq!(settings.model.as_deref(), Some("test-model"));
-        assert_eq!(settings.effort.as_deref(), Some("high"));
-        assert!(settings.fast);
-        assert_eq!(settings.service_tier.as_deref(), Some("fast"));
-        assert_eq!(settings.access, crate::agent::AccessMode::AutoAcceptEdits);
-        assert_eq!(
-            settings.worktree_cwd.as_deref(),
-            dir.path().join("worktree").to_str()
-        );
-        assert_eq!(store.context_usage(imported.id).unwrap().unwrap().used, 42);
-        let history = store.load(imported.id).unwrap();
-        assert_eq!(history.rows[0].text, "Saved prompt");
-        assert_eq!(history.rows[0].sent_at, Some(100));
-        assert_eq!(history.rows[1].sent_at, None);
-        let tool: ToolCall = serde_json::from_str(&history.rows[2].text).unwrap();
-        assert_eq!(tool.state, ToolState::Failed);
-        assert!(tool.output.starts_with("… earlier output omitted …\n"));
-        let answer: Vec<_> = history
-            .rows
-            .iter()
-            .filter(|r| r.role == "assistant")
+        };
+        add(&conn, "theirs");
+        let source = MonocodeSource::open(&path).unwrap();
+        let store = Store::open_monocode(&dir.path().join("socode.db")).unwrap();
+        super::super::notes::ensure_notes_table(&store.conn).unwrap();
+        add(&store.conn, "mine");
+        for id in source.notes().unwrap() {
+            assert!(store.copy_monocode_note(&source, &id).unwrap());
+        }
+        let mut slugs: Vec<_> = (store.list_notes().unwrap().into_iter())
+            .map(|note| (note.id, note.slug))
             .collect();
+        slugs.sort();
         assert_eq!(
-            answer.iter().map(|r| r.text.as_str()).collect::<String>(),
-            text
-        );
-        assert!(answer
-            .iter()
-            .all(|r| r.text.len() <= 2048 && r.text.matches('\n').count() <= 12));
-        assert!(!history
-            .rows
-            .iter()
-            .any(|r| r.text.contains("Unsent draft") || r.text.contains("Internal prompt")));
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        assert_eq!(
-            source
-                .query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-        // Reruns must preserve native edits and discover only newly saved chats.
-        store.title(imported.id, "Edited in GPUI").unwrap();
-        source
-            .execute("UPDATE sessions SET title='Changed at source'", [])
-            .unwrap();
-        add(
-            &source,
-            "new",
-            dir.path(),
-            json!([{"role":"user","text":"New conversation"}]),
-            300,
-        );
-        let report = store.import_monocode(&path).unwrap();
-        assert_eq!((report.imported, report.existing), (1, 1));
-        let sessions = store.sessions().unwrap();
-        assert_eq!(
-            sessions.iter().find(|s| s.id == imported.id).unwrap().title,
-            "Edited in GPUI"
-        );
-        assert_eq!(
-            sessions.iter().find(|s| s.id == existing.id).unwrap().title,
-            "Existing native conversation"
+            slugs,
+            [
+                ("mine".to_owned(), "plan".to_owned()),
+                ("theirs".to_owned(), "plan-2".to_owned())
+            ]
         );
     }
 
     #[test]
-    fn older_schema_works_and_hidden_remote_and_empty_histories_are_skipped() {
+    fn an_automation_arrives_switched_off() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("monocode.db");
-        let source = source(&path);
-        let prompt = json!([{"role":"user","text":"Hello"}]);
-        add(&source, "local", dir.path(), prompt.clone(), 100);
-        add(
-            &source,
-            "remote",
-            Path::new("ssh://host/project"),
-            prompt.clone(),
-            110,
-        );
-        add(
-            &source,
-            "draft",
-            dir.path(),
-            json!([{"role":"user","text":"Draft","draft":true}]),
-            120,
-        );
-        add(&source, "unknown", dir.path(), prompt.clone(), 130);
-        source
-            .execute(
-                "UPDATE sessions SET harness='future-provider' WHERE id='unknown'",
+        let (path, conn) = monocode(dir.path());
+        let definition = json!({
+            "id": "nightly", "name": "Nightly", "prompt": "Run the tests", "harness": "codex",
+            "model": "codex:default", "cwd": "/work/shop", "workspaceMode": "current",
+            "reuseSession": false, "runtimeMode": "supervised", "scheduleKind": "daily",
+            "minute": 0, "time": "09:00", "dayOfWeek": 1, "missedRunGraceMinutes": 60,
+            "enabled": true, "nextRunAt": 5, "createdAt": 1, "updatedAt": 1
+        });
+        for (id, json) in [
+            ("nightly", definition.to_string()),
+            ("odd", r#"{"id":"odd"}"#.to_owned()),
+        ] {
+            conn.execute(
+                "INSERT INTO automations VALUES(?1,?2,1,5,1)",
+                params![id, json],
+            )
+            .unwrap();
+        }
+        let source = MonocodeSource::open(&path).unwrap();
+        let store = Store::open_monocode(&dir.path().join("socode.db")).unwrap();
+        assert!(store.copy_monocode_automation(&source, "nightly").unwrap());
+        assert!(!store.copy_monocode_automation(&source, "odd").unwrap());
+        let (json, enabled): (String, i64) = store
+            .conn
+            .query_row(
+                "SELECT definition_json,enabled FROM automations",
                 [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        let mut store = Store::open(&dir.path().join("native.sqlite3")).unwrap();
-        let report = store.import_monocode(&path).unwrap();
-        assert_eq!((report.imported, report.skipped), (1, 3));
-        assert!(!store.sessions().unwrap()[0].archived);
-        source
-            .execute_batch(
-                "ALTER TABLE sessions ADD COLUMN sidebar_hidden INTEGER DEFAULT 0;
-            ALTER TABLE sessions ADD COLUMN inbox_ask TEXT;",
-            )
-            .unwrap();
-        add(&source, "hidden", dir.path(), prompt.clone(), 140);
-        source
-            .execute("UPDATE sessions SET sidebar_hidden=1 WHERE id='hidden'", [])
-            .unwrap();
-        add(&source, "inbox", dir.path(), prompt, 150);
-        source
-            .execute("UPDATE sessions SET inbox_ask='{}' WHERE id='inbox'", [])
-            .unwrap();
-        let report = store.import_monocode(&path).unwrap();
-        assert_eq!(
-            (report.imported, report.existing, report.skipped),
-            (0, 1, 5)
-        );
+        let saved: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!((saved["enabled"].as_bool(), enabled), (Some(false), 0));
     }
 
     #[test]
-    fn invalid_history_rolls_back_the_entire_import() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("monocode.db");
-        let source = source(&path);
-        add(
-            &source,
-            "valid",
-            dir.path(),
-            json!([{"role":"user","text":"Hello"}]),
-            200,
-        );
-        add(&source, "invalid", dir.path(), json!([]), 100);
-        source
-            .execute(
-                "UPDATE sessions SET blocks_json='broken json' WHERE id='invalid'",
-                [],
-            )
-            .unwrap();
-        let mut store = Store::open(&dir.path().join("native.sqlite3")).unwrap();
-        assert!(store.import_monocode(&path).is_err());
-        assert!(store.sessions().unwrap().is_empty());
-        assert_eq!(
-            store
-                .conn
-                .query_row("SELECT count(*) FROM native_settings", [], |r| r
-                    .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        source
-            .execute("DELETE FROM sessions WHERE id='invalid'", [])
-            .unwrap();
-        assert_eq!(store.import_monocode(&path).unwrap().imported, 1);
-    }
-
-    #[test]
-    fn missing_or_wrong_source_is_rejected_without_creating_it() {
+    fn a_missing_or_foreign_database_is_refused_and_not_created() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing.db");
-        let mut store = Store::open(&dir.path().join("native.sqlite3")).unwrap();
-        assert!(store.import_monocode(&path).is_err());
+        assert!(MonocodeSource::open(&path).is_err());
         assert!(!path.exists());
-        let error = store
-            .import_monocode(&dir.path().join("native.sqlite3"))
-            .unwrap_err();
-        assert!(error.contains("Not a SOCode session database"));
+        let other = dir.path().join("other.db");
+        Connection::open(&other)
+            .unwrap()
+            .execute_batch("CREATE TABLE sessions(id TEXT);")
+            .unwrap();
+        assert!(MonocodeSource::open(&other).is_err());
     }
 
     #[test]

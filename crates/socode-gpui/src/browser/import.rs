@@ -1,4 +1,4 @@
-//! Importing from Chrome, Arc and Brave: what Settings' "Import from another browser" runs.
+//! Importing from another browser: what Settings' "Import from another browser" runs.
 //!
 //! Reading the source profile (`socode_core::browser::import`) happens on
 //! a background thread, since the Keychain prompt holds it; the cookies are

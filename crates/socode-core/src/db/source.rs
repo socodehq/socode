@@ -426,8 +426,7 @@ pub struct DataSourceStore {
     path: PathBuf,
 }
 
-/// The credential store service of data source passwords (`com.monocode.db`
-/// before 2026-12-06; [`crate::app_dirs`] moves the old items).
+/// The credential store service of data source passwords.
 pub const KEYRING_SERVICE: &str = "dev.socode.desktop.db";
 
 impl DataSourceStore {

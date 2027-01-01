@@ -61,12 +61,26 @@ fn discovery_lists_each_browsers_profiles_from_local_state() {
     std::fs::create_dir_all(arc.join("Default")).unwrap();
     std::fs::write(arc.join("Default/Cookies"), b"").unwrap();
 
+    // Dia does too, and its profiles may have no Default.
+    let dia = home
+        .path()
+        .join("Library/Application Support/Dia/User Data");
+    write_local_state(&dia, &[("Profile 4", "Personal")]);
+    std::fs::create_dir_all(dia.join("Profile 4")).unwrap();
+    std::fs::write(dia.join("Profile 4/Bookmarks"), b"{}").unwrap();
+
     let found = discover(home.path());
     assert_eq!(
         found.iter().map(|b| b.browser).collect::<Vec<_>>(),
-        [SourceBrowser::Chrome, SourceBrowser::Arc],
+        [
+            SourceBrowser::Chrome,
+            SourceBrowser::Arc,
+            SourceBrowser::Dia
+        ],
         "Brave is not installed"
     );
+    assert_eq!(found[2].profiles[0].folder, "Profile 4");
+    assert!(found[2].profiles[0].has_bookmarks);
     let chrome = &found[0];
     let names: Vec<_> = chrome
         .profiles

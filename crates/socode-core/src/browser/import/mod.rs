@@ -1,5 +1,5 @@
-//! Importing cookies, passwords, bookmarks and open tabs from Chrome, Arc
-//! and Brave on macOS.
+//! Importing cookies, passwords, bookmarks and open tabs from another
+//! browser on macOS: those of [`SourceBrowser`].
 //!
 //! Manual and one-shot: the user picks a browser and one of its profiles,
 //! and what to bring. Nothing here writes into SOCode: [`read_profile`]
@@ -53,13 +53,19 @@ pub enum SourceBrowser {
     Chrome,
     Arc,
     Brave,
+    Dia,
+    Edge,
+    Vivaldi,
 }
 
 impl SourceBrowser {
-    pub const ALL: [SourceBrowser; 3] = [
+    pub const ALL: [SourceBrowser; 6] = [
         SourceBrowser::Chrome,
         SourceBrowser::Arc,
         SourceBrowser::Brave,
+        SourceBrowser::Dia,
+        SourceBrowser::Edge,
+        SourceBrowser::Vivaldi,
     ];
 
     /// A stable id, for element ids and settings.
@@ -68,6 +74,9 @@ impl SourceBrowser {
             SourceBrowser::Chrome => "chrome",
             SourceBrowser::Arc => "arc",
             SourceBrowser::Brave => "brave",
+            SourceBrowser::Dia => "dia",
+            SourceBrowser::Edge => "edge",
+            SourceBrowser::Vivaldi => "vivaldi",
         }
     }
 
@@ -76,17 +85,23 @@ impl SourceBrowser {
             SourceBrowser::Chrome => "Google Chrome",
             SourceBrowser::Arc => "Arc",
             SourceBrowser::Brave => "Brave",
+            SourceBrowser::Dia => "Dia",
+            SourceBrowser::Edge => "Microsoft Edge",
+            SourceBrowser::Vivaldi => "Vivaldi",
         }
     }
 
     /// The browser's user data folder under `~/Library/Application Support`.
-    /// Arc keeps Chromium's layout one level down, in `User Data`.
+    /// Arc and Dia keep Chromium's layout one level down, in `User Data`.
     pub fn user_data_dir(self, home: &Path) -> PathBuf {
         let support = home.join("Library").join("Application Support");
         match self {
             SourceBrowser::Chrome => support.join("Google").join("Chrome"),
             SourceBrowser::Arc => support.join("Arc").join("User Data"),
             SourceBrowser::Brave => support.join("BraveSoftware").join("Brave-Browser"),
+            SourceBrowser::Dia => support.join("Dia").join("User Data"),
+            SourceBrowser::Edge => support.join("Microsoft Edge"),
+            SourceBrowser::Vivaldi => support.join("Vivaldi"),
         }
     }
 
@@ -97,6 +112,9 @@ impl SourceBrowser {
             SourceBrowser::Chrome => ("Chrome Safe Storage", "Chrome"),
             SourceBrowser::Arc => ("Arc Safe Storage", "Arc"),
             SourceBrowser::Brave => ("Brave Safe Storage", "Brave"),
+            SourceBrowser::Dia => ("Dia Safe Storage", "Dia"),
+            SourceBrowser::Edge => ("Microsoft Edge Safe Storage", "Microsoft Edge"),
+            SourceBrowser::Vivaldi => ("Vivaldi Safe Storage", "Vivaldi"),
         }
     }
 }

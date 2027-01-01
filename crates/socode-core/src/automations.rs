@@ -493,6 +493,59 @@ fn get(conn: &Connection, id: &str) -> Result<Option<Automation>, String> {
     raw.map(parse_automation).transpose()
 }
 
+/// Saves an automation, over the one of its id if there is one.
+pub(crate) fn add(conn: &Connection, automation: AutomationUpsert) -> Result<Automation, String> {
+    let now = now_millis();
+    validate_upsert(&automation, now)?;
+    let triggers = Some(normalize_triggers(&automation));
+    let previous = get(conn, &automation.id)?;
+    let created_at = previous
+        .as_ref()
+        .map(|value| value.created_at)
+        .unwrap_or(now);
+    let worktree_cwd = if automation.workspace_mode == "existing" {
+        automation.worktree_cwd.trim().to_string()
+    } else {
+        String::new()
+    };
+    let saved = Automation {
+        id: automation.id,
+        name: automation.name.trim().to_string(),
+        prompt: automation.prompt,
+        harness: automation.harness,
+        model: automation.model,
+        model_settings: automation.model_settings,
+        cwd: automation.cwd,
+        workspace_mode: automation.workspace_mode,
+        worktree_cwd,
+        session_folder_id: automation.session_folder_id.trim().to_string(),
+        reuse_session: automation.reuse_session,
+        runtime_mode: automation.runtime_mode,
+        trigger_kind: automation.trigger_kind,
+        trigger_event: automation.trigger_event.trim().to_string(),
+        schedule_kind: automation.schedule_kind,
+        minute: automation.minute,
+        time: automation.time,
+        day_of_week: automation.day_of_week,
+        triggers,
+        missed_run_grace_minutes: automation.missed_run_grace_minutes,
+        enabled: automation.enabled,
+        next_run_at: automation.next_run_at,
+        last_run_at: previous.as_ref().and_then(|value| value.last_run_at),
+        last_run_status: previous
+            .as_ref()
+            .and_then(|value| value.last_run_status.clone()),
+        last_run_error: previous
+            .as_ref()
+            .and_then(|value| value.last_run_error.clone()),
+        last_session_id: previous.and_then(|value| value.last_session_id),
+        created_at,
+        updated_at: now,
+    };
+    write_automation(conn, &saved)?;
+    Ok(saved)
+}
+
 fn write_automation(conn: &Connection, automation: &Automation) -> Result<(), String> {
     let raw = serde_json::to_string(automation).map_err(|error| error.to_string())?;
     conn.execute(
@@ -683,56 +736,7 @@ impl Service {
     }
 
     pub fn upsert(&mut self, automation: AutomationUpsert) -> Result<Automation, String> {
-        let now = now_millis();
-        validate_upsert(&automation, now)?;
-        let triggers = Some(normalize_triggers(&automation));
-        let conn = self.lock_conn()?;
-        let previous = get(conn, &automation.id)?;
-        let created_at = previous
-            .as_ref()
-            .map(|value| value.created_at)
-            .unwrap_or(now);
-        let worktree_cwd = if automation.workspace_mode == "existing" {
-            automation.worktree_cwd.trim().to_string()
-        } else {
-            String::new()
-        };
-        let saved = Automation {
-            id: automation.id,
-            name: automation.name.trim().to_string(),
-            prompt: automation.prompt,
-            harness: automation.harness,
-            model: automation.model,
-            model_settings: automation.model_settings,
-            cwd: automation.cwd,
-            workspace_mode: automation.workspace_mode,
-            worktree_cwd,
-            session_folder_id: automation.session_folder_id.trim().to_string(),
-            reuse_session: automation.reuse_session,
-            runtime_mode: automation.runtime_mode,
-            trigger_kind: automation.trigger_kind,
-            trigger_event: automation.trigger_event.trim().to_string(),
-            schedule_kind: automation.schedule_kind,
-            minute: automation.minute,
-            time: automation.time,
-            day_of_week: automation.day_of_week,
-            triggers,
-            missed_run_grace_minutes: automation.missed_run_grace_minutes,
-            enabled: automation.enabled,
-            next_run_at: automation.next_run_at,
-            last_run_at: previous.as_ref().and_then(|value| value.last_run_at),
-            last_run_status: previous
-                .as_ref()
-                .and_then(|value| value.last_run_status.clone()),
-            last_run_error: previous
-                .as_ref()
-                .and_then(|value| value.last_run_error.clone()),
-            last_session_id: previous.and_then(|value| value.last_session_id),
-            created_at,
-            updated_at: now,
-        };
-        write_automation(conn, &saved)?;
-        Ok(saved)
+        add(self.lock_conn()?, automation)
     }
 
     pub fn delete(&mut self, id: &str) -> Result<(), String> {

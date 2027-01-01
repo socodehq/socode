@@ -14,8 +14,8 @@ slower than the same agent left open in a terminal.
 | **Keep idle agents ready** | None, 1, 2, 3, 5, 10, 20 | 5 on a new install; earlier installs keep their choice (3 unless changed) | How many agent processes wait between turns, across conversations and providers. Past the limit the longest-idle one stops, except for conversations on screen. None starts a new process for every turn, and nothing is prewarmed while typing. |
 | **Stop idle agents after** | 15 minutes to 24 hours, or Never | 30 minutes | How long an idle process waits for its conversation's next turn. Never keeps it until the limit above, a [project sleep](project-sleep.md) or quitting SOCode. |
 
-The onboarding asks both in its **Performance** step, after Agents, with a
-shorter list of choices; Settings has them all. Changes apply at once, to
+The onboarding asks both in its **Agents** step, as **Keep ready** and **Stop
+after**, with a shorter list of choices; Settings has them all. Changes apply at once, to
 processes already waiting too.
 
 Before 2026-12-19 an idle process stopped after a fixed 3 minutes and at

@@ -34,6 +34,8 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 sha2 = "0.10"
 rand = "0.9"
+# TablePlus keeps its connections in a property list (migrate::connections).
+plist = "1.10"
 regex = "1"
 zstd = "0.14.3"
 toml = "0.8"
@@ -62,7 +64,7 @@ redis = { version = "1.8", default-features = false, features = ["tokio-comp", "
 # handshake of its own) and plugins' WebSockets (plugin_host::socket).
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 sha1 = "0.10"
-# Importing cookies and passwords from Chrome, Arc and Brave (browser::import).
+# Importing cookies and passwords from other browsers (browser::import).
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }

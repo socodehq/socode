@@ -2256,7 +2256,7 @@ impl Shell {
     /// `tab <url>`, `favorite`, `tint <name>`,
     /// `hold <position>` (holds the rail mid-swipe, as fingers would),
     /// `release`, `compact on|off`, `onboarded` (closes a fresh data
-    /// folder's onboarding), `tour`, `tour-next` (Help > Feature Tour and
+    /// folder's onboarding), `onboard-step <index>`, `tour`, `tour-next` (Help > Feature Tour and
     /// its Next button) and `tour-at <step> <seconds>` (a step held at a
     /// moment), `shot <png>`, a picture of the window drawn off
     /// screen (Chromium's pages are not in it), and for setting up such
@@ -2372,6 +2372,13 @@ impl Shell {
                     self.workspace.preferences.onboarded = true;
                     cx.notify();
                 }
+            }
+            // A page of the open setup, counted from 0: `onboard-step 2`.
+            "onboard-step" => {
+                let index: usize = arg.parse().map_err(|_| "not a number")?;
+                let step = (crate::onboarding::Step::ALL.get(index)).ok_or("no such step")?;
+                let view = self.onboarding_view().ok_or("the setup is closed")?;
+                view.update(cx, |view, cx| view.go(*step, cx));
             }
             "tour" => self.open_feature_tour(window, cx),
             // The open tour stopped at a step and second: `tour-at 2 4.5`.

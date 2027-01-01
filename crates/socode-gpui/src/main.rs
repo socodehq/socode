@@ -288,47 +288,10 @@ fn copy_development_items() {
     }
 }
 
-/// Moves the data folders from their names before 2026-12-06 ("com.monocode.desktop",
-/// "Monocode Development") to "SOCode" and "SOCode Development", before
-/// anything opens the database or Chromium's profile. `installed`: this run
-/// uses the installed app's data (release builds kept some of their files in
-/// the development folder until 2026-12-06 and copy them from there once, so
-/// both move then).
-fn move_data_dirs(installed: bool) {
-    use socode_core::app_dirs;
-    if std::env::var_os("SOCODE_NATIVE_DATA_DIR").is_none() {
-        app_dirs::move_dir_logged(
-            &app_dirs::legacy_development_data_dir(),
-            &app_dirs::development_data_dir(),
-        );
-    }
-    if installed {
-        app_dirs::move_dir_logged(
-            &app_dirs::legacy_installed_data_dir(),
-            &app_dirs::installed_data_dir(),
-        );
-    }
-}
-
-/// The folder `data` had before 2026-12-06, when it is one of the app's own.
-fn legacy_data_dir(data: &std::path::Path) -> Option<PathBuf> {
-    use socode_core::app_dirs;
-    if data == app_dirs::installed_data_dir() {
-        Some(app_dirs::legacy_installed_data_dir())
-    } else if data == app_dirs::development_data_dir() {
-        Some(app_dirs::legacy_development_data_dir())
-    } else {
-        None
-    }
-}
-
 /// The database the `plugin` commands and the plugin MCP server work on:
 /// `<--data-dir>/socode.db` (or `monocode.db` where it was not renamed yet),
 /// else the one the app would open.
 fn plugin_database(args: &[String]) -> PathBuf {
-    if !args.iter().any(|a| a == "--data-dir") {
-        move_data_dirs(bundle_uses_monocode_data().unwrap_or(!cfg!(debug_assertions)));
-    }
     match args.iter().position(|a| a == "--data-dir") {
         Some(i) => args
             .get(i + 1)
@@ -574,11 +537,7 @@ fn main() {
     if no_plugins || (!check_data && plugin_control::safe_start_keys()) {
         socode_core::plugin_hold::set(socode_core::plugin_hold::Hold::All);
     }
-    // `--check-data` changes nothing: it reads a folder not moved yet where it is.
     let custom_db = monocode_db != socode_core::store::monocode_database();
-    if !check_data {
-        move_data_dirs(use_monocode && !custom_db);
-    }
     // The app's own data folder; `None` for a database given with `--db`.
     let folder = if !use_monocode {
         Some(mode_data_dir(false))
@@ -611,18 +570,7 @@ fn main() {
             if !check_data {
                 socode_core::app_dirs::rename_database_logged(folder);
             }
-            let database = socode_core::app_dirs::database_in(folder);
-            if check_data
-                && use_monocode
-                && !database.exists()
-                && socode_core::app_dirs::legacy_installed_data_dir().is_dir()
-            {
-                socode_core::app_dirs::database_in(
-                    &socode_core::app_dirs::legacy_installed_data_dir(),
-                )
-            } else {
-                database
-            }
+            socode_core::app_dirs::database_in(folder)
         }
         None => monocode_db,
     };
@@ -642,7 +590,6 @@ fn main() {
         socode_core::app_dirs::migrate_keychain(
             &socode_core::app_dirs::OsSecrets,
             folder,
-            legacy_data_dir(folder).as_deref(),
             &socode_core::app_dirs::Services {
                 // Development builds encrypt the browser's storage with a
                 // fixed key (`mock_keychain` in browser.rs) and leave the

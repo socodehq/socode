@@ -682,6 +682,49 @@ impl SettingsView {
     }
 }
 
+/// Those of `shortcuts` that can be set over `prefs`, as they are saved:
+/// not one a command already has, nor one another command would keep.
+pub(crate) fn usable_shortcuts(
+    prefs: &Preferences,
+    shortcuts: &[socode_core::migrate::Shortcut],
+) -> Vec<socode_core::migrate::Shortcut> {
+    let mut wanted: Vec<socode_core::migrate::Shortcut> = (shortcuts.iter())
+        .filter_map(|shortcut| {
+            let row = (BINDINGS.iter()).find(|r| r.command == shortcut.command && !r.fixed)?;
+            let keys = gpui::Keystroke::parse(&shortcut.keys).ok()?.unparse();
+            (!held_by(prefs, row).contains(&keys)).then_some(socode_core::migrate::Shortcut {
+                command: row.command,
+                keys,
+            })
+        })
+        .collect();
+    // One that gives its keys up to another must itself be set.
+    loop {
+        let before = wanted.len();
+        let now = wanted.clone();
+        wanted.retain(|shortcut| {
+            !BINDINGS.iter().any(|row| {
+                row.command != shortcut.command
+                    && row.when != COMMIT_FILE_LIST_WHEN
+                    && !now.iter().any(|other| other.command == row.command)
+                    && held_by(prefs, row).contains(&shortcut.keys)
+            })
+        });
+        if wanted.len() == before {
+            return wanted;
+        }
+    }
+}
+
+/// The shortcuts a command has now.
+fn held_by(prefs: &Preferences, row: &Binding) -> Vec<String> {
+    match prefs.keybindings.get(row.command) {
+        Some(Some(keys)) => vec![keys.clone()],
+        Some(None) => Vec::new(),
+        None => default_shortcuts(row),
+    }
+}
+
 fn default_shortcuts(row: &Binding) -> Vec<String> {
     let shortcut = row
         .keys
@@ -825,5 +868,35 @@ mod tests {
                 assert_eq!(command_shortcut(&view.prefs, "Git: Show Diff"), None);
             })
             .unwrap();
+    }
+
+    #[test]
+    fn another_editors_shortcuts_take_no_keys_in_use() {
+        let shortcut = |command: &'static str, keys: &str| socode_core::migrate::Shortcut {
+            command,
+            keys: keys.into(),
+        };
+        let prefs = Preferences::default();
+        let row = |command: &str| BINDINGS.iter().find(|r| r.command == command).unwrap();
+        let settings = held_by(&prefs, row("App: Settings"))[0].clone();
+        let palette = held_by(&prefs, row("App: Command Palette"))[0].clone();
+        let used = |shortcuts: &[socode_core::migrate::Shortcut]| -> Vec<&'static str> {
+            (usable_shortcuts(&prefs, shortcuts).iter())
+                .map(|s| s.command)
+                .collect()
+        };
+        // Its own already, another's, and one nobody has.
+        assert!(used(&[shortcut("App: Settings", &settings)]).is_empty());
+        assert!(used(&[shortcut("App: Search", &settings)]).is_empty());
+        assert_eq!(
+            used(&[shortcut("App: Search", "ctrl-alt-shift-f9")]),
+            ["App: Search"]
+        );
+        // Two that trade their keys are both free to.
+        let trade = [
+            shortcut("App: Settings", &palette),
+            shortcut("App: Command Palette", &settings),
+        ];
+        assert_eq!(used(&trade).len(), 2);
     }
 }

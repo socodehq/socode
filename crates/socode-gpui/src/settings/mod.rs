@@ -18,6 +18,7 @@ pub(crate) mod widgets;
 pub(crate) use keymap::apply as apply_keybindings;
 pub(crate) use keymap::{builtin_action, reapply as reapply_keybindings};
 pub(crate) use model::Section;
+pub(crate) use pages::usable_shortcuts;
 pub(crate) use pages::{
     ACCENTS, BrowserUserAction, IDLE_AGENT_CHOICES, IDLE_TIMEOUT_CHOICES, ImportStatus,
     command_shortcut, idle_agents_label, idle_timeout_label, import_browser_profile,

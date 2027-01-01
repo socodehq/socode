@@ -148,8 +148,9 @@ impl Shell {
                 self.error = Some(format!("Could not import: {error}"))
             }
             Some(error) => self.error = Some(format!("{message} The import then stopped: {error}")),
-            None => (self.notification_state.chats_imported)
-                .update(cx, |notice, cx| notice.show(message, cx)),
+            None => (self.notification_state.chats_imported).update(cx, |notice, cx| {
+                notice.show_titled("Imported from claude.ai", message, cx)
+            }),
         }
         self.invalidate_chrome(cx);
         cx.notify();

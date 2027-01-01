@@ -496,6 +496,30 @@ fn free_path(dir: &Path, stem: &str, suffix: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
+/// Writes the collections and environments another app's import gave as new
+/// files of `project`; how many were written.
+pub(crate) fn add_files(
+    project: &str,
+    collections: &[std::sync::Arc<socode_core::migrate::ApiCollection>],
+    environments: &[std::sync::Arc<socode_core::migrate::ApiEnvironment>],
+) -> Result<usize, api::ApiError> {
+    let dir = api_dir(project);
+    let mut written = 0;
+    for one in collections {
+        let mut collection = Collection::parse(&one.json)?;
+        collection.set_path(free_path(&dir, &file_stem(&one.name), COLLECTION_SUFFIX));
+        collection.save()?;
+        written += 1;
+    }
+    for one in environments {
+        let mut environment = Environment::parse(&one.json)?;
+        environment.set_path(free_path(&dir, &file_stem(&one.name), ENVIRONMENT_SUFFIX));
+        environment.save()?;
+        written += 1;
+    }
+    Ok(written)
+}
+
 fn project_name(project: &str) -> String {
     Path::new(project)
         .file_name()

@@ -943,6 +943,12 @@ impl Shell {
         }));
     }
 
+    /// Offers to update agents or the app wait until the setup is closed:
+    /// their cards would cover its Continue button.
+    fn updates_wait(&self) -> bool {
+        self.onboarding.is_some()
+    }
+
     /// How many cards the stack holds: one per notice, reminder and approval.
     fn notice_count(&self, worktrees: usize, mono_error: bool, cx: &App) -> usize {
         let state = &self.notification_state;
@@ -958,8 +964,9 @@ impl Shell {
             state.chats_imported.read(cx).is_visible(),
             state.database_sent.read(cx).is_visible(),
             state.browser_grab.read(cx).is_visible(),
-            state.harness.read(cx).card_visible(),
-            crate::app_update::entity(cx).is_some_and(|update| update.read(cx).is_visible()),
+            !self.updates_wait() && state.harness.read(cx).card_visible(),
+            !self.updates_wait()
+                && crate::app_update::entity(cx).is_some_and(|update| update.read(cx).is_visible()),
         ];
         worktrees
             + shown.into_iter().filter(|shown| *shown).count()
@@ -1011,6 +1018,7 @@ impl Shell {
         let footer = self.footer_height(cx);
         let state = &self.notification_state;
         let minimized = state.minimized;
+        let wait = self.updates_wait();
         let cards = div()
             .w_full()
             .flex()
@@ -1083,11 +1091,12 @@ impl Shell {
                         .child(state.approvals.clone()),
                 )
             })
-            .when(state.harness.read(cx).card_visible(), |stack| {
+            .when(!wait && state.harness.read(cx).card_visible(), |stack| {
                 stack.child(state.harness.clone())
             })
             .when_some(
-                crate::app_update::entity(cx).filter(|update| update.read(cx).is_visible()),
+                crate::app_update::entity(cx)
+                    .filter(|update| !wait && update.read(cx).is_visible()),
                 |stack, update| stack.child(update),
             );
         // Bottom right, above the footer, as editors place their toasts.

@@ -15,8 +15,9 @@ What people see is "SOCode". The bundle identifier is `dev.socode.desktop`
 `dev.socode.desktop.db`, and the data directories are "SOCode" and "SOCode
 Development". They replaced `dev.usemono.gpui`, `dev.usemono.gpui.*`,
 `com.monocode.db`, "com.monocode.desktop" and "Monocode Development" on
-2026-12-06; the app moves the old directories and keychain items once at
-startup (`crates/socode-core/src/app_dirs.rs`). Release builds keep all
+2026-12-06, before the first public release. The app no longer moves the old
+directories or `com.monocode.db`: they are MonoCode's, which may still be
+installed (`crates/socode-core/src/app_dirs.rs`). Release builds keep all
 their files in "SOCode" and development builds in "SOCode Development"; the
 first release run copies the files older release builds kept in the
 development directory.

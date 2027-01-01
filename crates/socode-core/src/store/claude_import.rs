@@ -92,7 +92,12 @@ impl Store {
 
     /// When the session began and last changed, for history that was not
     /// written today.
-    fn set_session_times(&self, id: i64, created: u64, updated: u64) -> Result<(), String> {
+    pub(super) fn set_session_times(
+        &self,
+        id: i64,
+        created: u64,
+        updated: u64,
+    ) -> Result<(), String> {
         if self.shared.is_some() {
             return self.shared_patch(
                 id,
@@ -122,6 +127,11 @@ fn title(conversation: &Value, rows: &[Row]) -> String {
     if !name.is_empty() {
         return name.into();
     }
+    prompt_title(rows)
+}
+
+/// The first line of what the user said first, for a chat without a name.
+pub(super) fn prompt_title(rows: &[Row]) -> String {
     let prompt = (rows.iter())
         .find(|row| row.role == "user")
         .and_then(|row| row.text.lines().find(|line| !line.trim().is_empty()))

@@ -1,30 +1,77 @@
-//! What the onboarding looks up on this Mac, each off the UI thread: Git
-//! repositories in the usual folders, the agent CLIs and their sign-in, the
-//! GitHub CLI's sign-in and monday.com's connection.
+//! What the onboarding looks up on this computer, each off the UI thread:
+//! Git repositories in the usual folders, the agent CLIs and their sign-in,
+//! the GitHub CLI's sign-in and the other apps' icons.
 use super::model::Candidate;
 use socode_core::provider::{self, Kind};
 use std::path::{Path, PathBuf};
 
-/// The folders searched for repositories, under the home folder.
-pub(crate) const ROOTS: [&str; 3] = ["Dev", "Projects", "code"];
+/// The folders searched for repositories, under the home folder: the ones
+/// people and tools commonly keep code in. Only those holding one are shown.
+const ROOTS: [&str; 15] = [
+    "Developer",
+    "Projects",
+    "Code",
+    "Dev",
+    "src",
+    "repos",
+    "git",
+    "workspace",
+    "Sites",
+    "IdeaProjects",
+    "PycharmProjects",
+    "WebstormProjects",
+    "GolandProjects",
+    "AndroidStudioProjects",
+    "source/repos",
+];
+
+/// Go keeps repositories by host and owner (`go/src/github.com/me/tool`).
+const GO_ROOT: &str = "go/src";
+
+/// Searched only when the user asks: macOS asks for permission first.
+const GUARDED_ROOTS: [&str; 2] = ["Documents", "Desktop"];
 
 /// How far below a root a repository may sit (`~/Dev/_ext/orca`).
 const DEPTH: usize = 2;
 
-/// The Git repositories in `ROOTS` under `home`, then `recent` folders
-/// the app already knows that are not among them, in name order per root.
+/// The folder `name` under `home`, with the case it has on the disk.
+fn root(home: &Path, name: &str) -> Option<(PathBuf, String)> {
+    let mut path = home.to_path_buf();
+    for part in name.split('/') {
+        let entry = (std::fs::read_dir(&path).ok()?.flatten()).find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(part)
+        })?;
+        path = entry.path();
+    }
+    let shown = path.strip_prefix(home).ok()?.to_string_lossy().into_owned();
+    path.is_dir().then_some((path, format!("~/{shown}")))
+}
+
+fn search(home: &Path, name: &str, depth: usize, found: &mut Vec<Candidate>) {
+    let Some((path, shown)) = root(home, name) else {
+        return;
+    };
+    let mut repos = Vec::new();
+    collect_repos(&path, depth, &mut repos);
+    let mut repos: Vec<Candidate> = (repos.iter())
+        .map(|path| candidate(path, shown.clone()))
+        .collect();
+    repos.sort_by_key(|c| (std::cmp::Reverse(c.changed), c.name.to_lowercase()));
+    found.extend(repos);
+}
+
+/// The Git repositories in the usual folders under `home`, the last worked
+/// on first in each, then `recent` folders the app already knows that are
+/// not among them.
 pub(crate) fn candidates(home: &Path, recent: &[String]) -> Vec<Candidate> {
     let mut found = Vec::new();
-    for root in ROOTS {
-        let mut repos = Vec::new();
-        collect_repos(&home.join(root), DEPTH, &mut repos);
-        repos.sort_by_key(|path| path.to_string_lossy().to_lowercase());
-        found.extend(
-            repos
-                .into_iter()
-                .map(|path| candidate(&path, format!("~/{root}"))),
-        );
+    for name in ROOTS {
+        search(home, name, DEPTH, &mut found);
     }
+    search(home, GO_ROOT, 3, &mut found);
     for path in recent {
         let key = socode_core::files::path_key(path);
         if found
@@ -37,6 +84,46 @@ pub(crate) fn candidates(home: &Path, recent: &[String]) -> Vec<Candidate> {
         found.push(candidate(Path::new(path), "Recent".into()));
     }
     found
+}
+
+/// The repositories in Documents and on the Desktop.
+pub(crate) fn guarded(home: &Path) -> Vec<Candidate> {
+    let mut found = Vec::new();
+    for name in GUARDED_ROOTS {
+        search(home, name, DEPTH, &mut found);
+    }
+    found
+}
+
+/// When a repository was last worked on, Unix seconds: its last commit,
+/// checkout or staging, whichever is newest.
+fn changed(path: &Path) -> Option<i64> {
+    let git = path.join(".git");
+    ["logs/HEAD", "index", "HEAD"]
+        .iter()
+        .filter_map(|file| std::fs::metadata(git.join(file)).ok()?.modified().ok())
+        .max()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|at| at.as_secs() as i64)
+}
+
+/// "Today", "Yesterday", "3 days ago", "2 weeks ago", "5 months ago".
+pub(crate) fn ago(at: i64, now: i64) -> String {
+    let count = |n: i64, unit: &str| {
+        if n == 1 {
+            format!("1 {unit} ago")
+        } else {
+            format!("{n} {unit}s ago")
+        }
+    };
+    match (now - at).max(0) / 86_400 {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        days @ 2..=6 => count(days, "day"),
+        days @ 7..=29 => count(days / 7, "week"),
+        days @ 30..=364 => count(days / 30, "month"),
+        days => count(days / 365, "year"),
+    }
 }
 
 fn collect_repos(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -67,7 +154,9 @@ pub(crate) fn candidate(path: &Path, note: String) -> Candidate {
             .unwrap_or_default(),
         techs: techs(path),
         note,
+        changed: changed(path),
         ticked: false,
+        from: Vec::new(),
     }
 }
 
@@ -112,21 +201,12 @@ pub(crate) struct Agent {
     /// and Codex keep an account file; for the others an installed CLI
     /// counts.
     pub ready: bool,
-    /// "signed in as me@example.com", "not signed in", "not installed".
+    /// "me@example.com", "Not signed in", "Installed", "Not installed".
     pub detail: String,
 }
 
-/// The agents the step lists: every installed one, then the usual ones
-/// that are not installed.
+/// Every agent SOCode works with, the installed ones first.
 pub(crate) fn agents() -> Vec<Agent> {
-    const USUAL: [Kind; 6] = [
-        Kind::Claude,
-        Kind::Codex,
-        Kind::Cursor,
-        Kind::OpenCode,
-        Kind::Grok,
-        Kind::Devin,
-    ];
     let profile = socode_core::accounts::Profile::default();
     let mut agents: Vec<Agent> = Kind::ALL
         .into_iter()
@@ -138,15 +218,15 @@ pub(crate) fn agents() -> Vec<Agent> {
                 .flatten();
             let ready = installed && (!accounts || identity.is_some());
             let detail = if !installed {
-                "not installed".to_owned()
+                "Not installed".to_owned()
             } else if let Some(email) = identity.as_ref().and_then(|i| i.email.clone()) {
-                format!("signed in as {email}")
+                email
             } else if ready && accounts {
-                "signed in".to_owned()
+                "Signed in".to_owned()
             } else if accounts {
-                "not signed in".to_owned()
+                "Not signed in".to_owned()
             } else {
-                "installed".to_owned()
+                "Installed".to_owned()
             };
             Agent {
                 kind,
@@ -155,7 +235,6 @@ pub(crate) fn agents() -> Vec<Agent> {
                 detail,
             }
         })
-        .filter(|a| a.installed || USUAL.contains(&a.kind))
         .collect();
     agents.sort_by_key(|a| !a.installed);
     agents
@@ -192,11 +271,47 @@ fn github_login(status: &str) -> String {
         .to_owned()
 }
 
-/// Whether monday.com is connected, from the app's data folder.
-pub(crate) fn monday(data_dir: Option<PathBuf>) -> bool {
-    data_dir
-        .and_then(|dir| socode_core::inbox::monday::monday_status(dir).ok())
-        .is_some_and(|status| status.connected)
+/// The icon of the installed app called `name`, as a picture in `folder`.
+/// macOS keeps it in the app as an .icns, which GPUI cannot draw.
+#[cfg(target_os = "macos")]
+pub(crate) fn app_icon(name: &str, folder: &Path) -> Option<PathBuf> {
+    let bundle = [PathBuf::from("/Applications")]
+        .into_iter()
+        .chain(socode_core::accounts::home().map(|home| home.join("Applications")))
+        .map(|dir| dir.join(format!("{name}.app/Contents")))
+        .find(|dir| dir.is_dir())?;
+    let plist = std::process::Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleIconFile", "raw", "-o", "-"])
+        .arg(bundle.join("Info.plist"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let file = String::from_utf8(plist.stdout).ok()?;
+    let file = file.trim();
+    if file.is_empty() || file.contains('/') {
+        return None;
+    }
+    let mut icns = bundle.join("Resources").join(file);
+    if icns.extension().is_none() {
+        icns.set_extension("icns");
+    }
+    std::fs::create_dir_all(folder).ok()?;
+    let picture = folder.join(format!("{name}.png"));
+    let drawn = std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "png", "-Z", "128"])
+        .arg(&icns)
+        .arg("--out")
+        .arg(&picture)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    (drawn.status.success() && picture.is_file()).then_some(picture)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn app_icon(_: &str, _: &Path) -> Option<PathBuf> {
+    None
 }
 
 #[cfg(test)]
@@ -212,13 +327,43 @@ mod tests {
         make("Dev/notes");
         make("Dev/.hidden/.git");
         make("code/tool/.git");
+        make("go/src/example.com/me/cli/.git");
+        make("Documents/letter/.git");
+        let touch = |path: &str, at: u64| {
+            let file = std::fs::File::create(home.path().join(path)).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at);
+            file.set_modified(at).unwrap();
+        };
+        touch("Dev/socode/.git/HEAD", 2_000);
+        touch("Dev/_ext/orca/.git/HEAD", 1_000);
         std::fs::write(home.path().join("Dev/socode/Cargo.toml"), "").unwrap();
         let found = candidates(home.path(), &[]);
         let names: Vec<_> = found.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["orca", "socode", "tool"]);
+        // By folder, the last worked on first; the disk's own case.
+        assert_eq!(names, ["tool", "socode", "orca", "cli"]);
         assert_eq!(found[1].techs, ["rust"]);
-        assert_eq!(found[2].note, "~/code");
-        assert!(found.iter().all(|c| !c.ticked));
+        assert_eq!(found[1].changed, Some(2_000));
+        assert_eq!(found[0].note, "~/code");
+        assert!(found.iter().all(|c| !c.on()));
+        // Documents raises a macOS prompt: only when asked for.
+        let guarded = guarded(home.path());
+        assert_eq!(guarded.len(), 1);
+        assert_eq!(guarded[0].note, "~/Documents");
+    }
+
+    #[test]
+    fn onboard_says_when_a_repository_changed() {
+        let day = 86_400;
+        for (days, text) in [
+            (0, "Today"),
+            (1, "Yesterday"),
+            (3, "3 days ago"),
+            (8, "1 week ago"),
+            (70, "2 months ago"),
+            (800, "2 years ago"),
+        ] {
+            assert_eq!(ago(0, days * day), text);
+        }
     }
 
     #[test]

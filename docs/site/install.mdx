@@ -34,12 +34,35 @@ Open the disk image and drag SOCode to **Applications**. Do not run the app from
 
 ### Open and set up
 
-SOCode opens with **Welcome to SOCode**. Choose **Get started** to go through appearance, agents, performance, projects and connections, or **Add a project** to open a folder straight away. You can skip any step.
+SOCode opens with **Welcome to SOCode**. Choose **Get started** to bring your things over from other apps (see [what it reads](#what-migrate-reads)), then choose a look, a layout, agents, projects, connections and plugins, or **Add a project** to open a folder straight away. You can skip any step, and nothing changes until you choose **Open SOCode** at the end. **Set up later** closes the setup and keeps your choices, also after you quit SOCode, except passwords you typed; **Onboard: set up SOCode** in the command palette goes on with them.
 
 To run the setup again later, choose **Settings → General → Set up SOCode…**.
 
 </Step>
 </Steps>
+
+## What Migrate reads
+
+The **Migrate** step lists the apps it finds on your computer. Nothing is ticked until you tick it, nothing in the other apps changes, and you can leave the step out.
+
+| App | What comes over |
+| --- | --- |
+| MonoCode | Projects, sessions, notes, automations |
+| Orca | Projects, sessions, quick commands, automations |
+| Superset, Conductor | Projects, and the sessions that ran in their worktrees |
+| Claude Code, Codex | Sessions, which continue where they stopped, and the projects they ran in |
+| Cursor | Projects, chats (to read), keyboard shortcuts |
+| VS Code | Projects, keyboard shortcuts |
+| Zed | Projects |
+| Chrome, Arc, Brave, Dia, Edge, Vivaldi | Bookmarks, open tabs, passwords, cookies |
+| Postman, Insomnia | Collections and environments |
+| TablePlus, DBeaver | PostgreSQL, SQLite, MongoDB and Redis connections |
+
+- Sessions of the last 30 days come over, or all of them if you choose **All**. They show under the projects in your sidebar. Sessions of folders that no longer exist stay behind.
+- Automations are added switched off, so nothing runs twice.
+- Quick commands, connections and collections show up in **Project setup**, where you choose what each project gets.
+- Postman keeps its collections in its cloud. Export them there, then choose **Import from a file…**. Insomnia exports work too.
+- Tokens and passwords in collections are left out, because collections are files in your project. SOCode knows them by the names of their fields, so look through the files before you commit them. Passwords of database connections are left out too.
 
 ## Update
 

@@ -80,6 +80,93 @@ fn access_body(risk: Risk, lines: Vec<Access>, ink: &Ink) -> Vec<AnyElement> {
     body
 }
 
+/// What installing a plugin means: its access, drawn, and the version and
+/// access fingerprint a yes approves. No release while that is loading, or
+/// when none runs here; the body says which.
+pub(crate) struct Offer {
+    pub(crate) title: String,
+    pub(crate) body: Vec<AnyElement>,
+    pub(crate) note: String,
+    pub(crate) release: Option<(String, String)>,
+}
+
+/// [`Offer`] of the newest version of `key` that runs here.
+pub(crate) fn offer(key: &str, cx: &mut App) -> Offer {
+    offer_with(key, None, &Ink::now(), cx)
+}
+
+fn offer_with(key: &str, version: Option<String>, ink: &Ink, cx: &mut App) -> Offer {
+    state::open_entry(key, cx);
+    let name = name_of(key, cx);
+    let refused = |title: String, text: String| Offer {
+        title,
+        body: vec![muted(text, ink)],
+        note: String::new(),
+        release: None,
+    };
+    let install = format!("Install {name}?");
+    let store = cx.global::<Store>();
+    let Some(entry) = store.entries.get(key) else {
+        let text = store
+            .entry_errors
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| "Loading what it may do…".into());
+        return refused(install, text);
+    };
+    let release = match offered(entry, version.as_deref(), store) {
+        Compatibility::Ok(release) => release,
+        Compatibility::NeedsNewerSocode {
+            fallback: Some(release),
+            ..
+        } => release,
+        Compatibility::NeedsNewerSocode { needed, .. } => {
+            return refused(install, format!("It needs SOCode {needed}."));
+        }
+        Compatibility::Killed { reason } => {
+            return refused("SOCode stopped this plugin".into(), reason.to_owned());
+        }
+        Compatibility::NotForThisMac | Compatibility::NeedsPluginUpdate => {
+            return refused(install, "Its author has no version that runs here.".into());
+        }
+    };
+    let summary = store.summary(key);
+    let mut body = access_body(
+        release_risk(summary, release),
+        access(&release.capabilities, ink),
+        ink,
+    );
+    if !release.requires.is_empty() {
+        body.push(
+            div()
+                .mt(px(8.))
+                .child(format!(
+                    "It works with these plugins, which you install yourself: {}",
+                    release.requires.join(", ")
+                ))
+                .into_any_element(),
+        );
+    }
+    // The catalog describes what the newest version adds.
+    let newest = entry.releases.first().map(|r| &r.version) == Some(&release.version);
+    let added = adds(&entry.contributions);
+    if newest && !added.is_empty() {
+        body.push(label("It adds", ink));
+        body.extend(adds_lines(&added, ADDS, ink));
+    }
+    let size = release.size.or(summary.map(|s| s.size));
+    Offer {
+        title: if newest {
+            install
+        } else {
+            format!("Install {name} {}?", release.version)
+        },
+        body,
+        note: size.map_or_else(String::new, |s| format!("{} download", bytes(s.download))),
+        release: Some((release.version.clone(), release.fingerprint.clone())),
+    }
+}
+
 impl PluginsView {
     /// The open dialog over the whole window.
     pub(super) fn sheet_layer(
@@ -257,102 +344,34 @@ impl PluginsView {
         ink: &Ink,
         cx: &mut Context<Self>,
     ) -> Parts {
-        state::open_entry(key, cx);
-        let name = name_of(key, cx);
-        let store = cx.global::<Store>();
-        let Some(entry) = store.entries.get(key) else {
-            let text = store
-                .entry_errors
-                .get(key)
-                .cloned()
-                .unwrap_or_else(|| "Loading what it may do…".into());
-            return Parts::new(format!("Install {name}?"), vec![muted(text, ink)]);
-        };
-        let release = match offered(entry, version.as_deref(), store) {
-            Compatibility::Ok(release) => release,
-            Compatibility::NeedsNewerSocode {
-                fallback: Some(release),
-                ..
-            } => release,
-            Compatibility::NeedsNewerSocode { needed, .. } => {
-                return Parts::new(
-                    format!("Install {name}?"),
-                    vec![muted(format!("It needs SOCode {needed}."), ink)],
-                );
-            }
-            Compatibility::Killed { reason } => {
-                return Parts::new(
-                    "SOCode stopped this plugin",
-                    vec![muted(reason.to_owned(), ink)],
-                );
-            }
-            Compatibility::NotForThisMac | Compatibility::NeedsPluginUpdate => {
-                return Parts::new(
-                    format!("Install {name}?"),
-                    vec![muted("Its author has no version that runs here.", ink)],
-                );
-            }
-        };
-        let summary = store.summary(key);
-        let mut body = access_body(
-            release_risk(summary, release),
-            access(&release.capabilities, ink),
-            ink,
-        );
-        if !release.requires.is_empty() {
-            body.push(
-                div()
-                    .mt(px(8.))
-                    .child(format!(
-                        "It works with these plugins, which you install yourself: {}",
-                        release.requires.join(", ")
-                    ))
-                    .into_any_element(),
-            );
-        }
-        // The catalog describes what the newest version adds.
-        let newest = entry.releases.first().map(|r| &r.version) == Some(&release.version);
-        let added = adds(&entry.contributions);
-        if newest && !added.is_empty() {
-            body.push(label("It adds", ink));
-            body.extend(adds_lines(&added, ADDS, ink));
-        }
-        let title = if newest {
-            format!("Install {name}?")
-        } else {
-            format!("Install {name} {}?", release.version)
-        };
-        let size = release.size.or(summary.map(|s| s.size));
-        let (key, version, fingerprint) = (
-            key.to_owned(),
-            release.version.clone(),
-            release.fingerprint.clone(),
-        );
-        Parts {
-            note: size.map_or_else(String::new, |s| format!("{} download", bytes(s.download))),
-            confirm: Some(
-                button(
-                    "plugin-sheet-install",
-                    "Install",
-                    Look::Primary,
+        let offer = offer_with(key, version, ink, cx);
+        let confirm = offer.release.map(|(version, fingerprint)| {
+            let key = key.to_owned();
+            button(
+                "plugin-sheet-install",
+                "Install",
+                Look::Primary,
+                false,
+                true,
+                ink,
+            )
+            .debug_selector(|| "plugin-sheet-confirm".into())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.close_sheet(window, cx);
+                state::install(
+                    key.clone(),
+                    Some(version.clone()),
+                    Some(fingerprint.clone()),
                     false,
-                    true,
-                    ink,
-                )
-                .debug_selector(|| "plugin-sheet-confirm".into())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.close_sheet(window, cx);
-                    state::install(
-                        key.clone(),
-                        Some(version.clone()),
-                        Some(fingerprint.clone()),
-                        false,
-                        cx,
-                    );
-                }))
-                .into_any_element(),
-            ),
-            ..Parts::new(title, body)
+                    cx,
+                );
+            }))
+            .into_any_element()
+        });
+        Parts {
+            note: offer.note,
+            confirm,
+            ..Parts::new(offer.title, offer.body)
         }
     }
 

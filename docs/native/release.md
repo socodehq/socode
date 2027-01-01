@@ -177,57 +177,14 @@ updates from one of them:
   `fixed_storage_key` in `crates/socode-gpui/src/browser.rs`); new
   installs use the keychain.
 
-## Upgrading from older builds
+## Data from before the first public release
 
-This is for anyone who ran a build of this branch from before 2026-12-06
-(identifier `dev.usemono.gpui`, data folders `com.monocode.desktop` and
-`Monocode Development`).
-
-### What happens on the first launch
-
-The first launch of the new build does this once, before it opens anything
-([README.md](README.md#data-and-configuration)):
-
-- Renames the data folders: `com.monocode.desktop` becomes `SOCode` and
-  `Monocode Development` becomes `SOCode Development`. If the new name already
-  exists, the old folder is left alone.
-- Copies what older release builds kept in the development folder (`db/`
-  with your database connections, `api/`, `sounds/`, `backgrounds/`,
-  `project-images/`, `prompt-history.json` and the monday.com write-back
-  ledger) into `SOCode`. It only copies: `SOCode Development` is not changed,
-  files already in `SOCode` are kept, and folders in both are merged. The file
-  `SOCode/.socode-dev-items-copied` lists what was copied.
-- Moves the Keychain items to the new services: plugin secrets, the browser
-  password key and the database connection passwords (`com.monocode.db`
-  becomes `dev.socode.desktop.db`). An old item is deleted only after the new
-  one reads back; if anything fails, the old item stays.
-
-Nothing is deleted from your disk.
-
-### Steps
-
-1. Quit SOCode.
-2. Back up both data folders:
-
-   ```sh
-   cp -R ~/Library/Application\ Support/com.monocode.desktop ~/socode-backup-main
-   cp -R ~/Library/Application\ Support/Monocode\ Development ~/socode-backup-dev
-   ```
-
-3. Build with `scripts/build.sh` and replace the old `/Applications/SOCode.app`
-   with `crates/socode-gpui/target/release/SOCode.app`.
-4. Open it. macOS asks once again for Keychain access to each old item
-   (choose "Always Allow"), and for Bluetooth, camera and microphone when they
-   are first used.
-
-Afterwards:
-
-- Do not keep running an older build. It looks for the old folder names, does
-  not find them and starts empty. Your data is still there, under the new
-  names.
-- The local signing certificate stays the same; you do not need to make a new
-  one.
-- `scripts/dev.sh` now uses `SOCode Development`.
+Builds from before 2026-12-06 kept their data in MonoCode's folders
+(`com.monocode.desktop`, `Monocode Development`) and its keychain service
+(`com.monocode.db`). SOCode no longer moves any of them: no public release
+used those names, and MonoCode may still be installed and using them. To
+bring such a folder over by hand, quit both apps and copy it to
+`~/Library/Application Support/SOCode` before SOCode first starts.
 
 ## Release notes
 

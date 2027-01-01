@@ -32,6 +32,7 @@ use crate::inbox::document::InboxDocument;
 use crate::input::{self, Input};
 use crate::popover::{Anchor, AnchorSlot, Menu, MenuAction, MenuEvent, MenuItem, menu_popover};
 use crate::theme::content;
+pub(crate) use sheet::offer;
 use state::Store;
 use style::{Ink, Look, button, glyph};
 

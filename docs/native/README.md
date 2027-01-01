@@ -119,7 +119,7 @@ out at once.
 ## Warm agents
 
 An agent that answered keeps running so the next message starts at once.
-**Settings → Performance** (also a step of the onboarding) chooses how many
+**Settings → Performance** (also in the Agents step of the onboarding) chooses how many
 stay ready and for how long; changing a Claude Code session's model, effort,
 Fast mode or plan mode keeps its agent. See [Warm agents](warm-agents.md).
 
@@ -261,22 +261,19 @@ absolute paths to their pasted files, so `monocode.db.threads` stays behind
 as a link to `socode.db.threads` (`crates/socode-core/src/app_dirs.rs`).
 Backups taken before the rename keep their `monocode-…` names.
 
-Before 2026-12-06 these directories were `Monocode Development` and
-`com.monocode.desktop` (the earlier desktop app's). At startup, before the
-database or the browser profile opens, the app renames the old directory to
-the new name when only the old one exists; when both exist it uses the new one
-and leaves the old one alone. Until 2026-12-06 release builds kept the files
-listed above in the development directory, so a release build renames both
-directories and then copies those items from `SOCode Development` into
-`SOCode` once (`.socode-dev-items-copied` in `SOCode` records it, with a log).
+MonoCode's own data (`com.monocode.desktop`, `Monocode Development` and the
+keychain service `com.monocode.db`) belongs to that app: SOCode never moves or
+deletes it. Until 2026-12-06 release builds kept the files listed above in the
+development directory, so a release build copies those items from
+`SOCode Development` into `SOCode` once (`.socode-dev-items-copied` in
+`SOCode` records it, with a log).
 It only copies: the development directory is left as it is, files that
 already exist in `SOCode` are kept, and folders in both are merged file by
-file. Then it moves the keychain items of `dev.usemono.gpui.plugins`,
-`dev.usemono.gpui.browser-passwords` and `com.monocode.db` (database
-connection passwords) to `dev.socode.desktop.*` once per data directory
-(macOS may ask once for access to each old item); the files
-`.socode-keychain-migrated` and `.socode-keychain-db-migrated` in the data
-directory record it, and deleting one tries that step again. Old items are
+file. Then it moves the keychain items of `dev.usemono.gpui.plugins` and
+`dev.usemono.gpui.browser-passwords` to `dev.socode.desktop.*` once per data
+directory (macOS may ask once for access to each old item); the file
+`.socode-keychain-migrated` in the data
+directory records it, and deleting it tries that step again. Old items are
 deleted only after the new ones read back; when both hold different values,
 both are kept. The app uses the
 existing desktop schema and session IDs. GPUI preferences are saved beside the
