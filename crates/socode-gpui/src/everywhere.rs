@@ -315,7 +315,13 @@ struct ContentFlags {
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
+    /// Leave out the contents of files `.gitignore` hides, on the Content
+    /// tab. Off by default, and remembered: see [`SKIP_IGNORED_KEY`].
+    skip_ignored: bool,
 }
+
+/// Setting that keeps the Content tab's "Skip ignored files" toggle.
+const SKIP_IGNORED_KEY: &str = "everywhere-skip-ignored";
 
 pub(crate) struct Everywhere {
     pub(crate) input: Entity<Input>,
@@ -494,6 +500,10 @@ impl Everywhere {
             }),
         ];
         let index = fast::cached_index(&sources.cwd, sources.include_ignored);
+        let skip_ignored = locked(&sources.store)
+            .ok()
+            .and_then(|store| store.setting(SKIP_IGNORED_KEY).ok().flatten())
+            .is_some_and(|value| value == "1");
         let mut this = Self {
             input,
             include,
@@ -508,7 +518,10 @@ impl Everywhere {
             actions: sources.actions,
             include_ignored: sources.include_ignored,
             tab,
-            flags: ContentFlags::default(),
+            flags: ContentFlags {
+                skip_ignored,
+                ..Default::default()
+            },
             mask_on: false,
             language_counts: Vec::new(),
             language_anchor: AnchorSlot::default(),
@@ -706,7 +719,7 @@ impl Everywhere {
     /// opening, and it stops when the window closes.
     fn warm_content(&mut self, cx: &mut Context<Self>) {
         let root = self.cwd.clone();
-        let include_ignored = self.include_ignored;
+        let include_ignored = self.contents_include_ignored(self.effective(cx).0);
         if self.warm_cancel.is_some() || root.is_empty() || root == "~" {
             return;
         }
@@ -1023,6 +1036,13 @@ impl Everywhere {
         }));
     }
 
+    /// Whether `tab` searches inside ignored files. They are searched when the
+    /// Explorer shows them; the toggle that skips them is on the Content tab
+    /// and, like the file mask, counts only there.
+    fn contents_include_ignored(&self, tab: Tab) -> bool {
+        self.include_ignored && !(tab == Tab::Content && self.flags.skip_ignored)
+    }
+
     fn content_options(&self, tab: Tab, query: &str, cx: &App) -> SearchOptions {
         let include = self.include.read(cx).content.trim().to_owned();
         SearchOptions {
@@ -1037,7 +1057,7 @@ impl Everywhere {
                 .then(|| self.active_mask(cx))
                 .flatten(),
             search_id: String::new(),
-            include_ignored: self.include_ignored,
+            include_ignored: self.contents_include_ignored(tab),
         }
     }
 
@@ -1596,6 +1616,16 @@ impl Everywhere {
         let value = flag(&mut self.flags);
         *value = !*value;
         self.refresh(cx);
+    }
+
+    fn toggle_skip_ignored(&mut self, cx: &mut Context<Self>) {
+        self.toggle_flag(|f| &mut f.skip_ignored, cx);
+        let value = if self.flags.skip_ignored { "1" } else { "0" };
+        if let Err(error) =
+            locked(&self.store).and_then(|store| store.save_setting(SKIP_IGNORED_KEY, value))
+        {
+            eprintln!("could not save the ignored files toggle: {error}");
+        }
     }
 
     // ---- choosing --------------------------------------------------------
@@ -2207,7 +2237,7 @@ impl Everywhere {
                       glyph: &'static str,
                       label: &'static str,
                       on: bool,
-                      flag: fn(&mut ContentFlags) -> &mut bool,
+                      press: fn(&mut Self, &mut Context<Self>),
                       cx: &mut Context<Self>| {
             div()
                 .id(id)
@@ -2235,8 +2265,9 @@ impl Everywhere {
                 })
                 .hover(|s| s.bg(content(0.07)))
                 .child(icon(glyph, 14.).text_color(if on { accent_color() } else { content(0.55) }))
+                .tooltip(tip(label))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_flag(flag, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| press(this, cx)))
         };
         div()
             .flex_shrink_0()
@@ -2250,7 +2281,7 @@ impl Everywhere {
                 "case-sensitive",
                 "Match case (⌥C)",
                 self.flags.case_sensitive,
-                |f| &mut f.case_sensitive,
+                |this, cx| this.toggle_flag(|f| &mut f.case_sensitive, cx),
                 cx,
             ))
             .child(toggle(
@@ -2258,7 +2289,7 @@ impl Everywhere {
                 "whole-word",
                 "Whole word (⌥W)",
                 self.flags.whole_word,
-                |f| &mut f.whole_word,
+                |this, cx| this.toggle_flag(|f| &mut f.whole_word, cx),
                 cx,
             ))
             .child(toggle(
@@ -2266,9 +2297,20 @@ impl Everywhere {
                 "regex",
                 "Regular expression (⌥R)",
                 self.flags.regex,
-                |f| &mut f.regex,
+                |this, cx| this.toggle_flag(|f| &mut f.regex, cx),
                 cx,
             ))
+            // Without the Explorer's excluded files there is nothing to skip.
+            .children(self.include_ignored.then(|| {
+                toggle(
+                    "everywhere-skip-ignored",
+                    "eye-off",
+                    "Skip ignored files (⌥I)",
+                    self.flags.skip_ignored,
+                    |this, cx| this.toggle_skip_ignored(cx),
+                    cx,
+                )
+            }))
             .child(
                 div()
                     .ml(px(6.))
@@ -2547,16 +2589,19 @@ impl Render for Everywhere {
                     this.find_in_panel(cx);
                     cx.stop_propagation();
                 } else if m.alt && !platform && !m.shift {
-                    let flag: Option<fn(&mut ContentFlags) -> &mut bool> = match k.key.as_str() {
-                        "c" => Some(|f| &mut f.case_sensitive),
-                        "w" => Some(|f| &mut f.whole_word),
-                        "r" => Some(|f| &mut f.regex),
+                    let press: Option<fn(&mut Self, &mut Context<Self>)> = match k.key.as_str() {
+                        "c" => Some(|this, cx| this.toggle_flag(|f| &mut f.case_sensitive, cx)),
+                        "w" => Some(|this, cx| this.toggle_flag(|f| &mut f.whole_word, cx)),
+                        "r" => Some(|this, cx| this.toggle_flag(|f| &mut f.regex, cx)),
+                        "i" if this.include_ignored => {
+                            Some(|this, cx| this.toggle_skip_ignored(cx))
+                        }
                         _ => None,
                     };
-                    if let Some(flag) = flag
+                    if let Some(press) = press
                         && this.effective(cx).0 == Tab::Content
                     {
-                        this.toggle_flag(flag, cx);
+                        press(this, cx);
                         cx.stop_propagation();
                     }
                 } else if this.language_menu.is_none() && (k.key == "pagedown" || k.key == "pageup")
@@ -2904,5 +2949,90 @@ mod all_projects_tests {
             cancel.load(Ordering::Acquire),
             "closing the window stops the reading"
         );
+    }
+
+    #[gpui::test]
+    fn ignored_files_are_searched_until_skipped_and_the_choice_is_kept(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(root.join("kept.rs"), "// wombat\n").unwrap();
+        std::fs::write(root.join("noise.log"), "wombat\n").unwrap();
+        let store = socode_core::store::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store: Database = Arc::new(std::sync::Mutex::new(store));
+        cx.update(input::bind);
+        let open = |tab: Tab, include_ignored: bool, cx: &mut TestAppContext| {
+            let sources = Sources {
+                cwd: root.to_string_lossy().into_owned(),
+                store: store.clone(),
+                summaries: vec![],
+                live: HashMap::new(),
+                projects: vec![],
+                recent_files: vec![],
+                logos: HashMap::new(),
+                actions: vec![],
+                include_ignored,
+            };
+            let window = cx.update(|cx| {
+                cx.open_window(Default::default(), |_, cx| {
+                    cx.new(|cx| Everywhere::new(sources, tab, cx))
+                })
+                .unwrap()
+            });
+            let view = window.root(cx).unwrap();
+            view.update(cx, |v, cx| v.set_query("wombat".into(), cx));
+            (
+                view,
+                gpui::VisualTestContext::from_window(window.into(), cx),
+            )
+        };
+        let wait = |view: &Entity<Everywhere>, cx: &mut gpui::VisualTestContext, count: usize| {
+            let mut found = Vec::new();
+            for _ in 0..300 {
+                cx.executor().advance_clock(Duration::from_millis(250));
+                cx.run_until_parked();
+                let loading;
+                (found, loading) = cx.update(|_, cx| {
+                    let v = view.read(cx);
+                    let titles: Vec<_> = v
+                        .content
+                        .rows
+                        .iter()
+                        .map(|r| r.detail.to_string())
+                        .collect();
+                    (titles, v.content.loading)
+                });
+                if !loading && found.len() == count {
+                    return found;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("contents never settled: {found:?}");
+        };
+
+        let (view, mut visual) = open(Tab::Content, true, cx);
+        wait(&view, &mut visual, 2);
+        let toggle = visual.debug_bounds("everywhere-skip-ignored").unwrap();
+        visual.simulate_click(toggle.center(), Default::default());
+        let found = wait(&view, &mut visual, 1);
+        assert!(found[0].starts_with("kept.rs"), "{found:?}");
+
+        // A new window keeps the choice; All, which has no toggle, does not use it.
+        let (view, mut visual) = open(Tab::Content, true, cx);
+        wait(&view, &mut visual, 1);
+        let (all, mut all_visual) = open(Tab::All, true, cx);
+        wait(&all, &mut all_visual, 2);
+
+        let toggle = visual.debug_bounds("everywhere-skip-ignored").unwrap();
+        visual.simulate_click(toggle.center(), Default::default());
+        wait(&view, &mut visual, 2);
+        let (view, mut visual) = open(Tab::Content, true, cx);
+        wait(&view, &mut visual, 2);
+
+        // With excluded files hidden in the Explorer there is nothing to skip.
+        let (view, mut visual) = open(Tab::Content, false, cx);
+        wait(&view, &mut visual, 1);
+        assert!(visual.debug_bounds("everywhere-skip-ignored").is_none());
     }
 }
