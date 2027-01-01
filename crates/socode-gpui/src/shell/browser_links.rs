@@ -12,7 +12,7 @@
 //! browser). Links other apps hand to SOCode open in the Little window
 //! unless a rule says otherwise.
 use super::Shell;
-use gpui::{AnyWindowHandle, App, Context, Global, Window};
+use gpui::{AnyWindowHandle, App, Context, EntityId, Global, Window};
 use serde::{Deserialize, Serialize};
 use socode_browser::routing::LinkMatch;
 use socode_core::artifacts::is_address;
@@ -147,6 +147,9 @@ pub(crate) enum Opens {
     /// A local file's page (a file's "Open in Browser"): the project's tab
     /// already at it shows and reloads, else a new one opens.
     File,
+    /// A local file's page in place of the tab whose editor this is (a file
+    /// too large to edit); as `File` when no tab of its own shows it.
+    FileInPlace(EntityId),
 }
 
 impl From<LinkTarget> for Opens {
@@ -399,6 +402,16 @@ pub(crate) fn change_preferences(
 /// as a page of the project of the window it was asked in. Only macOS has
 /// the browser pane: elsewhere the system opens it.
 pub(crate) fn open_file_page(path: &str, window: &Window, cx: &mut App) {
+    queue_file_page(path, Opens::File, window, cx);
+}
+
+/// `open_file_page`, but the tab showing the file in `editor` becomes the
+/// page.
+pub(crate) fn turn_into_page(path: &str, editor: EntityId, window: &Window, cx: &mut App) {
+    queue_file_page(path, Opens::FileInPlace(editor), window, cx);
+}
+
+fn queue_file_page(path: &str, opens: Opens, window: &Window, cx: &mut App) {
     let Ok(url) = url::Url::from_file_path(path) else {
         return;
     };
@@ -406,7 +419,7 @@ pub(crate) fn open_file_page(path: &str, window: &Window, cx: &mut App) {
         cx.open_url(url.as_str());
         return;
     }
-    queue(url.as_str(), Opens::File, window, cx);
+    queue(url.as_str(), opens, window, cx);
 }
 
 /// Whether two `file:` URLs name the same file, whatever their query and
@@ -496,6 +509,12 @@ impl Shell {
         let Some(tab) = self.shown_in(from) else {
             return false;
         };
+        // The tab turns into the page in its own window.
+        if let Opens::FileInPlace(editor) = opens
+            && self.replace_file_with_page(*editor, url, window, cx)
+        {
+            return true;
+        }
         // The Little window comes forward by itself.
         if !matches!(opens, Opens::Little | Opens::System) {
             self.show_project_of(tab, window, cx);
@@ -536,6 +555,11 @@ impl Shell {
                 }
             }
             Opens::File => self.open_file_page(url, window, cx),
+            Opens::FileInPlace(editor) => {
+                if !self.replace_file_with_page(editor, &url, window, cx) {
+                    self.open_file_page(url, window, cx);
+                }
+            }
             Opens::Artifact => self.open_artifact(&url, window, cx),
         }
     }
@@ -571,6 +595,44 @@ impl Shell {
         if let Some(page) = self.browser_page(pane, cx) {
             page.update(cx, |page, _| page.reload_page());
         }
+    }
+
+    /// The tab showing a file in `editor` becomes a browser page at `url`,
+    /// in the same place. False when no tab shows just that file.
+    fn replace_file_with_page(
+        &mut self,
+        editor: EntityId,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let file = self.reviews.iter().find_map(|(pane, review)| {
+            let review = review.read(cx);
+            let shown = review.active_editor()?.entity_id() == editor;
+            (shown && review.state.tabs.len() == 1).then_some(*pane)
+        });
+        let Some(file) = file.filter(|file| self.workspace.is_open(*file)) else {
+            return false;
+        };
+        // A page is never a group's preview.
+        self.keep_preview(file, cx);
+        let owner = self.workspace.session_for_pane(file);
+        let title_tab = self.workspace.tab_of(file);
+        let page = self.create_browser_pane(owner, url.to_owned());
+        self.workspace.replace_pane(file, page);
+        if let (Some(from), Some(to)) = (title_tab, self.workspace.tab_of(page)) {
+            self.replace_title_tab_key(from, to);
+        }
+        if let Some(review) = self.reviews.remove(&file) {
+            review.update(cx, |review, cx| review.cache_closed(cx));
+        }
+        self.workspace.reviews.remove(&file);
+        self.workspace.review_owners.remove(&file);
+        self.history
+            .prune(&self.workspace.open_sessions(), self.workspace.active);
+        self.pane_motion = None;
+        self.open_browser_pane(page, window, cx);
+        true
     }
 }
 

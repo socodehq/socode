@@ -456,3 +456,77 @@ fn each_worktree_keeps_its_own_layout_and_new_chats_stay_in_it(cx: &mut TestAppC
         })
         .unwrap();
 }
+
+/// Asks for `pane`'s file as a page in its place, as its button does.
+fn turn_into_page(
+    shell: &mut Shell,
+    pane: i64,
+    url: &str,
+    w: &mut Window,
+    cx: &mut Context<Shell>,
+) {
+    let editor = shell.reviews[&pane].read(cx).active_editor().unwrap();
+    let opens = browser_links::Opens::FileInPlace(editor.entity_id());
+    shell.open_routed_link(url.into(), opens, w, cx);
+}
+
+#[gpui::test]
+fn a_file_tab_turns_into_a_page_in_its_place(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, _, session) = window(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.open(session, w, cx);
+            shell.open_review(file("a.rs"), w, cx);
+            let a = shell.workspace.active.unwrap();
+            shell.open_review_tab(file("big.html"), OpenIn::PREVIEW, w, cx);
+            let big = shell.workspace.active.unwrap();
+            shell.open_review(file("c.rs"), w, cx);
+            let c = shell.workspace.active.unwrap();
+            assert_eq!(shell.workspace.group_tabs(c), [a, big, c]);
+            shell.open(big, w, cx);
+            let tab = shell.workspace.tab_of(session).unwrap();
+
+            let url = "file:///work/monocode/big.html";
+            turn_into_page(shell, big, url, w, cx);
+            let page = shell.workspace.active.unwrap();
+            assert_eq!(shell.workspace.browser_panes[&page].url, url);
+            assert_eq!(shell.workspace.browser_panes[&page].owner, session);
+            assert_eq!(shell.workspace.group_tabs(page), [a, page, c]);
+            assert_eq!(shell.workspace.layout(tab).leaf_ids(), [session, page]);
+            assert_eq!(shell.workspace.preview_of_group(page), None);
+            assert!(!shell.workspace.is_open(big));
+            assert!(!shell.reviews.contains_key(&big));
+            assert!(!shell.workspace.review_owners.contains_key(&big));
+
+            // The file opens as a file again, in a tab of its own.
+            shell.open_review(file("big.html"), w, cx);
+            let again = shell.workspace.active.unwrap();
+            assert_ne!(again, page);
+            assert!(shell.workspace.is_open(page));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_lone_file_tab_turns_into_a_page(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, _, session) = window(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.open(session, w, cx);
+            shell.open_review(file("big.html"), w, cx);
+            let big = shell.workspace.active.unwrap();
+            shell.finish_close_pane(session, w, cx);
+            assert_eq!(shell.workspace.tab_of(big), Some(big));
+            let tabs = shell.workspace.tabs.len();
+
+            turn_into_page(shell, big, "file:///work/monocode/big.html", w, cx);
+            let page = shell.workspace.active.unwrap();
+            assert!(shell.workspace.browser_panes.contains_key(&page));
+            assert_eq!(shell.workspace.tab_of(page), Some(page));
+            assert_eq!(shell.workspace.tabs.len(), tabs);
+            assert!(!shell.workspace.is_open(big));
+        })
+        .unwrap();
+}

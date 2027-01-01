@@ -1353,6 +1353,11 @@ impl FileEditor {
         })
         .detach();
     }
+    /// Whether the view that says why the file cannot be edited offers it as
+    /// a page: a web page too large for the editor still shows in a browser.
+    fn offers_page(&self) -> bool {
+        !self.loading && self.unsupported.is_some() && self.opens_in_browser()
+    }
     fn is_svg(&self) -> bool {
         PathBuf::from(&self.path)
             .extension()
@@ -1759,6 +1764,25 @@ impl gpui::Render for FileEditor {
                 .p_6()
                 .text_size(px(12.))
                 .text_color(content(0.5))
+                .when(self.offers_page(), |d| {
+                    d.child(
+                        crate::modal::large_primary_button(
+                            "file-turn-into-page",
+                            "globe",
+                            "Open in Browser",
+                        )
+                        .debug_selector(|| "file-turn-into-page".into())
+                        .mb_3()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            crate::shell::browser_links::turn_into_page(
+                                &this.path,
+                                cx.entity_id(),
+                                window,
+                                cx,
+                            )
+                        })),
+                    )
+                })
                 .child(
                     self.unsupported
                         .clone()

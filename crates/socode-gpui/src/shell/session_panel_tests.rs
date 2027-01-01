@@ -498,3 +498,28 @@ fn turning_the_setting_off_and_deleting_the_chat_give_the_tabs_back(cx: &mut Tes
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn a_panels_file_turns_into_a_page_in_the_panel(cx: &mut TestAppContext) {
+    let (window, chat) = on(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            let big = open_file(shell, "big.html", OpenIn::PREVIEW, w, cx);
+            let other = open_file(shell, "b.rs", OpenIn::default(), w, cx);
+            shell.open(big, w, cx);
+            let editor = shell.reviews[&big].read(cx).active_editor().unwrap();
+            shell.open_routed_link(
+                "file:///work/monocode/big.html".into(),
+                browser_links::Opens::FileInPlace(editor.entity_id()),
+                w,
+                cx,
+            );
+            let page = shell.focused_browser_pane().unwrap();
+            let panel = &shell.workspace.session_panels[&chat];
+            assert_eq!(panel.tabs, [page, other]);
+            assert_eq!(panel.visible, page);
+            assert_eq!(panel.preview, None);
+            assert_eq!(shell.workspace.active, Some(chat));
+        })
+        .unwrap();
+}

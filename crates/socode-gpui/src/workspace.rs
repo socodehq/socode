@@ -2050,6 +2050,31 @@ impl Workspace {
             self.focused.insert(key, to);
         }
     }
+    /// Puts pane `to`, open nowhere yet, exactly where `from` is: its slot in
+    /// a group, a split, a chat's panel or a detached window. False when
+    /// `from` is not open or `to` already is.
+    pub fn replace_pane(&mut self, from: i64, to: i64) -> bool {
+        if !self.is_open(from) || self.is_open(to) {
+            return false;
+        }
+        let swap = |id: &mut i64| {
+            if *id == from {
+                *id = to;
+            }
+        };
+        for window in &mut self.windows {
+            window.tabs.iter_mut().for_each(swap);
+            swap(&mut window.visible);
+        }
+        for panel in self.session_panels.values_mut() {
+            panel.tabs.iter_mut().for_each(swap);
+            swap(&mut panel.visible);
+            panel.preview.iter_mut().for_each(swap);
+        }
+        self.swap_session(from, to);
+        self.active.iter_mut().for_each(swap);
+        true
+    }
     /// cmd-opt-arrows within the active tab.
     pub fn neighbor(&self, dir: Edge) -> Option<i64> {
         let active = self.active?;

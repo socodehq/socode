@@ -273,6 +273,25 @@ pub(crate) fn primary_button(
 ) -> Stateful<Div> {
     style_primary(button(id, label))
 }
+/// A large primary button with an icon: the one thing to do in an otherwise
+/// empty view.
+pub(crate) fn large_primary_button(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let label = label.into();
+    let mut ink = floating_fill();
+    ink.a = 1.;
+    style_primary(button_shell(id, label.clone()))
+        .h(px(44.))
+        .px(px(24.))
+        .gap(px(8.))
+        .text_size(px(15.))
+        .cursor_pointer()
+        .child(crate::theme::icon(glyph, 18.).text_color(ink))
+        .child(label)
+}
 /// A destructive confirmation.
 pub(crate) fn danger_button(
     id: impl Into<ElementId>,

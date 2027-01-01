@@ -886,3 +886,42 @@ fn scrolling_or_explicit_navigation_drops_a_pending_change_jump(cx: &mut TestApp
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn a_page_too_large_to_edit_offers_to_become_one(cx: &mut TestAppContext) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+    let long = format!("<p>{}</p>\n", "x".repeat(20 * 1024));
+    for (name, offered) in [("big.html", true), ("big.txt", false)] {
+        let path = root.join(name);
+        std::fs::write(&path, &long).unwrap();
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let git = cx.new(|cx| ProjectGit::new(root.to_string_lossy().into_owned(), cx));
+            FileEditor::new(path.to_string_lossy().into_owned(), git, cx)
+        });
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |e, _| e.unsupported.is_some()));
+        let button = cx.debug_bounds("file-turn-into-page");
+        assert_eq!(button.is_some(), offered, "{name}");
+        let Some(button) = button else {
+            continue;
+        };
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        let queue = cx.update(|_, cx| {
+            std::mem::take(
+                &mut cx
+                    .default_global::<crate::shell::browser_links::LinkQueue>()
+                    .0,
+            )
+        });
+        let url = url::Url::from_file_path(&path).unwrap().to_string();
+        let opens = crate::shell::browser_links::Opens::FileInPlace(editor.entity_id());
+        assert_eq!(queue.len(), 1);
+        assert_eq!((&queue[0].1, &queue[0].2), (&url, &opens));
+    }
+}

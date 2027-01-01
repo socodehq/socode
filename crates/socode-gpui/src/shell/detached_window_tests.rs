@@ -1435,3 +1435,46 @@ fn restart_reopens_a_detached_database(cx: &mut TestAppContext) {
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn a_detached_file_turns_into_a_page_in_its_window(cx: &mut TestAppContext) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let (main, _, b) = setup(cx);
+    let big = main
+        .update(cx, |shell, w, cx| {
+            shell.open_review(file("big.html"), w, cx);
+            shell.workspace.active.unwrap()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let root = detach(main, big, cx);
+    let editor = main
+        .update(cx, |shell, _, cx| {
+            shell.reviews[&big].read(cx).active_editor().unwrap()
+        })
+        .unwrap();
+    root.update(cx, |_, w, cx| {
+        browser_links::turn_into_page("/work/monocode/big.html", editor.entity_id(), w, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    main.update(cx, |shell, _, _| {
+        let [window] = &shell.workspace.windows[..] else {
+            panic!("the file's window stays");
+        };
+        let page = window.visible;
+        assert_eq!(window.tabs, [page]);
+        assert_eq!(
+            shell.workspace.browser_panes[&page].url,
+            "file:///work/monocode/big.html"
+        );
+        assert_eq!(shell.workspace.active, Some(b));
+    })
+    .unwrap();
+    root.update(cx, |root, _, _| {
+        assert!(matches!(root.snapshot.body, Some(DetachedBody::Browser(_))));
+    })
+    .unwrap();
+}
