@@ -211,7 +211,7 @@ Up to 500 locations and 2,000 symbols are returned.
 | Method | Capability | Params | Result |
 |---|---|---|---|
 | `agents.providers` | `agent:read` | `{}` | `{ providers: [{ kind, name, available }] }` |
-| `agents.sessions` | `agent:read` | `{ project? }` | `{ sessions: [{ id, title, provider, status, checkout, updatedAt }] }` |
+| `agents.sessions` | `agent:read` | `{ project? }` or `{ all: true }` **0.1.30** | `{ sessions: [{ id, title, provider, status, project, checkout, updatedAt }] }` |
 | `agents.usage` **0.1.16** | `agent:read` | `{ session }` | Tokens, cost and context |
 | `agents.limits` **0.1.16** | `agent:read` | `{ provider? }` | `{ providers: [{ provider, windows, credits?, error? }] }` |
 | `agents.launch` | `agent:launch` | See below | `{ session }` |
@@ -220,7 +220,11 @@ Up to 500 locations and 2,000 symbols are returned.
 | `agents.transcript` **0.1.16** | `agent:transcripts` | `{ session, limit? }` | `{ session, messages: [{ index, role, text, tool? }] }` |
 | `agents.stop` **0.1.16** | `agent:control` | `{ session }` | `{}` |
 | `agents.archive` **0.1.16** | `agent:control` | `{ session }` | `{}` |
-| `agents.focus` **0.1.16** | `agent:control` | `{ session }` | `{}` |
+| `agents.focus` **0.1.16** | `agent:open` **0.1.30** or `agent:control` | `{ session }` | `{}` |
+
+`agents.sessions` with `all: true` lists the sessions of every project, except
+archived ones and those of projects your plugin is turned off in. `project` is
+the path of a session's project (since 0.1.30).
 
 `agents.launch` takes:
 

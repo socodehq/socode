@@ -68,6 +68,7 @@ enforces.
 | `app:settings` | — | Change the app's theme, and read and change the appearance settings listed under `app.settings`. |
 | `agent:transcripts` | — | Read the messages of agent conversations (`agents.transcript`). |
 | `agent:control` | — | Stop, archive and open (focus) agent sessions. |
+| `agent:open` | — | Only open (focus) agent sessions (0.1.30). |
 | `plugins:call` | `plugins: [..]` | Call the services of the plugins listed (plugin keys). Both worker tiers. |
 | `notifications:show` | — | Show notices and desktop notifications. |
 | `clipboard:read` | — | Read the clipboard (gesture). |
@@ -275,13 +276,13 @@ project's last run.
 | Method | Tiers | Capability | Mut | Params → Result |
 |---|---|---|---|---|
 | `agents.providers` | S N | `agent:read` | | `{}` → `{ providers: [{ kind, name, available }] }` |
-| `agents.sessions` | S N | `agent:read` | | `{ project? }` → `{ sessions: [{ id, title, provider, status, checkout, updatedAt }] }` |
+| `agents.sessions` | S N | `agent:read` | | `{ project? }` or `{ all: true }` → `{ sessions: [{ id, title, provider, status, project, checkout, updatedAt }] }` |
 | `agents.launch` | S N | `agent:launch` | ✓ | `{ prompt, provider?, project?, checkout?, newWorktree?: { base? }, background?, model?, access?, plan?, title? }` → `{ session }` |
 | `agents.send` | S N | `agent:launch` | ✓ | `{ session, prompt }` → `{}` |
 | `agents.transcript` | S N | `agent:transcripts` | | `{ session, limit? }` → `{ session, messages: [{ index, role, text, tool? }] }` |
 | `agents.stop` | S N | `agent:control` | ✓ | `{ session }` → `{}`; stops a running turn and pauses its queued follow-ups |
 | `agents.archive` | S N | `agent:control` | ✓ | `{ session }` → `{}`; stops it, archives it and closes its pane (an archived one answers `{}`) |
-| `agents.focus` | S N | `agent:control` | ✓ | `{ session }` → `{}`; opens it in the main view, as a click in the sidebar does |
+| `agents.focus` | S N | `agent:open` or `agent:control` | ✓ | `{ session }` → `{}`; opens it in the main view, as a click in the sidebar does |
 | `agents.ask` | S N | `agent:launch` | | `{ prompt, system?, provider?, model? }` → `{ text, provider, model? }` |
 | `agents.usage` | S N | `agent:read` | | `{ session }` → `{ session, provider, model?, messages, turns, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd?, contextUsed?, contextWindow? }` |
 | `agents.limits` | S N | `agent:read` | | `{ provider? }` → `{ providers: [{ provider, windows: [{ label, usedPercent, resetsAt? }], credits?, error? }] }` |
@@ -290,6 +291,10 @@ Session ids are strings (`"42"`); params take a string or a number.
 `agents.send`, `agents.stop`, `agents.archive` and `agents.focus` act only
 on the user's sessions `agents.sessions` lists; any other id fails with
 `not_found`.
+
+`agents.sessions` with `all: true` (0.1.30) lists the sessions of every
+project, except archived ones and those of projects the plugin is turned off
+in. `project` is the path of a session's project (0.1.30).
 
 `agents.launch` starts with the user's defaults for the project and
 provider. `model` must be one the provider offers (`invalid_params`

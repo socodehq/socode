@@ -126,7 +126,7 @@ func main() {
 | `h.Run` | `List`, `Start`, `Output`, `Stop` |
 | `h.Code` | `Diagnostics`, `Symbols`, `Definition`, `References`, `Hover` |
 | `h.Editor` | `Documents`, `Read`, `Edit`, `Decorate` |
-| `h.Agents` | `Providers`, `Sessions`, `Launch` (in a `NewWorktree`, with a `Model`, `Access`, `Plan`, `Title`), `Send`, `Ask`, `Transcript`; `Stop`, `Archive`, `Focus` (`agent:control`); `OnTurnFinished(fn)` registers a typed `agent.turnFinished` handler |
+| `h.Agents` | `Providers`, `Sessions`, `AllSessions`, `Launch` (in a `NewWorktree`, with a `Model`, `Access`, `Plan`, `Title`), `Send`, `Ask`, `Transcript`; `Stop`, `Archive` (`agent:control`); `Focus` (`agent:open` or `agent:control`); `OnTurnFinished(fn)` registers a typed `agent.turnFinished` handler |
 | `h.Browser` | `Tabs`, `Read`, `Snapshot` (`browser:read`); `Goto`, `Click`, `Fill`, `Press`, `Eval` (`browser:control`) |
 | `h.DB` | `Sources`, `Query` (`db:read`); `Execute` (`db:write`, the user approves each write) |
 | `h.App` | `Themes`, `Theme`; `SetTheme`, `Settings`, `SetSettings` (`app:settings`) |

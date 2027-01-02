@@ -14,6 +14,8 @@ pub struct Method {
     pub name: &'static str,
     /// `None`: no capability (the method acts on what the plugin declared).
     pub capability: Option<Kind>,
+    /// A narrower capability that is enough for it too.
+    pub or: Option<Kind>,
     /// Lowest tier that may call it (`script` covers `native` too).
     pub min_tier: Tier,
     pub mutation: bool,
@@ -30,9 +32,24 @@ const fn method(
     Method {
         name,
         capability,
+        or: None,
         min_tier: Tier::Script,
         mutation,
         since,
+    }
+}
+
+impl Method {
+    /// `kind` is enough as well.
+    const fn or(mut self, kind: Kind) -> Method {
+        self.or = Some(kind);
+        self
+    }
+
+    /// The capabilities of which one is needed, the narrowest first; empty
+    /// when it needs none.
+    pub fn capabilities(&self) -> impl Iterator<Item = Kind> + use<> {
+        self.or.into_iter().chain(self.capability)
     }
 }
 
@@ -151,7 +168,7 @@ pub const METHODS: &[Method] = &[
     // Steering conversations, and one-off questions to a model.
     method("agents.stop", Some(Kind::AgentControl), true, "0.1.16"),
     method("agents.archive", Some(Kind::AgentControl), true, "0.1.16"),
-    method("agents.focus", Some(Kind::AgentControl), true, "0.1.16"),
+    method("agents.focus", Some(Kind::AgentControl), true, "0.1.16").or(Kind::AgentOpen),
     method("agents.ask", Some(Kind::AgentLaunch), true, "0.1.16"),
     // Token use per conversation, and the providers' plan limits.
     method("agents.usage", Some(Kind::AgentRead), false, "0.1.16"),
@@ -245,11 +262,16 @@ pub fn gate(name: &str, tier: Tier, granted: &[Capability]) -> Result<&'static M
         ));
     }
     if let Some(kind) = method.capability
-        && !granted.iter().any(|c| c.kind == kind)
+        && !granted
+            .iter()
+            .any(|c| c.kind == kind || Some(c.kind) == method.or)
     {
         return Err(WireError::new(
             ErrorCode::CapabilityDenied,
-            format!("\"{name}\" needs the {} capability", kind.name()),
+            format!(
+                "\"{name}\" needs the {} capability",
+                method.or.unwrap_or(kind).name()
+            ),
         ));
     }
     Ok(method)
@@ -339,6 +361,20 @@ mod tests {
             ErrorCode::UnknownMethod
         );
         assert!(gate("statusItem.update", Tier::Script, &[]).is_ok());
+    }
+
+    #[test]
+    fn opening_a_conversation_needs_no_control_over_it() {
+        let open = [Capability::new(Kind::AgentOpen)];
+        let control = [Capability::new(Kind::AgentControl)];
+        assert!(gate("agents.focus", Tier::Script, &open).is_ok());
+        assert!(gate("agents.focus", Tier::Script, &control).is_ok());
+        let denied = gate("agents.focus", Tier::Script, &[]).unwrap_err();
+        assert!(denied.message.contains("agent:open"), "{}", denied.message);
+        for method in ["agents.stop", "agents.archive", "agents.send"] {
+            let denied = gate(method, Tier::Script, &open).unwrap_err();
+            assert_eq!(denied.code, ErrorCode::CapabilityDenied, "{method}");
+        }
     }
 
     #[test]

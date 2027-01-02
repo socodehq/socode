@@ -95,6 +95,7 @@ under the line.
 | `app:settings` | — | `app.theme.set`, `app.settings.get`, `app.settings.set`: the workspace theme and only the appearance keys host-api.md lists (never accounts, tokens, paths, agent access or plugin approvals); changes go through Settings and are saved | Change SOCode's theme and appearance settings |
 | `agent:transcripts` | — | `agents.transcript`: the saved messages of sessions `agents.sessions` lists (user, assistant, tool calls with input and output), each text cut at 32 KiB | Read your agent conversations |
 | `agent:control` | — | `agents.stop`, `agents.archive`, `agents.focus` on the user's sessions `agents.sessions` lists (never a Mono's); no per-call prompt | Stop, archive and open agent conversations |
+| `agent:open` | — | only `agents.focus`, on the same sessions; no per-call prompt. Not sensitive: it changes what the user sees, not the session | Open agent conversations |
 | `plugins:call` | `plugins` | `plugins.call` to the plugins listed, and only to services they declare; no calls to itself, chains at most 4 deep and never back to a plugin already in them. The called plugin acts with its own capabilities | Use the services of the plugins listed |
 | `notifications:show` | — | `notifications.show` | Show notifications |
 | `clipboard:read` | — | `clipboard.read` (needs a user gesture) | Read the clipboard |

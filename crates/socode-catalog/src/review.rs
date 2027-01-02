@@ -418,11 +418,19 @@ fn shipped(source: &Source, tree: &Path, out: &mut PluginReview) {
     if manifest.execution != Tier::Script {
         return;
     }
+    let has: BTreeSet<Kind> = manifest.capabilities.iter().map(|c| c.kind).collect();
+    // Of several that would do, those it declares, else the narrowest.
     let used: BTreeSet<Kind> = compat::scan_script_methods(&text)
         .iter()
-        .filter_map(|name| host_api::find(name)?.capability)
+        .filter_map(|name| host_api::find(name))
+        .flat_map(|method| {
+            let enough: Vec<Kind> = method.capabilities().collect();
+            match enough.iter().any(|kind| has.contains(kind)) {
+                true => enough.into_iter().filter(|k| has.contains(k)).collect(),
+                false => enough.into_iter().take(1).collect::<Vec<_>>(),
+            }
+        })
         .collect();
-    let has: BTreeSet<Kind> = manifest.capabilities.iter().map(|c| c.kind).collect();
     for kind in used.difference(&has) {
         out.notes.push(format!(
             "its code names a method of {}, which it does not declare; the call would be denied",
@@ -433,7 +441,7 @@ fn shipped(source: &Source, tree: &Path, out: &mut PluginReview) {
         // Events and hooks need capabilities no method has.
         if host_api::METHODS
             .iter()
-            .any(|m| m.capability == Some(*kind))
+            .any(|m| m.capabilities().any(|k| k == *kind))
         {
             out.notes
                 .push(format!("{} is declared but seems unused", kind.name()));

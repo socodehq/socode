@@ -2,7 +2,8 @@
 //! docs/native/plugins/host-api.md §3): a project's sessions, starting one
 //! with a prompt the way the app access bridge's `sessions.start` does,
 //! sending a prompt to one the way its `sessions.send` does, stopping,
-//! archiving and opening one (`agent:control`), one-off questions to a model
+//! archiving and opening one (`agent:control`; `agent:open` is enough to
+//! open one), one-off questions to a model
 //! (`agents.ask`), token use and plan limits (`agents.usage` and
 //! `agents.limits`, in `plugin_usage`), and the `agent.statusChanged` and
 //! `agent.turnFinished` events. Plugins see sessions, their metadata and status; a
@@ -197,13 +198,21 @@ impl Shell {
             .unwrap_or_else(|| cwd.to_owned())
     }
 
+    /// `agents.sessions`: the sessions of one project or, with `all`, those
+    /// of every project the plugin is on in, without the archived ones.
     fn plugin_sessions(&mut self, request: Request, cx: &mut Context<Self>) {
         let cx: &App = cx;
-        let project = match self.plugin_project(&request.params) {
-            Ok(project) => project,
+        let listed = match all_projects(&request.params) {
+            Ok(true) => Ok(None),
+            Ok(false) => self
+                .plugin_project(&request.params)
+                .map(|project| Some(path_key(&project))),
+            Err(failure) => Err(failure),
+        };
+        let only = match listed {
+            Ok(only) => only,
             Err((code, message)) => return request.fail(code, message),
         };
-        let key = path_key(&project);
         let sessions: Vec<Value> = self
             .order
             .iter()
@@ -211,7 +220,15 @@ impl Shell {
             .filter(|&id| self.plugin_visible(id, cx))
             .filter_map(|id| {
                 let metadata = self.session_metadata(id, cx);
-                if path_key(&metadata.summary.cwd) != key {
+                let cwd = &metadata.summary.cwd;
+                let wanted = match &only {
+                    Some(key) => path_key(cwd) == *key,
+                    None => {
+                        !metadata.summary.archived
+                            && !socode_core::plugin_scope::is_off(&request.key, cwd)
+                    }
+                };
+                if !wanted {
                     return None;
                 }
                 Some(json!({
@@ -219,7 +236,8 @@ impl Shell {
                     "title": metadata.display_title(),
                     "provider": metadata.summary.provider,
                     "status": self.plugin_status(id, cx),
-                    "checkout": self.plugin_checkout(id, &metadata.summary.cwd, cx),
+                    "project": cwd,
+                    "checkout": self.plugin_checkout(id, cwd, cx),
                     "updatedAt": metadata.summary.updated_at,
                 }))
             })
@@ -780,6 +798,19 @@ fn last_reply(rows: &[socode_core::transcript::Row], back: usize) -> String {
     cut(&text)
 }
 
+/// `agents.sessions`' `all`: every project's sessions instead of one's.
+fn all_projects(params: &Value) -> Result<bool, Failure> {
+    let invalid = |message: &str| Err((ErrorCode::InvalidParams, message.to_owned()));
+    match params.get("all") {
+        None | Some(Value::Null | Value::Bool(false)) => Ok(false),
+        Some(Value::Bool(true)) if params.get("project").is_some_and(|p| !p.is_null()) => {
+            invalid("Give \"project\" or \"all\", not both")
+        }
+        Some(Value::Bool(true)) => Ok(true),
+        Some(_) => invalid("\"all\" must be true or false"),
+    }
+}
+
 /// A session id from a plugin's `session`: a string (as plugins get them)
 /// or a number.
 fn session_param(params: &Value) -> Result<i64, Failure> {
@@ -1062,6 +1093,91 @@ mod agent_tests {
 
     fn code<T: std::fmt::Debug>(result: Result<T, Failure>) -> ErrorCode {
         result.unwrap_err().0
+    }
+
+    #[test]
+    fn every_project_or_one_of_them() {
+        assert!(!all_projects(&json!({})).unwrap());
+        assert!(!all_projects(&json!({ "project": "/a", "all": false })).unwrap());
+        assert!(all_projects(&json!({ "all": true, "project": null })).unwrap());
+        for params in [
+            json!({ "all": "yes" }),
+            json!({ "all": true, "project": "/a" }),
+        ] {
+            assert_eq!(code(all_projects(&params)), ErrorCode::InvalidParams);
+        }
+    }
+
+    /// What the shell answers a plugin that was granted everything.
+    fn ask(
+        window: gpui::WindowHandle<Shell>,
+        method: &str,
+        params: Value,
+        cx: &mut gpui::TestAppContext,
+    ) -> Value {
+        let (reply, answer) = std::sync::mpsc::channel();
+        let granted = socode_core::plugin_host::Granted {
+            tier: socode_core::plugins::socode_plugins::Tier::Script,
+            capabilities: Vec::new(),
+            status_items: Vec::new(),
+            settings: Value::Null,
+        };
+        let request = Request::new("a.chat".into(), method.into(), params, granted, reply);
+        window
+            .update(cx, |shell, window, cx| {
+                shell.plugin_agents_call(request, window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        answer.try_recv().unwrap().unwrap()
+    }
+
+    #[gpui::test]
+    fn sessions_of_every_project_are_listed_and_open(cx: &mut gpui::TestAppContext) {
+        let (window, other, front) = super::tests::window(cx);
+        cx.run_until_parked();
+        let (other, front) = (other.to_string(), front.to_string());
+        let list = |params: Value, cx: &mut gpui::TestAppContext| {
+            let mut found: Vec<(String, String)> =
+                ask(window, "agents.sessions", params, cx)["sessions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| {
+                        let text = |name: &str| s[name].as_str().unwrap().to_owned();
+                        (text("id"), text("project"))
+                    })
+                    .collect();
+            found.sort();
+            found
+        };
+        let in_other = (other.clone(), "/work/another-project".to_owned());
+        let in_front = (front.clone(), "/work/monocode".to_owned());
+        assert_eq!(
+            list(json!({ "project": "/work/monocode" }), cx),
+            std::slice::from_ref(&in_front)
+        );
+        assert_eq!(
+            list(json!({ "all": true }), cx),
+            [in_other.clone(), in_front.clone()]
+        );
+
+        // A project the plugin is turned off in stays out of it.
+        let off = [(in_other.1.clone(), ["a.chat".to_owned()].into())].into();
+        socode_core::plugin_scope::publish(off, &[]);
+        let listed = list(json!({ "all": true }), cx);
+        socode_core::plugin_scope::publish(Default::default(), &[]);
+        assert_eq!(listed, [in_front]);
+
+        for (id, project) in [&in_other, &(front, "/work/monocode".to_owned())] {
+            ask(window, "agents.focus", json!({ "session": id }), cx);
+            window
+                .update(cx, |shell, _, _| {
+                    assert_eq!(shell.workspace.active.unwrap().to_string(), *id);
+                    assert_eq!(shell.workspace.project, *project);
+                })
+                .unwrap();
+        }
     }
 
     #[test]

@@ -115,6 +115,7 @@ export type CapabilityKind =
   | "app:settings"
   | "agent:transcripts"
   | "agent:control"
+  | "agent:open"
   | "workspace:worktrees"
   | "plugins:call"
   | "notifications:show"
@@ -840,7 +841,10 @@ export interface AgentsProvidersResult {
 }
 
 export interface AgentsSessionsParams {
+  /** A project open in SOCode; the focused one when left out. */
   project?: string;
+  /** The sessions of every project, without archived ones (SOCode 0.1.30). Not with `project`. */
+  all?: boolean;
 }
 
 export interface AgentSession {
@@ -848,6 +852,8 @@ export interface AgentSession {
   title: string;
   provider: string;
   status: string;
+  /** The path of its project (SOCode 0.1.30). */
+  project?: string;
   checkout: string;
   updatedAt: string;
 }

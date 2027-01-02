@@ -64,6 +64,9 @@ pub enum Kind {
     AgentTranscripts,
     #[serde(rename = "agent:control")]
     AgentControl,
+    /// The part of `agent:control` that only shows a conversation.
+    #[serde(rename = "agent:open")]
+    AgentOpen,
     #[serde(rename = "workspace:worktrees")]
     WorkspaceWorktrees,
     #[serde(rename = "plugins:call")]
@@ -121,6 +124,7 @@ impl Kind {
         Kind::AppSettings,
         Kind::AgentTranscripts,
         Kind::AgentControl,
+        Kind::AgentOpen,
         Kind::WorkspaceWorktrees,
         Kind::PluginsCall,
         Kind::NotificationsShow,
@@ -159,6 +163,7 @@ impl Kind {
             Kind::AppSettings => "app:settings",
             Kind::AgentTranscripts => "agent:transcripts",
             Kind::AgentControl => "agent:control",
+            Kind::AgentOpen => "agent:open",
             Kind::WorkspaceWorktrees => "workspace:worktrees",
             Kind::PluginsCall => "plugins:call",
             Kind::NotificationsShow => "notifications:show",
@@ -175,6 +180,7 @@ impl Kind {
     /// kind gets the version of the next release.
     pub fn since(self) -> &'static str {
         match self {
+            Kind::AgentOpen => "0.1.30",
             Kind::BrowserControl
             | Kind::DbWrite
             | Kind::AppSettings
@@ -262,6 +268,7 @@ impl Kind {
             Kind::AppSettings => "Change SOCode's theme and appearance settings",
             Kind::AgentTranscripts => "Read your agent conversations",
             Kind::AgentControl => "Stop, archive and open agent conversations",
+            Kind::AgentOpen => "Open agent conversations",
             Kind::WorkspaceWorktrees => "Create, merge and delete your projects' worktrees",
             Kind::PluginsCall => "Use the services of the plugins listed",
             Kind::NotificationsShow => "Show notifications",

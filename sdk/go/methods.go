@@ -772,6 +772,8 @@ type AgentSession struct {
 	Title    string `json:"title"`
 	Provider string `json:"provider"`
 	Status   string `json:"status"`
+	// Project is the path of its project (SOCode 0.1.30).
+	Project  string `json:"project,omitempty"`
 	Checkout string `json:"checkout,omitempty"`
 	// UpdatedAt is left as JSON: API 1 does not fix its format yet.
 	UpdatedAt json.RawMessage `json:"updatedAt,omitempty"`
@@ -868,6 +870,17 @@ func (a AgentsAPI) Sessions(ctx context.Context, project string) ([]AgentSession
 	return res.Sessions, err
 }
 
+// AllSessions lists the agent sessions of every project, without the
+// archived ones (capability agent:read, SOCode 0.1.30).
+func (a AgentsAPI) AllSessions(ctx context.Context) ([]AgentSession, error) {
+	res, err := invoke[struct {
+		Sessions []AgentSession `json:"sessions"`
+	}](ctx, a.h, "agents.sessions", struct {
+		All bool `json:"all"`
+	}{true})
+	return res.Sessions, err
+}
+
 // Launch starts a session with a prompt and returns its id (capability
 // agent:launch).
 func (a AgentsAPI) Launch(ctx context.Context, launch AgentLaunch) (string, error) {
@@ -929,7 +942,7 @@ func (a AgentsAPI) Archive(ctx context.Context, session string) error {
 }
 
 // Focus opens a session's conversation in front of the user (capability
-// agent:control).
+// agent:open, since SOCode 0.1.30, or agent:control).
 func (a AgentsAPI) Focus(ctx context.Context, session string) error {
 	return a.h.Call(ctx, "agents.focus", agentSession{session}, nil)
 }
