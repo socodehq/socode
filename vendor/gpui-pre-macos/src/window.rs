@@ -3108,6 +3108,20 @@ unsafe fn is_ime_input_source_active() -> bool {
     }
 }
 
+/// Whether a native view embedded in the window (a web page) is its first
+/// responder. AppKit still offers such a view's arrow and function keys to ours
+/// first, as key equivalents.
+unsafe fn another_view_has_keyboard(this: &Object) -> bool {
+    unsafe {
+        let window: id = msg_send![this, window];
+        if window == nil {
+            return false;
+        }
+        let responder: id = msg_send![window, firstResponder];
+        responder != nil && responder != window && !ptr::eq(responder, this)
+    }
+}
+
 extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: bool) -> BOOL {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
@@ -3143,6 +3157,14 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
             }
 
             drop(lock);
+
+            // Bindings may still match, but the input method must not see a key
+            // meant for another view: macOS sends its answer to the view that
+            // has the keyboard, so an arrow key typed a control character there
+            // and never arrived as a key.
+            if unsafe { another_view_has_keyboard(this) } {
+                return run_callback(PlatformInput::KeyDown(key_down_event));
+            }
 
             let is_composing =
                 with_input_handler(this, |input_handler| input_handler.marked_text_range())
