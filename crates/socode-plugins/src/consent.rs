@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::Tier;
+use crate::capabilities::Capability;
 use crate::hash::sha256_hex;
 use crate::manifest::Manifest;
 
@@ -160,17 +161,34 @@ pub enum Growth {
     Source { from: String, to: String },
 }
 
+/// How `hostSettings` reads beside a capability's hosts: "the server you
+/// enter in its setting "Self-hosted server"".
+pub fn host_setting_scopes(manifest: &Manifest, capability: &Capability) -> Vec<String> {
+    capability
+        .host_settings
+        .iter()
+        .map(|key| {
+            let title = (manifest.contributes.settings.iter())
+                .find(|setting| &setting.key == key)
+                .map_or(key.as_str(), |setting| setting.title.as_str());
+            format!("the server you enter in its setting \"{title}\"")
+        })
+        .collect()
+}
+
 /// The plugin's access in the words the consent screen shows: the tier, each
 /// capability with its scopes, and the environment it receives.
 pub fn access_lines(manifest: &Manifest) -> Vec<String> {
     let mut lines = vec![manifest.execution.consent_text().to_owned()];
     lines.extend(manifest.capabilities.iter().map(|c| {
+        let servers = host_setting_scopes(manifest, c);
         let scopes: Vec<&str> = c
             .paths
             .iter()
             .chain(&c.hosts)
             .chain(&c.programs)
             .chain(&c.plugins)
+            .chain(&servers)
             .map(String::as_str)
             .collect();
         if scopes.is_empty() {
@@ -302,6 +320,26 @@ mod tests {
     const THEME: &str = r#"{"manifestVersion":1,"id":"t","name":"T","version":"1.0.0",
         "engines":{"socode":">=0.1.0"},"execution":"data",
         "contributes":{"themes":[{"id":"t","title":"T","path":"t.json"}]}}"#;
+
+    #[test]
+    fn a_server_setting_is_shown_and_asks_again() {
+        let settings =
+            r#""settings":[{"key":"server","title":"Self-hosted server","type":"string"}]"#;
+        let own = r#"{"kind":"settings:own"}"#;
+        let before = script(
+            &format!(r#"{own},{{"kind":"net","hosts":["sentry.io"]}}"#),
+            settings,
+        );
+        let after = script(
+            &format!(r#"{own},{{"kind":"net","hosts":["sentry.io"],"hostSettings":["server"]}}"#),
+            settings,
+        );
+        assert!(access_lines(&after).contains(
+            &"Connect to the hosts listed: sentry.io, the server you enter in its setting \"Self-hosted server\""
+                .to_owned()
+        ));
+        assert_eq!(access_growth(&before, &after).len(), 1);
+    }
 
     #[test]
     fn fingerprint_binds_code_only_for_code_tiers() {

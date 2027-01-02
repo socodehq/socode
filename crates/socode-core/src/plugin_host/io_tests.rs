@@ -316,6 +316,46 @@ fn fetches_reach_only_listed_hosts_and_recheck_redirects() {
 }
 
 #[test]
+fn a_server_the_user_enters_in_a_setting_can_be_reached() {
+    let port = serve(vec![("/hi", 200, "", "hello"), ("/hi", 200, "", "hello")]);
+    let url = format!("http://localhost:{port}/hi");
+    let mut net = scoped(Kind::Net, &["sentry.io"]);
+    net.host_settings = vec!["server".into()];
+    let (_dir, _project, host) = host(vec![net.clone()]);
+    let with = |settings: Value| {
+        host.grant(
+            "local.io",
+            Granted {
+                tier: Tier::Script,
+                capabilities: vec![net.clone()],
+                status_items: Vec::new(),
+                settings,
+            },
+        );
+        call(&host, "net.fetch", json!({ "url": url.clone() })).map(|a| a["status"].clone())
+    };
+    let server = format!("http://localhost:{port}");
+    assert_eq!(with(json!({})), Err(ErrorCode::CapabilityDenied));
+    assert_eq!(
+        with(json!({ "values": { "server": server.clone() } })),
+        Ok(json!(200))
+    );
+    // Another setting, or one project's own value, allows nothing.
+    assert_eq!(
+        with(json!({ "values": { "other": server.clone() } })),
+        Err(ErrorCode::CapabilityDenied)
+    );
+    assert_eq!(
+        with(json!({ "values": {}, "projects": { "/p": { "server": server } } })),
+        Err(ErrorCode::CapabilityDenied)
+    );
+    assert_eq!(
+        with(json!({ "values": { "server": "*.example.com" } })),
+        Err(ErrorCode::CapabilityDenied)
+    );
+}
+
+#[test]
 fn uninstalling_forgets_secrets() {
     let dir = tempfile::tempdir().unwrap();
     let data: &Path = dir.path();

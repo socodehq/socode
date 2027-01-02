@@ -181,10 +181,13 @@ pub(super) fn access(capabilities: &[Capability], ink: &Ink) -> Vec<Access> {
     capabilities
         .iter()
         .map(|c| {
+            let server = (!c.host_settings.is_empty())
+                .then(|| "the server you enter in its settings".to_owned());
             let scopes: Vec<&str> = (c.paths.iter())
                 .chain(&c.hosts)
                 .chain(&c.programs)
                 .chain(&c.plugins)
+                .chain(&server)
                 .map(String::as_str)
                 .collect();
             let title = if scopes.is_empty() {

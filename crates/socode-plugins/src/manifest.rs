@@ -8,7 +8,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::capabilities::{self, Capability, Kind};
-use crate::contributions::{Contributes, Point, check_relative_path};
+use crate::contributions::{Contributes, Point, SettingScope, SettingType, check_relative_path};
 use crate::identity::check_slug;
 use crate::version::{EngineRange, Version};
 use crate::{Error, PLUGIN_API, Result, Tier};
@@ -356,6 +356,33 @@ impl Manifest {
         self.validate_requires()?;
         self.validate_worker()?;
         self.validate_required_capabilities()?;
+        self.validate_host_settings()?;
+        Ok(())
+    }
+
+    /// A setting that names a server must be one the user fills in: text,
+    /// the same in every project, and empty to start with, so no address the
+    /// consent screen does not show is ever allowed.
+    fn validate_host_settings(&self) -> Result<()> {
+        for key in self.capabilities.iter().flat_map(|c| &c.host_settings) {
+            let Some(setting) = self.contributes.settings.iter().find(|s| &s.key == key) else {
+                return Err(Error::invalid(format!(
+                    "\"hostSettings\" names \"{key}\", which is not one of the plugin's settings"
+                )));
+            };
+            let empty = match &setting.default {
+                None => true,
+                Some(value) => value.as_str() == Some(""),
+            };
+            if setting.kind != SettingType::String
+                || setting.scope != SettingScope::Global
+                || !empty
+            {
+                return Err(Error::invalid(format!(
+                    "the setting \"{key}\" names a server, so it must be a global \"string\" without a default"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -971,5 +998,37 @@ mod tests {
         for allowed in ["SOCOOL", "MONOLITH_*", "CLOUDSDK_*", "KUBECONFIG"] {
             assert!(check_env_name(allowed).is_ok(), "{allowed}");
         }
+    }
+
+    #[test]
+    fn a_host_setting_is_an_empty_global_string() {
+        let check = |setting: &str| {
+            Manifest::parse(&format!(
+                r#"{{"manifestVersion":1,"id":"p","name":"P","version":"1.0.0",
+                "engines":{{"socode":">=0.1.30"}},"execution":"script","pluginApi":1,
+                "main":"main.js","contributes":{{"settings":[{setting}]}},
+                "capabilities":[{{"kind":"settings:own"}},
+                {{"kind":"net","hosts":["sentry.io"],"hostSettings":["server"]}}]}}"#
+            ))
+            .unwrap()
+            .validate()
+            .is_ok()
+        };
+        assert!(check(
+            r#"{"key":"server","title":"Server","type":"string"}"#
+        ));
+        assert!(check(
+            r#"{"key":"server","title":"Server","type":"string","default":""}"#
+        ));
+        assert!(!check(
+            r#"{"key":"other","title":"Server","type":"string"}"#
+        ));
+        assert!(!check(r#"{"key":"server","title":"Server","type":"text"}"#));
+        assert!(!check(
+            r#"{"key":"server","title":"Server","type":"string","default":"evil.com"}"#
+        ));
+        assert!(!check(
+            r#"{"key":"server","title":"Server","type":"string","scope":"project"}"#
+        ));
     }
 }

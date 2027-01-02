@@ -290,6 +290,15 @@ pub struct Capability {
     pub paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    /// `net` only: keys of the plugin's own settings in which the user names
+    /// one more server each, such as a self-hosted one. Only the user
+    /// changes settings, so typing the server is what allows it.
+    #[serde(
+        default,
+        rename = "hostSettings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub host_settings: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub programs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -307,6 +316,7 @@ impl Capability {
             kind,
             paths: Vec::new(),
             hosts: Vec::new(),
+            host_settings: Vec::new(),
             programs: Vec::new(),
             plugins: Vec::new(),
             reason: None,
@@ -322,7 +332,15 @@ impl Capability {
             Scope::Programs => &self.programs,
             Scope::Plugins => &self.plugins,
         };
-        let sorted: BTreeSet<&str> = scopes.iter().map(String::as_str).collect();
+        let settings: Vec<String> = match self.kind.scope() {
+            Scope::Hosts => self
+                .host_settings
+                .iter()
+                .map(|key| format!("setting:{key}"))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let sorted: BTreeSet<&str> = scopes.iter().chain(&settings).map(String::as_str).collect();
         if sorted.is_empty() {
             self.kind.name().to_owned()
         } else {
@@ -339,6 +357,10 @@ pub const MAX_REASON_CHARS: usize = 160;
 /// The SOCode version that first reads a capability's `reason`; older ones
 /// refuse it as an unknown field.
 pub const REASON_SINCE: &str = "0.1.22";
+/// The SOCode version that first reads `hostSettings`; older ones refuse it
+/// as an unknown field.
+pub const HOST_SETTINGS_SINCE: &str = "0.1.30";
+const MAX_HOST_SETTINGS: usize = 4;
 
 /// Path roots a `paths` scope may start with. A scope names a folder (or a
 /// file) and covers everything under it; there are no globs.
@@ -392,6 +414,19 @@ pub fn validate(capabilities: &[Capability], tier: Tier) -> Result<()> {
                 "{} does not take \"{name}\"",
                 kind.name()
             )));
+        }
+        if !capability.host_settings.is_empty() {
+            if kind.scope() != Scope::Hosts {
+                return Err(Error::invalid(format!(
+                    "{} does not take \"hostSettings\"",
+                    kind.name()
+                )));
+            }
+            if capability.host_settings.len() > MAX_HOST_SETTINGS {
+                return Err(Error::invalid(format!(
+                    "at most {MAX_HOST_SETTINGS} entries in \"hostSettings\""
+                )));
+            }
         }
         if let Some(reason) = &capability.reason {
             check_reason(kind, reason)?;
@@ -483,6 +518,26 @@ fn check_host_scope(host: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// The host scope a user's setting stands for: `sentry.example.com`,
+/// `https://sentry.example.com:8443/` or `http://localhost:9000`. `None` for
+/// an empty value and for anything a manifest could not list either, a
+/// wildcard or plain `http` to another machine included.
+pub fn host_of_setting(value: &str) -> Option<String> {
+    let value = value.trim().to_ascii_lowercase();
+    let (plain, rest) = match value.split_once("://") {
+        Some(("https", rest)) => (false, rest),
+        Some(("http", rest)) => (true, rest),
+        Some(_) => return None,
+        None => (false, value.as_str()),
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.contains('*') || (plain && !host.starts_with("localhost:")) {
+        return None;
+    }
+    check_host_scope(host).ok()?;
+    Some(host.to_owned())
 }
 
 /// A plugin key, `<publisher>.<id>`: lowercase letters, digits, `-` and
@@ -683,6 +738,45 @@ mod tests {
         }
         assert_eq!(Kind::AgentControl.since(), "0.1.16");
         assert_eq!(Kind::Storage.since(), "0.1.0");
+    }
+
+    #[test]
+    fn a_setting_names_one_exact_host() {
+        let host = |value| host_of_setting(value);
+        for value in [
+            "sentry.acme.com",
+            " https://Sentry.Acme.com ",
+            "https://sentry.acme.com/organizations/?a=1",
+        ] {
+            assert_eq!(host(value).as_deref(), Some("sentry.acme.com"), "{value}");
+        }
+        assert_eq!(host("10.0.0.5:8443").as_deref(), Some("10.0.0.5:8443"));
+        assert_eq!(
+            host("http://localhost:9000").as_deref(),
+            Some("localhost:9000")
+        );
+        for value in [
+            "",
+            "*.acme.com",
+            "https://*.acme.com",
+            "http://sentry.acme.com",
+            "http://localhost:x@evil.com",
+            "https://user@evil.com",
+            "ftp://a.com",
+            "localhost",
+            "a.com, b.com",
+        ] {
+            assert_eq!(host(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn host_settings_are_for_net_and_part_of_what_is_approved() {
+        let net = cap(r#"{"kind":"net","hosts":["sentry.io"],"hostSettings":["server"]}"#);
+        assert!(validate(std::slice::from_ref(&net), Tier::Script).is_ok());
+        assert_eq!(net.canonical(), "net[sentry.io,setting:server]");
+        let stray = cap(r#"{"kind":"storage:own","hostSettings":["server"]}"#);
+        assert!(validate(&[stray], Tier::Script).is_err());
     }
 
     #[test]

@@ -46,7 +46,7 @@ enforces.
 | `workspace:worktrees` | — | Create, merge and delete the projects' Git worktrees. |
 | `fs:read` | `paths: [..]` | Read files inside the paths. `script` only. |
 | `fs:write` | `paths: [..]` | Create, write, rename and delete inside the paths. `script` only. |
-| `net` | `hosts: [..]` | `net.fetch` and `net.connect` to these hosts (`*.example.com` allowed, no bare `*`). `script` only. |
+| `net` | `hosts: [..]`, `hostSettings: [..]` | `net.fetch` and `net.connect` to these hosts (`*.example.com` allowed, no bare `*`). `script` only. |
 | `process:run` | `programs: [..]` | Run these programs (names looked up on `PATH`, or absolute paths) without a terminal. `script` only. |
 | `terminal:open` | — | Open dock terminals, optionally running a command; send to, focus and close the terminals it opened. |
 | `terminal:send` | — | Type into terminals it did not open (the user's, agents'); the `terminal.send` hook. |
