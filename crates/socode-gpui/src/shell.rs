@@ -135,6 +135,8 @@ mod sidebar_peek;
 mod site_controls;
 mod space_reorder;
 mod sprint_mode;
+#[cfg(test)]
+mod star_notice_tests;
 mod start_card;
 mod tab_router;
 mod tab_switcher;

@@ -10,6 +10,7 @@ use crate::notifications::{
     linked_activity::{Cleanup, LinkedActivity, LinkedActivityEvent},
     platform, reminders,
     sent_notice::{NoticeKind, SentNotice},
+    star_notice::{self, StarNotice, StarNoticeEvent},
 };
 use std::{sync::mpsc::Receiver, time::Duration};
 
@@ -28,6 +29,9 @@ pub(super) struct State {
     pub plugin_notice: Entity<SentNotice>,
     pub git_notice: Entity<SentNotice>,
     pub chats_imported: Entity<SentNotice>,
+    pub star: Entity<StarNotice>,
+    /// When this launch looks at the star; `None` once it has.
+    star_check_at: Option<std::time::Instant>,
     pub reminder_error: Option<String>,
     pub github: Entity<GithubActivity>,
     linked: HashMap<i64, Entity<LinkedActivity>>,
@@ -83,6 +87,8 @@ impl State {
             plugin_notice: cx.new(|_| SentNotice::new(NoticeKind::PLUGIN)),
             git_notice: cx.new(|_| SentNotice::new(NoticeKind::GIT)),
             chats_imported: cx.new(|_| SentNotice::new(NoticeKind::CHATS_IMPORT)),
+            star: cx.new(|_| StarNotice::new()),
+            star_check_at: Some(std::time::Instant::now() + star_notice::LAUNCH_DELAY),
             reminder_error: None,
             github: cx.new(|_| GithubActivity::new(HashMap::new())),
             linked: HashMap::new(),
@@ -182,6 +188,19 @@ impl Shell {
                 this.harness_updates_changed(cx);
             },
         ));
+        let star = self.notification_state.star.clone();
+        self.observations
+            .push(cx.observe(&star, |_, _, cx| cx.notify()));
+        self.observations
+            .push(cx.subscribe(&star, |this, _, event, cx| {
+                let prefs = &mut this.workspace.preferences;
+                match event {
+                    StarNoticeEvent::Answered => prefs.star_answered = true,
+                    StarNoticeEvent::Later(after) => prefs.star_ask_after = *after,
+                }
+                this.sync_settings(cx);
+                this.persist(cx);
+            }));
         self.observations.push(cx.subscribe(
             &self.notification_state.approvals,
             |this, _, event, cx| match event {
@@ -323,6 +342,7 @@ impl Shell {
                         }
                         this.poll_reminders(cx);
                         this.poll_linked_activity(cx);
+                        this.poll_star(cx);
                         // Scheduled mutes expire without a preference change;
                         // redraw when one does, not on every tick.
                         let passed = this
@@ -943,6 +963,27 @@ impl Shell {
         }));
     }
 
+    /// Once per launch, looks whether to ask for a GitHub star. Waits for the
+    /// setup to close and for enough sessions.
+    fn poll_star(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.notification_state;
+        let ready = (state.star_check_at)
+            .is_some_and(|at| star_notice::preview() || std::time::Instant::now() >= at);
+        if cfg!(test) || !ready || self.onboarding.is_some() {
+            return;
+        }
+        if star_notice::preview() {
+            state.star_check_at = None;
+            let star = socode_core::github_star::Star::NotGiven;
+            return state.star.update(cx, |notice, cx| notice.checked(star, cx));
+        }
+        let now = socode_core::time::now_ms();
+        if star_notice::due(&self.workspace.preferences, self.order.len(), now) {
+            state.star_check_at = None;
+            state.star.update(cx, |star, cx| star.check(cx));
+        }
+    }
+
     /// Offers to update agents or the app wait until the setup is closed:
     /// their cards would cover its Continue button.
     fn updates_wait(&self) -> bool {
@@ -964,6 +1005,7 @@ impl Shell {
             state.chats_imported.read(cx).is_visible(),
             state.database_sent.read(cx).is_visible(),
             state.browser_grab.read(cx).is_visible(),
+            !self.updates_wait() && state.star.read(cx).is_visible(),
             !self.updates_wait() && state.harness.read(cx).card_visible(),
             !self.updates_wait()
                 && crate::app_update::entity(cx).is_some_and(|update| update.read(cx).is_visible()),
@@ -1090,6 +1132,9 @@ impl Shell {
                         .max_w_full()
                         .child(state.approvals.clone()),
                 )
+            })
+            .when(!wait && state.star.read(cx).is_visible(), |stack| {
+                stack.child(state.star.clone())
             })
             .when(!wait && state.harness.read(cx).card_visible(), |stack| {
                 stack.child(state.harness.clone())

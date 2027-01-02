@@ -27,6 +27,7 @@ pub mod files;
 pub mod follow_up;
 pub mod git;
 pub mod github_auth;
+pub mod github_star;
 pub mod harness_updates;
 pub mod inbox;
 pub mod instruction_files;

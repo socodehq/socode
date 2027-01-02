@@ -9,5 +9,6 @@ pub(crate) mod linked_activity;
 pub(crate) mod platform;
 pub(crate) mod reminders;
 pub(crate) mod sent_notice;
+pub(crate) mod star_notice;
 pub(crate) mod surface;
 pub(crate) mod tools_notice;

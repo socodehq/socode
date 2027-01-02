@@ -88,6 +88,15 @@ email address if you give one (a copyright report needs it). Only SOCode's
 reviewers read it, and it is deleted once it is dealt with. Your network
 address is used to limit requests, in memory only.
 
+## The GitHub star
+
+If you use the GitHub CLI (`gh`), SOCode asks GitHub through it, shortly after
+launch, whether your active account starred SOCode's repository. Only GitHub
+gets this question; SOCode's servers do not, and SOCode never sees your token.
+If there is no star, a card asks for one. The star is given only when you
+press its button. Once you have starred, or chose "Don't show again", SOCode
+does not ask GitHub again.
+
 ## Turning it off
 
 Settings > General > Privacy > "Share anonymous usage counts". Off, the

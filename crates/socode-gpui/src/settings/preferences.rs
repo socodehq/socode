@@ -44,6 +44,11 @@ pub(crate) struct Preferences {
     /// By harness, the version its updater could not deliver to this install:
     /// not offered again.
     pub harness_updates_unavailable: BTreeMap<String, String>,
+    /// The card asking for a GitHub star was answered, or the star was
+    /// already there: never ask again.
+    pub star_answered: bool,
+    /// That card was closed: not shown before this time (ms).
+    pub star_ask_after: u64,
     /// The terminal's text size in points.
     pub terminal_font_size: u32,
     /// Lines of history each new terminal keeps above the screen.
@@ -271,6 +276,8 @@ impl Default for Preferences {
             share_usage_counts: true,
             check_harness_updates: true,
             harness_updates_unavailable: BTreeMap::new(),
+            star_answered: false,
+            star_ask_after: 0,
             terminal_font_size: 13,
             terminal_scrollback: 2000,
             terminal_copy_on_select: false,
