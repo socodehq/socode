@@ -293,8 +293,9 @@ on the user's sessions `agents.sessions` lists; any other id fails with
 `not_found`.
 
 `agents.sessions` with `all: true` (0.1.30) lists the sessions of every
-project, except archived ones and those of projects the plugin is turned off
-in. `project` is the path of a session's project (0.1.30).
+project, except archived ones. `project` is the path of a session's project
+(0.1.30). Sessions of a project the plugin is turned off in are never listed,
+and every call on one fails with `not_found`.
 
 `agents.launch` starts with the user's defaults for the project and
 provider. `model` must be one the provider offers (`invalid_params`

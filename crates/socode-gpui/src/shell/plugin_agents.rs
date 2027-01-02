@@ -161,6 +161,12 @@ impl Shell {
                 .is_some_and(|monos| monos.read(cx).is_mono_session(id))
     }
 
+    /// Whether the user turned the plugin off in the session's project: its
+    /// sessions are then no more there for it than in a list of all projects.
+    fn plugin_off_for(&self, key: &str, id: i64, cx: &App) -> bool {
+        socode_core::plugin_scope::is_off(key, &self.session_metadata(id, cx).summary.cwd)
+    }
+
     /// The conversation a plugin's `AgentView` shows (one a plugin may act
     /// on), made live if only its summary is. `None` otherwise.
     pub(crate) fn plugin_view_session(
@@ -221,13 +227,11 @@ impl Shell {
             .filter_map(|id| {
                 let metadata = self.session_metadata(id, cx);
                 let cwd = &metadata.summary.cwd;
-                let wanted = match &only {
-                    Some(key) => path_key(cwd) == *key,
-                    None => {
-                        !metadata.summary.archived
-                            && !socode_core::plugin_scope::is_off(&request.key, cwd)
-                    }
-                };
+                let wanted = !socode_core::plugin_scope::is_off(&request.key, cwd)
+                    && match &only {
+                        Some(key) => path_key(cwd) == *key,
+                        None => !metadata.summary.archived,
+                    };
                 if !wanted {
                     return None;
                 }
@@ -374,7 +378,7 @@ impl Shell {
             Ok(prompt) => prompt,
             Err((code, message)) => return request.fail(code, message),
         };
-        if !self.plugin_controllable(id, cx) {
+        if !self.plugin_controllable(id, cx) || self.plugin_off_for(&request.key, id, cx) {
             return request.fail(ErrorCode::NotFound, format!("No session {id}"));
         }
         if self.session_metadata(id, cx).summary.archived {
@@ -414,7 +418,7 @@ impl Shell {
             Ok(id) => id,
             Err((code, message)) => return request.fail(code, message),
         };
-        if !self.plugin_controllable(id, cx) {
+        if !self.plugin_controllable(id, cx) || self.plugin_off_for(&request.key, id, cx) {
             return request.fail(ErrorCode::NotFound, format!("No session {id}"));
         }
         if request.method == "agents.focus" {
@@ -595,7 +599,7 @@ impl Shell {
                 }
             },
         };
-        if !self.plugin_visible(id, cx) {
+        if !self.plugin_visible(id, cx) || self.plugin_off_for(&request.key, id, cx) {
             return request.fail(ErrorCode::NotFound, format!("No session {id}"));
         }
         let store = self.store.clone();
@@ -620,7 +624,7 @@ impl Shell {
             Ok(id) => id,
             Err((code, message)) => return request.fail(code, message),
         };
-        if !self.plugin_visible(id, cx) {
+        if !self.plugin_visible(id, cx) || self.plugin_off_for(&request.key, id, cx) {
             return request.fail(ErrorCode::NotFound, format!("No session {id}"));
         }
         let provider = self.session_metadata(id, cx).summary.provider.clone();
@@ -1109,12 +1113,12 @@ mod agent_tests {
     }
 
     /// What the shell answers a plugin that was granted everything.
-    fn ask(
+    fn call(
         window: gpui::WindowHandle<Shell>,
         method: &str,
         params: Value,
         cx: &mut gpui::TestAppContext,
-    ) -> Value {
+    ) -> Result<Value, socode_core::plugins::socode_plugins::protocol::WireError> {
         let (reply, answer) = std::sync::mpsc::channel();
         let granted = socode_core::plugin_host::Granted {
             tier: socode_core::plugins::socode_plugins::Tier::Script,
@@ -1129,7 +1133,16 @@ mod agent_tests {
             })
             .unwrap();
         cx.run_until_parked();
-        answer.try_recv().unwrap().unwrap()
+        answer.try_recv().unwrap()
+    }
+
+    fn ask(
+        window: gpui::WindowHandle<Shell>,
+        method: &str,
+        params: Value,
+        cx: &mut gpui::TestAppContext,
+    ) -> Value {
+        call(window, method, params, cx).unwrap()
     }
 
     #[gpui::test]
@@ -1166,8 +1179,21 @@ mod agent_tests {
         let off = [(in_other.1.clone(), ["a.chat".to_owned()].into())].into();
         socode_core::plugin_scope::publish(off, &[]);
         let listed = list(json!({ "all": true }), cx);
+        let named = list(json!({ "project": in_other.1 }), cx);
+        let refused = [
+            "agents.focus",
+            "agents.stop",
+            "agents.archive",
+            "agents.transcript",
+            "agents.usage",
+        ]
+        .map(|method| call(window, method, json!({ "session": in_other.0 }), cx));
         socode_core::plugin_scope::publish(Default::default(), &[]);
         assert_eq!(listed, [in_front]);
+        assert!(named.is_empty());
+        for answer in refused {
+            assert_eq!(answer.unwrap_err().code, ErrorCode::NotFound);
+        }
 
         for (id, project) in [&in_other, &(front, "/work/monocode".to_owned())] {
             ask(window, "agents.focus", json!({ "session": id }), cx);
