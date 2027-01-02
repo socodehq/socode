@@ -105,7 +105,7 @@ impl WebPanel {
             title: title.to_owned(),
             url: plugin_editors::page_url(key, entry, &token),
             token,
-            page: crate::browser::EmbeddedPage::new(plugin_editors::profile(key)),
+            page: crate::browser::EmbeddedPage::new(plugin_editors::profile(key), cx),
             dark: !crate::theme::is_light(),
             engine,
             _engine_watch: engine_watch,

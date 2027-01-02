@@ -1520,7 +1520,7 @@ mod tests {
     #[gpui::test]
     fn a_notice_floats_over_pages_instead_of_covering_them(cx: &mut TestAppContext) {
         // With a page somewhere, the shell sweeps its frames.
-        let page = crate::browser::EmbeddedPage::new(Default::default());
+        let page = cx.update(|cx| crate::browser::EmbeddedPage::new(Default::default(), cx));
         page.register();
         let (window, _, _) = crate::shell::tests::window(cx);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);

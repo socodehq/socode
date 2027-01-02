@@ -213,3 +213,44 @@ fn a_page_with_no_picture_waits_only_a_moment_for_one(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!host.lingers.get());
 }
+
+struct Edited {
+    focus: FocusHandle,
+    ran: Rc<RefCell<Vec<socode_cef::EditCommand>>>,
+}
+
+impl Render for Edited {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let ran = self.ran.clone();
+        edit_commands(
+            div().size_full().track_focus(&self.focus),
+            Rc::new(move |command| ran.borrow_mut().push(command)),
+        )
+    }
+}
+
+/// Chromium hands the editing keys a page leaves alone to the app's menu: a
+/// plugin's page gets them back while it has focus.
+#[gpui::test]
+fn an_embedded_page_gets_the_edit_menu(cx: &mut TestAppContext) {
+    use socode_cef::EditCommand as E;
+    let ran = Rc::<RefCell<Vec<E>>>::default();
+    let (page, cx) = cx.add_window_view(|_, cx| Edited {
+        focus: cx.focus_handle(),
+        ran: ran.clone(),
+    });
+    cx.dispatch_action(input::SelectAll);
+    assert!(ran.borrow().is_empty(), "another field has the keyboard");
+    page.update_in(cx, |page, window, cx| window.focus(&page.focus, cx));
+    cx.run_until_parked();
+    cx.dispatch_action(input::SelectAll);
+    cx.dispatch_action(input::Copy);
+    cx.dispatch_action(input::Cut);
+    cx.dispatch_action(input::Paste);
+    cx.dispatch_action(input::Undo);
+    cx.dispatch_action(input::Redo);
+    assert_eq!(
+        *ran.borrow(),
+        [E::SelectAll, E::Copy, E::Cut, E::Paste, E::Undo, E::Redo]
+    );
+}

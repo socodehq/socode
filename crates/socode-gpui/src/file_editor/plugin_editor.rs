@@ -103,7 +103,7 @@ impl FileEditor {
             key: choice.key,
             title: choice.title,
             token,
-            page: crate::browser::EmbeddedPage::new(profile),
+            page: crate::browser::EmbeddedPage::new(profile, cx),
             version: 1,
             text: self.input.read(cx).content.to_string(),
             bytes: bytes.map(|b| Bytes {

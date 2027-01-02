@@ -3939,6 +3939,11 @@ impl<V> Host<V> {
         }
     }
 
+    /// Whether the page has AppKit's keyboard.
+    fn has_keyboard(&self) -> bool {
+        (self.view.borrow().as_ref()).is_some_and(Hosted::has_keyboard)
+    }
+
     /// Gives the keyboard back to GPUI's view if the page has it. True when
     /// it did.
     fn release_keyboard(&self) -> bool {
@@ -3956,6 +3961,20 @@ struct Hosted<V> {
 }
 
 impl<V> Hosted<V> {
+    fn has_keyboard(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_app_kit::NSView;
+            self.clip
+                .window()
+                .and_then(|window| window.firstResponder())
+                .and_then(|responder| responder.downcast::<NSView>().ok())
+                .is_some_and(|view| view.isDescendantOf(&self.clip))
+        }
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
     /// A page that has AppKit's first responder keeps it when GPUI focuses
     /// a field elsewhere (a chat's input), and hands it to the window, not
     /// to GPUI's view, when it is hidden. Either way the field shows its
@@ -3964,16 +3983,9 @@ impl<V> Hosted<V> {
     fn release_keyboard(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            use objc2_app_kit::NSView;
-            let Some(window) = self.clip.window() else {
+            let Some(window) = self.clip.window().filter(|_| self.has_keyboard()) else {
                 return false;
             };
-            let held = (window.firstResponder())
-                .and_then(|responder| responder.downcast::<NSView>().ok())
-                .is_some_and(|view| view.isDescendantOf(&self.clip));
-            if !held {
-                return false;
-            }
             // SAFETY: main thread; the clip is ours.
             if let Some(parent) = unsafe { self.clip.superview() } {
                 window.makeFirstResponder(Some(&parent));
@@ -4747,9 +4759,31 @@ pub(crate) type PageEvents = Rc<dyn Fn(socode_cef::BrowserEvent, &mut App)>;
 /// A bare Chromium page drawn in a GPUI element, for plugin editors
 /// (docs/native/plugins/ui.md §10): no address bar and no agent tools. It
 /// shows and hides with the frames that paint it, like a browser tab, and
-/// closes when dropped.
+/// closes when dropped. GPUI focus follows the keyboard into it, so the Edit
+/// menu's keys (⌘C/V/X/A/Z) reach the page rather than the field that had
+/// focus before.
 pub(crate) struct EmbeddedPage {
     host: Rc<Host<socode_cef::BrowserView>>,
+    focus: FocusHandle,
+    /// Hands the keyboard back once focus moves on; made with the view.
+    focus_out: Rc<RefCell<Option<Subscription>>>,
+}
+
+/// `d` with the Edit menu's commands, each handed to `run`.
+fn edit_commands(d: gpui::Div, run: Rc<dyn Fn(socode_cef::EditCommand)>) -> gpui::Div {
+    use socode_cef::EditCommand as E;
+    let to = |command: E| {
+        let run = run.clone();
+        move || run(command)
+    };
+    let (undo, redo, cut) = (to(E::Undo), to(E::Redo), to(E::Cut));
+    let (copy, paste, all) = (to(E::Copy), to(E::Paste), to(E::SelectAll));
+    d.on_action(move |_: &input::Undo, _, _| undo())
+        .on_action(move |_: &input::Redo, _, _| redo())
+        .on_action(move |_: &input::Cut, _, _| cut())
+        .on_action(move |_: &input::Copy, _, _| copy())
+        .on_action(move |_: &input::Paste, _, _| paste())
+        .on_action(move |_: &input::SelectAll, _, _| all())
 }
 
 thread_local! {
@@ -4775,7 +4809,7 @@ pub(crate) fn embedded_renderers() -> Vec<(socode_cef::Profile, u32)> {
 }
 
 impl EmbeddedPage {
-    pub(crate) fn new(profile: socode_cef::Profile) -> Self {
+    pub(crate) fn new(profile: socode_cef::Profile, cx: &App) -> Self {
         let host = Host::with_shared(Rc::default());
         *host.options.borrow_mut() = socode_cef::CreateOptions {
             profile,
@@ -4786,7 +4820,11 @@ impl EmbeddedPage {
             pages.retain(|page| page.strong_count() > 0);
             pages.push(Rc::downgrade(&host));
         });
-        Self { host }
+        Self {
+            host,
+            focus: cx.focus_handle(),
+            focus_out: Rc::default(),
+        }
     }
 
     /// The element that places the page. The first paint makes it: blank,
@@ -4799,11 +4837,26 @@ impl EmbeddedPage {
         events: PageEvents,
     ) -> gpui::AnyElement {
         let host = self.host.clone();
-        canvas(
+        let edited = self.host.clone();
+        let (focus, focus_out) = (self.focus.clone(), self.focus_out.clone());
+        let page = canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
                 let options = host.options.borrow().clone();
                 let (ready, events, url) = (ready.clone(), events.clone(), url.clone());
+                let followed = (Rc::downgrade(&host), focus.clone(), window.window_handle());
+                focus_out.borrow_mut().get_or_insert_with(|| {
+                    let host = Rc::downgrade(&host);
+                    window.on_focus_out(&focus, cx, move |_, window, _| {
+                        // Another app in front is not another field.
+                        if window.is_window_active()
+                            && let Some(host) = host.upgrade()
+                            && host.release_keyboard()
+                        {
+                            host.with_view(|view| view.set_focus(false));
+                        }
+                    })
+                });
                 host.paint(bounds, window, cx, move |parent, frame, cx| {
                     match socode_cef::BrowserView::create_with(
                         parent,
@@ -4816,6 +4869,9 @@ impl EmbeddedPage {
                             view.load_url(&url);
                             cx.spawn(async move |cx| {
                                 while let Ok(event) = receiver.recv().await {
+                                    if matches!(event, socode_cef::BrowserEvent::Focused) {
+                                        cx.update(|cx| follow_keyboard(&followed, cx));
+                                    }
                                     cx.update(|cx| events(event, cx));
                                 }
                             })
@@ -4830,8 +4886,13 @@ impl EmbeddedPage {
                 })
             },
         )
-        .size_full()
-        .into_any_element()
+        .size_full();
+        let edit = move |command| {
+            edited.with_view(|view| view.edit(command));
+        };
+        edit_commands(div().size_full().track_focus(&self.focus), Rc::new(edit))
+            .child(page)
+            .into_any_element()
     }
 
     /// Gives the keyboard back to GPUI if the page has it.
@@ -4844,6 +4905,26 @@ impl EmbeddedPage {
     pub(crate) fn register(&self) {
         self.host.register();
     }
+}
+
+/// Chromium took the keyboard for an embedded page (a click GPUI does not
+/// see): GPUI focus follows, if the page really has it.
+fn follow_keyboard(
+    (host, focus, window): &(
+        Weak<Host<socode_cef::BrowserView>>,
+        FocusHandle,
+        gpui::AnyWindowHandle,
+    ),
+    cx: &mut App,
+) {
+    if !host.upgrade().is_some_and(|host| host.has_keyboard()) {
+        return;
+    }
+    let _ = window.update(cx, |_, window, cx| {
+        if !focus.is_focused(window) {
+            window.focus(focus, cx);
+        }
+    });
 }
 
 impl Drop for EmbeddedPage {
