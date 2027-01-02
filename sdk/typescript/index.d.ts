@@ -132,6 +132,8 @@ export interface Capability {
   paths?: string[];
   /** `net`: host names, `*.example.com` allowed. */
   hosts?: string[];
+  /** `net`: keys of its settings in which the user enters one more server each (SOCode 0.1.30). */
+  hostSettings?: string[];
   /** `process:run`: program names on `PATH`, or absolute paths. */
   programs?: string[];
   /** `plugins:call`: plugin keys whose services it may call. */

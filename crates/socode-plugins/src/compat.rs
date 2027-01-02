@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::capabilities::REASON_SINCE;
+use crate::capabilities::{HOST_SETTINGS_SINCE, REASON_SINCE};
 use crate::contributions::{PANEL_AREAS_SINCE, Point};
 use crate::manifest::{Manifest, field_since};
 use crate::version::Version;
@@ -59,6 +59,16 @@ pub fn requirements(
     }
     if manifest.capabilities.iter().any(|c| c.reason.is_some()) {
         reqs.extend(requirement(REASON_SINCE, "capability reason".to_owned()));
+    }
+    if manifest
+        .capabilities
+        .iter()
+        .any(|c| !c.host_settings.is_empty())
+    {
+        reqs.extend(requirement(
+            HOST_SETTINGS_SINCE,
+            "capability `hostSettings`".to_owned(),
+        ));
     }
     let contributes = &manifest.contributes;
     for &point in Point::ALL {
@@ -213,6 +223,7 @@ mod tests {
                 .map(|(f, s)| (format!("field {f}"), *s)),
         );
         all.push(("capability reason".to_owned(), REASON_SINCE));
+        all.push(("host settings".to_owned(), HOST_SETTINGS_SINCE));
         all.push(("panel areas".to_owned(), PANEL_AREAS_SINCE));
         for (what, since) in all {
             let version = Version::parse(since).unwrap_or_else(|e| panic!("{what}: {e}"));

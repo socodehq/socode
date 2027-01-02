@@ -230,6 +230,13 @@ Scopes (1–32 entries each):
   (`api.github.com`), optionally a leading `*.` wildcard and a `:port`; no
   scheme. Requests are always `https`, except `localhost:<port>`, which must
   name its port and may then use `http`.
+- **`hostSettings`** (since 0.1.30, `net` only, at most 4): keys of the
+  plugin's own settings in which the user enters one more server each, such
+  as a self-hosted one. Each must be a global `string` setting without a
+  default. The value is a host name with an optional `:port`, or its URL; a
+  wildcard, a list, or plain `http` to anything but `localhost:<port>`
+  allows nothing. Only the user changes settings, and the consent screen
+  says "the server you enter in its setting …".
 - **`programs`**: a program name looked up on `PATH` (letters, digits, `-`,
   `_`, `.`), or an absolute path without `..`. Shells and interpreters
   (`sh`, `bash`, `env`, `sudo`, `osascript`, `python3`, `node`, …) are refused:

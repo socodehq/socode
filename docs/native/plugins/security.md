@@ -114,6 +114,9 @@ Scope syntax (1–32 entries per scope):
 - `hosts`: lowercase host names (`api.github.com`) or `*.example.com`, with
   an optional `:port`; requests are `https` only, except `localhost:<port>`
   when listed, which may use `http`.
+- `hostSettings` (`net`): settings whose value, typed by the user, is one
+  more exact host. It is read on every call, so clearing the setting ends the
+  access at once; WebSockets already open stay open until they close.
 - `programs`: program names resolved on `PATH`, or absolute paths. Arguments
   are passed as a list, never through a shell. Shells and interpreters are
   refused as programs, since they would turn the scope into "run anything".

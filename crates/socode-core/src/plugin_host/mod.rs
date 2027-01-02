@@ -74,6 +74,25 @@ pub struct Granted {
     pub settings: Value,
 }
 
+impl Granted {
+    /// The capabilities with the servers the user entered in the settings
+    /// that `hostSettings` names added to the hosts of `net`. Only the
+    /// global value counts, as the manifest check requires.
+    fn net_capabilities(&self) -> Vec<Capability> {
+        let mut capabilities = self.capabilities.clone();
+        for capability in &mut capabilities {
+            let servers: Vec<String> = capability
+                .host_settings
+                .iter()
+                .filter_map(|key| self.settings["values"][key].as_str())
+                .filter_map(socode_plugins::capabilities::host_of_setting)
+                .collect();
+            capability.hosts.extend(servers);
+        }
+        capabilities
+    }
+}
+
 pub struct HostApi {
     data_root: PathBuf,
     plugins: RwLock<HashMap<String, Granted>>,
@@ -353,8 +372,11 @@ impl Host for HostApi {
             m if m.starts_with("fs.") => {
                 fs::call(m, &params, &granted.capabilities, &self.roots(key))
             }
-            "net.fetch" => net::fetch(&params, &granted.capabilities),
-            m if m.starts_with("net.") => self.sockets.call(key, m, &params, &granted.capabilities),
+            "net.fetch" => net::fetch(&params, &granted.net_capabilities()),
+            m if m.starts_with("net.") => {
+                self.sockets
+                    .call(key, m, &params, &granted.net_capabilities())
+            }
             "process.run" => process::run(
                 &params,
                 &granted.capabilities,
