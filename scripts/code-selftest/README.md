@@ -24,7 +24,10 @@ SIGTERM) and `sigkill`. `scratches` (the Scratches tab, a new scratch and the
 folder it runs in) is not in the default run and needs only an environment
 with a `bin/python`. `memory` (the footer's Memory item and panel: a
 real click, its pages, a row's question, Disk usage measured, pressure and
-themes pictured) is not in the default run either. The reports are `result.json` and `report.json`.
+themes pictured) is not in the default run either. `floats` (a notification over a
+live browser page, and a dialog over one) is not either; it needs Chromium,
+so the app's bundle (`scripts/bundle-macos.sh`) and `SOCODE_SELFTEST_APP` set
+to the executable in it. The reports are `result.json` and `report.json`.
 
 Needs `~/Dev/socode-ide-fixture/.venv` (basedpyright, ruff, debugpy, pytest;
 read only; override with `SOCODE_SELFTEST_VENV`) and `uv`. The code is

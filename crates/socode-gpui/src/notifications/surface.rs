@@ -7,10 +7,12 @@ pub(crate) fn backdrop(radius: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            // A browser page under the card hides: GPUI cannot draw over it.
-            crate::browser::cover(bounds, window);
-            // Glass over a web page takes the page's colours (`popover`).
-            let light = light || crate::popover::over_page();
+            // GPUI cannot draw over a browser page, so the page gets a hole
+            // where the card is.
+            let floats = crate::browser::float_over(bounds, px(radius), window);
+            // Glass cannot blur a live page, and over a page's picture it
+            // takes the page's colours (`popover`).
+            let light = light || floats || crate::popover::over_page();
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             let quad = if light {
                 gpui::fill(bounds, opaque)

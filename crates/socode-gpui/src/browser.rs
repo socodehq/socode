@@ -2650,6 +2650,26 @@ impl BrowserPage {
         self.loading
     }
 
+    /// Where the page is and how it shows, for the self-test.
+    #[cfg(all(feature = "selftest", target_os = "macos"))]
+    pub(crate) fn place_probe(&self) -> serde_json::Value {
+        let host = &self.host;
+        let holes = (host.view.borrow().as_ref()).map(|hosted| hosted.clip.holes());
+        let holes: Vec<_> = (holes.unwrap_or_default().iter())
+            .map(|hole| [hole.x, hole.y, hole.width, hole.height])
+            .collect();
+        let bounds = host
+            .painted
+            .get()
+            .map(|(_, _, b)| [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f64::from));
+        serde_json::json!({
+            "placement": format!("{:?}", host.shown.get()),
+            "picture": host.snapshot.borrow().is_some(),
+            "holes": holes,
+            "bounds": bounds,
+        })
+    }
+
     /// The page has its Chromium view.
     pub(crate) fn has_view(&self) -> bool {
         self.host.view.borrow().is_some()
@@ -2729,10 +2749,9 @@ impl BrowserPage {
         let (width, height) = (size.width.max(320.), size.height.max(240.));
         let rect = NSRect::new(NSPoint::new(AWAY, AWAY), NSSize::new(width, height));
         let clip: Retained<mac::BrowserClip> = unsafe {
-            let clip = mac::BrowserClip::alloc(mtm).set_ivars(());
+            let clip = mac::BrowserClip::alloc(mtm).set_ivars(Default::default());
             msg_send![super(clip), initWithFrame: rect]
         };
-        let clip: Retained<NSView> = Retained::into_super(clip);
         clip.setWantsLayer(true);
         clip.setClipsToBounds(true);
         clip.setHidden(true);
@@ -3095,7 +3114,6 @@ impl BrowserPage {
         #[cfg(target_os = "macos")]
         {
             use objc2::{MainThreadMarker, MainThreadOnly, msg_send, rc::Retained};
-            use objc2_app_kit::NSView;
             use objc2_foundation::NSRect;
 
             if self.host.view.borrow().is_some() {
@@ -3108,10 +3126,9 @@ impl BrowserPage {
                 return false;
             };
             let clip: Retained<mac::BrowserClip> = unsafe {
-                let clip = mac::BrowserClip::alloc(mtm).set_ivars(());
+                let clip = mac::BrowserClip::alloc(mtm).set_ivars(Default::default());
                 msg_send![super(clip), initWithFrame: NSRect::ZERO]
             };
-            let clip: Retained<NSView> = Retained::into_super(clip);
             clip.setWantsLayer(true);
             clip.setClipsToBounds(true);
             view.reparent(Retained::as_ptr(&clip) as *mut std::ffi::c_void);
@@ -3565,6 +3582,58 @@ pub(crate) fn take_covers() -> Vec<Bounds<Pixels>> {
 struct Frame {
     epoch: u64,
     covers: Vec<Bounds<Pixels>>,
+    /// Cards painted in the frame's [`float_layer`].
+    floats: Vec<Float>,
+    /// Where the float layer's own bounds will stand in
+    /// `Window::overlay_bounds`, once it is being painted.
+    float_layer: Option<usize>,
+}
+
+/// A card over the window that pages stay live around: a hole of its shape
+/// is cut in the page, where the card, painted under it, shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Float {
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+}
+
+/// A [`Float`]'s hole in a page, in points from the clip's top left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hole {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+}
+
+impl Hole {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+}
+
+/// The holes `floats` cut in a page shown within `clipped`, in a window at
+/// interface scale `zoom` (see [`native_frame`]).
+fn holes(clipped: Bounds<Pixels>, floats: &[Float], zoom: f32) -> Vec<Hole> {
+    (floats.iter())
+        .filter(|float| float.bounds.intersects(&clipped))
+        .map(|float| {
+            let points = |v: Pixels| f64::from(v * zoom);
+            let (width, height) = (
+                points(float.bounds.size.width),
+                points(float.bounds.size.height),
+            );
+            Hole {
+                x: points(float.bounds.left() - clipped.left()),
+                y: points(float.bounds.top() - clipped.top()),
+                width,
+                height,
+                radius: points(float.radius).min(width / 2.).min(height / 2.),
+            }
+        })
+        .collect()
 }
 
 /// A Chromium view a [`Host`] places.
@@ -3643,6 +3712,22 @@ fn kept_placement(now: Placement, kept: bool, seen: bool) -> Option<Placement> {
 /// does not draw may never answer.
 const CAPTURE_PATIENCE: Duration = Duration::from_secs(3);
 
+/// The same while a covered page has no picture at all, so its place is
+/// blank.
+const BLANK_PATIENCE: Duration = Duration::from_millis(500);
+
+/// How long a page with no picture yet stays in place under an overlay for
+/// its first one, rather than leaving a blank.
+const PICTURE_HOLD: Duration = Duration::from_millis(150);
+
+/// A covered page's picture is taken again this long after the first try,
+/// then after twice as long each time: the page may have been loading, or
+/// Chromium may not have answered.
+const PICTURE_AGAIN: Duration = Duration::from_millis(300);
+
+/// The longest wait between tries while there is no picture.
+const PICTURE_AGAIN_MOST: Duration = Duration::from_secs(5);
+
 /// A Chromium view inside a clipping view of the window, and the last frame
 /// captured from it.
 struct Host<V> {
@@ -3656,6 +3741,12 @@ struct Host<V> {
     snapshot: RefCell<Option<Arc<RenderImage>>>,
     /// When the capture on its way was asked for.
     capturing: Cell<Option<Instant>>,
+    /// Covered, but left in place until its first picture comes
+    /// ([`PICTURE_HOLD`]).
+    lingers: Cell<bool>,
+    /// Counts the times it was covered, which ends the retries of earlier
+    /// ones.
+    covered: Cell<u64>,
     /// The page is gone: captures still on their way are dropped.
     released: Cell<bool>,
     /// The profile the page is created in ([`BrowserPage::set_profile`]).
@@ -3736,6 +3827,8 @@ impl<V> Default for Host<V> {
             registered: Cell::default(),
             snapshot: RefCell::default(),
             capturing: Cell::default(),
+            lingers: Cell::default(),
+            covered: Cell::default(),
             released: Cell::default(),
             agent: RefCell::default(),
             shared: Rc::default(),
@@ -3858,7 +3951,7 @@ impl<V> Host<V> {
 
 struct Hosted<V> {
     #[cfg(target_os = "macos")]
-    clip: objc2::rc::Retained<objc2_app_kit::NSView>,
+    clip: objc2::rc::Retained<mac::BrowserClip>,
     view: V,
 }
 
@@ -3928,6 +4021,7 @@ trait Swept {
         window_id: WindowId,
         epoch: u64,
         covers: &[Bounds<Pixels>],
+        floats: &[Float],
         window: &mut Window,
         cx: &mut App,
     );
@@ -4019,6 +4113,8 @@ impl<V: NativeView> Swept for Host<V> {
                 && at.x < rect.origin.x + rect.size.width
                 && at.y >= rect.origin.y
                 && at.y < rect.origin.y + rect.size.height
+                // A card floating over the page took it.
+                && !hosted.clip.in_hole(hosted.clip.convertPoint_fromView(at, None))
         };
         if hit {
             self.shared.user_input(input, now);
@@ -4030,6 +4126,7 @@ impl<V: NativeView> Swept for Host<V> {
         window_id: WindowId,
         epoch: u64,
         covers: &[Bounds<Pixels>],
+        floats: &[Float],
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -4042,6 +4139,11 @@ impl<V: NativeView> Swept for Host<V> {
         let kept = self.shared.leases.get() > 0;
         let next = shown(painted == epoch, bounds, covers, kept);
         let prev = self.shown.replace(next);
+        if next != Placement::Covered {
+            self.lingers.set(false);
+        } else if prev == Placement::Shown && self.snapshot.borrow().is_none() {
+            self.linger(cx);
+        }
         // A tab switch: the page leaving stays up a moment over the one
         // taking its place, which draws under it meanwhile.
         let (held, lowered) = SWITCHING.with(|s| {
@@ -4060,6 +4162,9 @@ impl<V: NativeView> Swept for Host<V> {
             return;
         }
         self.apply(prev, next);
+        if next == Placement::Shown || self.lingers.get() {
+            self.cut(&holes(bounds, floats, window.content_zoom()));
+        }
         if lowered {
             self.lower_for(SWITCH_HOLD, cx);
         }
@@ -4073,6 +4178,7 @@ impl<V: NativeView> Swept for Host<V> {
                 // Live while covered, so this capture is of the frame just
                 // left; until it comes, the last one shows, if any.
                 self.refresh_snapshot(cx);
+                self.retry_snapshot(cx);
                 if self.snapshot.borrow().is_some() {
                     window.on_next_frame(|window, _| window.refresh());
                 }
@@ -4133,6 +4239,75 @@ impl<V: NativeView> Host<V> {
                     host.set_depth(0.);
                 }
             });
+        })
+        .detach();
+    }
+
+    /// Cuts `holes` in the page, in place of the ones it has.
+    fn cut(&self, holes: &[Hole]) {
+        #[cfg(target_os = "macos")]
+        if let Some(hosted) = self.view.borrow().as_ref() {
+            hosted.clip.cut(holes);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = holes;
+    }
+
+    /// Just covered with no picture to stand in: the page stays in place
+    /// until one comes, at most [`PICTURE_HOLD`].
+    fn linger(self: &Rc<Self>, cx: &mut App) {
+        self.lingers.set(true);
+        let host = Rc::downgrade(self);
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(PICTURE_HOLD).await;
+            cx.update(|_| {
+                if let Some(host) = host.upgrade() {
+                    host.stop_lingering();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Moves a page that [`Host::linger`]s out of the window.
+    fn stop_lingering(&self) {
+        if self.lingers.replace(false) && self.shown.get() == Placement::Covered {
+            self.apply(Placement::Covered, Placement::Covered);
+        }
+    }
+
+    /// While the page stays covered, takes its picture again now and then
+    /// ([`PICTURE_AGAIN`]).
+    fn retry_snapshot(self: &Rc<Self>, cx: &mut App) {
+        let round = self.covered.get() + 1;
+        self.covered.set(round);
+        let host = Rc::downgrade(self);
+        cx.spawn(async move |cx| {
+            let mut wait = PICTURE_AGAIN;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let blank = cx.update(|cx| {
+                    let host = host.upgrade()?;
+                    if host.shown.get() != Placement::Covered
+                        || host.covered.get() != round
+                        || host.released.get()
+                    {
+                        return None;
+                    }
+                    // Out of the window, Chromium may count the page hidden
+                    // and never answer a capture; told that it shows, it
+                    // draws again (see `keep`).
+                    host.with_view(|view| view.set_visible(true));
+                    host.shared.shown_at.set(Some(Instant::now()));
+                    host.refresh_snapshot(cx);
+                    Some(host.snapshot.borrow().is_none())
+                });
+                let Some(blank) = blank else { return };
+                wait *= 2;
+                if blank {
+                    wait = wait.min(PICTURE_AGAIN_MOST);
+                }
+            }
         })
         .detach();
     }
@@ -4211,7 +4386,7 @@ impl<V: NativeView> Host<V> {
                     hosted.release_keyboard();
                 }
                 #[cfg(target_os = "macos")]
-                if next != Placement::Shown {
+                if next != Placement::Shown && !self.lingers.get() {
                     hosted
                         .clip
                         .setFrameOrigin(objc2_foundation::NSPoint::new(AWAY, AWAY));
@@ -4244,11 +4419,13 @@ impl<V: NativeView> Host<V> {
     /// Asks Chromium for the view's current frame, unless a capture is on
     /// its way. PNG decoding runs off the main thread.
     fn refresh_snapshot(self: &Rc<Self>, cx: &mut App) {
+        let patience = if self.snapshot.borrow().is_none() {
+            BLANK_PATIENCE
+        } else {
+            CAPTURE_PATIENCE
+        };
         if self.released.get()
-            || self
-                .capturing
-                .get()
-                .is_some_and(|asked| asked.elapsed() < CAPTURE_PATIENCE)
+            || (self.capturing.get()).is_some_and(|asked| asked.elapsed() < patience)
         {
             return;
         }
@@ -4269,7 +4446,7 @@ impl<V: NativeView> Host<V> {
             let png = match rx.recv().await {
                 Ok(Ok(png)) => Some(png),
                 Ok(Err(e)) => {
-                    log::debug!("browser: no snapshot: {e}");
+                    log::warn!("browser: no snapshot: {e}");
                     None
                 }
                 Err(_) => None,
@@ -4294,6 +4471,7 @@ impl<V: NativeView> Host<V> {
                     return;
                 };
                 host.set_snapshot(Some(image), None, cx);
+                host.stop_lingering();
                 if host.shown.get() == Placement::Covered
                     && let Some((window_id, ..)) = host.painted.get()
                     && let Some(window) = cx
@@ -4380,10 +4558,9 @@ impl<V: NativeView> Host<V> {
         let mut slot = self.view.borrow_mut();
         if slot.is_none() {
             let clip: Retained<mac::BrowserClip> = unsafe {
-                let clip = mac::BrowserClip::alloc(mtm).set_ivars(());
+                let clip = mac::BrowserClip::alloc(mtm).set_ivars(Default::default());
                 msg_send![super(clip), initWithFrame: rect]
             };
-            let clip: Retained<NSView> = Retained::into_super(clip);
             clip.setWantsLayer(true);
             clip.setClipsToBounds(true);
             parent.addSubview_positioned_relativeTo(&clip, NSWindowOrderingMode::Above, None);
@@ -4467,6 +4644,59 @@ pub(crate) fn cover(bounds: Bounds<Pixels>, window: &Window) {
     FRAMES.with(|f| f.borrow_mut().entry(id).or_default().covers.push(bounds));
 }
 
+/// Painted first in a deferred draw whose cards may float over live pages
+/// ([`float_over`]): the draw as a whole then covers no page, as other
+/// deferred draws do.
+pub(crate) fn float_layer() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |_, _, window, _| {
+            let id = window.window_handle().window_id();
+            // GPUI adds the draw's bounds here once it is painted.
+            let at = window.overlay_bounds().len();
+            FRAMES.with(|f| f.borrow_mut().entry(id).or_default().float_layer = Some(at));
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
+/// Marks a card with a 1 px border around `bounds` and corners of `radius`
+/// as floating over the pages under it, which stay live around it. Outside
+/// a [`float_layer`] it [`cover`]s them. True when a page is under it.
+pub(crate) fn float_over(bounds: Bounds<Pixels>, radius: Pixels, window: &Window) -> bool {
+    let id = window.window_handle().window_id();
+    let at = window.overlay_bounds().len();
+    let epoch = FRAMES.with(|f| {
+        let frames = f.borrow();
+        let frame = frames.get(&id)?;
+        (frame.float_layer == Some(at)).then_some(frame.epoch)
+    });
+    let Some(epoch) = epoch else {
+        cover(bounds, window);
+        return false;
+    };
+    let seen = bounds.intersect(&window.content_mask().bounds);
+    if seen.size.width <= px(0.) || seen.size.height <= px(0.) {
+        return false;
+    }
+    let bounds = seen.dilate(px(1.));
+    let live: Vec<Rc<dyn Swept>> =
+        HOSTS.with(|hosts| hosts.borrow().iter().filter_map(Weak::upgrade).collect());
+    // With no page no sweep takes the floats (see `cover`).
+    if live.is_empty() && !cfg!(test) {
+        return false;
+    }
+    FRAMES.with(|f| {
+        let mut frames = f.borrow_mut();
+        let floats = &mut frames.entry(id).or_default().floats;
+        floats.push(Float { bounds, radius });
+    });
+    (live.iter())
+        .filter_map(|host| host.plan(id, epoch, &[]))
+        .any(|(_, next, page)| next == Placement::Shown && page.intersects(&bounds))
+}
+
 /// For a window with no pages of its own (Browser mode's child window):
 /// what its overlays [`cover`]ed is dropped, as no sweep takes it.
 pub(crate) fn forget_covers(window: &Window) {
@@ -4487,6 +4717,22 @@ pub(crate) fn cover_element() -> impl IntoElement {
 thread_local! {
     /// What the last sweep took as covered, for tests.
     static SWEPT: RefCell<Vec<Bounds<Pixels>>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What the last sweep took as floating, for tests.
+    static FLOATED: RefCell<Vec<Float>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Where the last sweep saw cards floating over the pages, taken.
+#[cfg(test)]
+pub(crate) fn take_floated() -> Vec<Bounds<Pixels>> {
+    FLOATED.with(|f| {
+        (std::mem::take(&mut *f.borrow_mut()).iter())
+            .map(|float| float.bounds)
+            .collect()
+    })
 }
 
 /// What the last sweep took as covered, taken.
@@ -4592,6 +4838,12 @@ impl EmbeddedPage {
     pub(crate) fn release_keyboard(&self) {
         self.host.release_keyboard();
     }
+
+    /// As its first paint does: windows [`sweep`] from now on.
+    #[cfg(test)]
+    pub(crate) fn register(&self) {
+        self.host.register();
+    }
 }
 
 impl Drop for EmbeddedPage {
@@ -4600,34 +4852,46 @@ impl Drop for EmbeddedPage {
     }
 }
 
-/// Painted after everything else in a window: hides the views that were not
-/// painted in this frame, moves away the ones an overlay covers, and starts
-/// the next frame. Overlays are what called [`cover`], and every deferred
-/// draw (menus, popovers, modals) and tooltip GPUI painted in this frame
-/// (`Window::overlay_bounds`).
 /// Whether any Chromium view lives in this process (a browser tab, or an
 /// embedded page such as a plugin editor): then windows paint [`sweep`].
 pub(crate) fn has_pages() -> bool {
     HOSTS.with(|hosts| hosts.borrow().iter().any(|host| host.strong_count() > 0))
 }
 
+/// Painted after everything else in a window: hides the views that were not
+/// painted in this frame, moves away the ones an overlay covers, cuts holes
+/// in the others for the cards floating over them ([`float_over`]), and
+/// starts the next frame. Overlays are what called [`cover`], and every
+/// deferred draw (menus, popovers, modals) and tooltip GPUI painted in this
+/// frame (`Window::overlay_bounds`), but for the [`float_layer`].
 pub(crate) fn sweep() -> impl IntoElement {
     gpui::deferred(
         canvas(
             |_, _, _| {},
             |_, _, window, cx| {
                 let id = window.window_handle().window_id();
-                let (epoch, mut covers) = FRAMES.with(|f| {
+                let (epoch, mut covers, floats, float_layer) = FRAMES.with(|f| {
                     let mut frames = f.borrow_mut();
                     let frame = frames.entry(id).or_default();
                     let covers = std::mem::take(&mut frame.covers);
+                    let floats = std::mem::take(&mut frame.floats);
+                    let float_layer = frame.float_layer.take();
                     let epoch = frame.epoch;
                     frame.epoch += 1;
-                    (epoch, covers)
+                    (epoch, covers, floats, float_layer)
                 });
-                covers.extend_from_slice(window.overlay_bounds());
+                // A layer with no card painted nothing, so it has no bounds.
+                let float_layer = float_layer.filter(|_| !floats.is_empty());
+                covers.extend(
+                    (window.overlay_bounds().iter().enumerate())
+                        .filter(|(at, _)| Some(*at) != float_layer)
+                        .map(|(_, bounds)| *bounds),
+                );
                 #[cfg(test)]
-                SWEPT.with(|s| s.borrow_mut().clone_from(&covers));
+                {
+                    SWEPT.with(|s| s.borrow_mut().clone_from(&covers));
+                    FLOATED.with(|f| f.borrow_mut().clone_from(&floats));
+                }
                 let live: Vec<Rc<dyn Swept>> = HOSTS.with(|hosts| {
                     let mut hosts = hosts.borrow_mut();
                     hosts.retain(|host| host.strong_count() > 0);
@@ -4648,7 +4912,7 @@ pub(crate) fn sweep() -> impl IntoElement {
                 SWITCHING.with(|s| *s.borrow_mut() = switching);
                 let mut stands_in = false;
                 for host in live {
-                    host.clone().sweep(id, epoch, &covers, window, cx);
+                    host.clone().sweep(id, epoch, &covers, &floats, window, cx);
                     stands_in |= host.stands_in();
                 }
                 SWITCHING.with(|s| *s.borrow_mut() = Default::default());
@@ -4705,8 +4969,14 @@ pub(crate) fn show_share_menu(_: &std::path::Path, _: Bounds<Pixels>, _: &Window
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use objc2::{MainThreadOnly, define_class, runtime::NSObjectProtocol};
+    use super::Hole;
+    use objc2::{
+        DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained,
+        runtime::NSObjectProtocol,
+    };
     use objc2_app_kit::NSView;
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use std::cell::RefCell;
 
     /// The AppKit view GPUI draws `window` in.
     pub(super) fn content_view(window: &gpui::Window) -> Option<&NSView> {
@@ -4763,6 +5033,7 @@ mod mac {
         #[unsafe(super(NSView))]
         #[name = "SOCodeBrowserClip"]
         #[thread_kind = MainThreadOnly]
+        #[ivars = RefCell<Cut>]
         pub(super) struct BrowserClip;
         unsafe impl NSObjectProtocol for BrowserClip {}
         impl BrowserClip {
@@ -4770,8 +5041,97 @@ mod mac {
             fn flipped(&self) -> bool {
                 true
             }
+
+            /// Nothing in a hole: the event goes on to GPUI's view, which
+            /// drew the card there.
+            #[unsafe(method_id(hitTest:))]
+            fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+                // SAFETY: main thread; `point` is in the superview's space.
+                let parent = unsafe { self.superview() };
+                if self.in_hole(self.convertPoint_fromView(point, parent.as_deref())) {
+                    None
+                } else {
+                    // SAFETY: NSView's own method, with its argument.
+                    unsafe { msg_send![super(self), hitTest: point] }
+                }
+            }
         }
     );
+
+    /// The holes in a clip, and the clip's size they were cut at.
+    #[derive(Default)]
+    pub(super) struct Cut {
+        holes: Vec<Hole>,
+        size: (f64, f64),
+    }
+
+    impl BrowserClip {
+        /// Whether `point`, in the clip's own space, is in a hole.
+        pub(super) fn in_hole(&self, point: NSPoint) -> bool {
+            (self.ivars().borrow().holes.iter()).any(|hole| hole.contains(point.x, point.y))
+        }
+
+        #[cfg(feature = "selftest")]
+        pub(super) fn holes(&self) -> Vec<Hole> {
+            self.ivars().borrow().holes.clone()
+        }
+
+        /// Cuts `holes` in place of the ones it has, as a mask of its layer:
+        /// what GPUI painted under the page shows in them.
+        pub(super) fn cut(&self, holes: &[Hole]) {
+            use objc2_core_graphics::{CGMutablePath, CGPath};
+            use objc2_quartz_core::{CAShapeLayer, CATransaction, kCAFillRuleEvenOdd};
+
+            let bounds = self.bounds();
+            let size = (bounds.size.width, bounds.size.height);
+            {
+                let mut cut = self.ivars().borrow_mut();
+                if cut.holes == holes && (holes.is_empty() || cut.size == size) {
+                    return;
+                }
+                cut.holes = holes.to_vec();
+                cut.size = size;
+            }
+            let Some(layer) = self.layer() else { return };
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            if holes.is_empty() {
+                // SAFETY: no mask is a valid one.
+                unsafe { layer.setMask(None) };
+            } else {
+                let path = CGMutablePath::new();
+                // SAFETY: a null transform is none; each radius is at most
+                // half of its rectangle's sides.
+                unsafe {
+                    let whole = self.convertRectToLayer(bounds);
+                    CGMutablePath::add_rect(Some(&path), std::ptr::null(), whole);
+                    for hole in holes {
+                        let rect = NSRect::new(
+                            NSPoint::new(hole.x, hole.y),
+                            NSSize::new(hole.width, hole.height),
+                        );
+                        CGMutablePath::add_rounded_rect(
+                            Some(&path),
+                            std::ptr::null(),
+                            self.convertRectToLayer(rect),
+                            hole.radius,
+                            hole.radius,
+                        );
+                    }
+                }
+                let path: &CGPath = &path;
+                let mask = CAShapeLayer::new();
+                mask.setFrame(layer.bounds());
+                mask.setContentsScale(layer.contentsScale());
+                // SAFETY: QuartzCore's constant.
+                mask.setFillRule(unsafe { kCAFillRuleEvenOdd });
+                mask.setPath(Some(path));
+                // SAFETY: a new layer, in no tree.
+                unsafe { layer.setMask(Some(&mask)) };
+            }
+            CATransaction::commit();
+        }
+    }
 }
 
 /// Windows and Linux get Chromium later; until then

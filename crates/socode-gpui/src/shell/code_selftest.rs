@@ -25,6 +25,8 @@ use std::{
 
 mod agent;
 mod debugging;
+#[cfg(target_os = "macos")]
+mod floats;
 mod insight;
 mod memory;
 mod running;
@@ -112,6 +114,11 @@ impl Driver {
         // Not in the default run: `--only search`.
         if only.split(',').any(|name| name == "search") {
             self.search(cx).await;
+        }
+        // Not in the default run: `--only floats`.
+        #[cfg(target_os = "macos")]
+        if only.split(',').any(|name| name == "floats") {
+            self.floats(cx).await;
         }
         // Not in the default run: `--only memory`.
         if only.split(',').any(|name| name == "memory") {

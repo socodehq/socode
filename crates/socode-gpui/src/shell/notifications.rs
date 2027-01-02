@@ -1112,6 +1112,7 @@ impl Shell {
             .items_end()
             .gap(px(8.))
             .child(state.region.probe())
+            .child(crate::browser::float_layer())
             // The toggle sits in the corner, where the pill appears.
             .when(count > 0 && !minimized, |stack| {
                 stack.child(cards).child(minimize_button(cx))
@@ -1515,6 +1516,33 @@ fn notices_pill(count: usize, cx: &mut Context<Shell>) -> impl IntoElement {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn a_notice_floats_over_pages_instead_of_covering_them(cx: &mut TestAppContext) {
+        // With a page somewhere, the shell sweeps its frames.
+        let page = crate::browser::EmbeddedPage::new(Default::default());
+        page.register();
+        let (window, _, _) = crate::shell::tests::window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |shell, _, cx| {
+                shell.error = Some("Could not save workspace".into());
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let floated = crate::browser::take_floated();
+        // The card and the button that folds it.
+        assert_eq!(floated.len(), 2, "{floated:?}");
+        let covers = crate::browser::take_swept();
+        for card in floated {
+            assert!(
+                !covers.iter().any(|cover| cover.intersects(&card)),
+                "{card:?} under {covers:?}"
+            );
+        }
+        drop(page);
+    }
 
     #[gpui::test]
     fn error_cards_share_bottom_right_stack_and_dismiss_independently(cx: &mut TestAppContext) {
