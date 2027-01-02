@@ -943,6 +943,8 @@ mod tests {
             })
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        // The taps are timed by the clock: the slow first draw must not fall between them.
+        visual.run_until_parked();
         for _ in 0..2 {
             visual.simulate_modifiers_change(shift(true));
             visual.simulate_modifiers_change(shift(false));
