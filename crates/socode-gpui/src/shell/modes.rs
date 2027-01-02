@@ -2185,6 +2185,22 @@ fn dev_window_input(
                     cx,
                 );
             }
+            "scroll" => {
+                let at = (arg.split_whitespace())
+                    .map(|n| n.parse().map(px).map_err(|_| "not a number"))
+                    .collect::<Result<Vec<Pixels>, _>>()?;
+                let [x, y, down] = at[..] else {
+                    return Err("scroll <x> <y> <pixels down>".into());
+                };
+                window.dispatch_event(
+                    gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                        position: gpui::point(x, y),
+                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), -down)),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            }
             // A left drag in window coordinates, which may end outside the
             // window: `drag <x> <y> <to x> <to y>`.
             // `pull` is the same without letting go.
@@ -2236,7 +2252,7 @@ fn dev_window_input(
         }
         Ok(())
     };
-    matches!(verb, "keys" | "type" | "click" | "drag" | "pull").then(|| run(window, cx))
+    matches!(verb, "keys" | "type" | "click" | "drag" | "pull" | "scroll").then(|| run(window, cx))
 }
 
 /// `[title](url)`, with the brackets in the title escaped.
@@ -2264,7 +2280,7 @@ impl Shell {
     /// `click <x> <y>`, `drag <x> <y> <to x> <to y>`, `other <one of these
     /// four>`, `pull` as `drag` but still held (in the front detached window), `size <width> <height>`, `detach` (the active tab
     /// to a window of its own), `attach` (all back), `emulator-picker` and
-    /// `emulator-pick <device id>`.
+    /// `emulator-pick <device id>`, and `scroll <x> <y> <pixels down>`.
     pub(super) fn start_modes_dev_hook(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(file) = std::env::var_os("SOCODE_MODES_DEV").filter(|f| !f.is_empty()) else {
             return;

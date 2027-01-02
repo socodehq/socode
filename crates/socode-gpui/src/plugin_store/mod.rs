@@ -13,6 +13,7 @@ pub(crate) mod parts;
 mod ratings;
 mod settings;
 mod sheet;
+mod shelves;
 pub(crate) mod state;
 mod style;
 
@@ -150,6 +151,8 @@ pub(crate) struct PluginsView {
     author: Option<String>,
     sort: discover::Sort,
     shown: usize,
+    /// The themes collection shows all of them.
+    all_themes: bool,
     documents: Option<Documents>,
     menu: Option<OpenMenu>,
     slots: HashMap<String, AnchorSlot>,
@@ -209,6 +212,7 @@ impl PluginsView {
             author: None,
             sort: discover::Sort::Installs,
             shown: PAGE_SIZE,
+            all_themes: false,
             documents: None,
             menu: None,
             slots: HashMap::new(),

@@ -7,13 +7,14 @@ use gpui::{
 use serde_json::json;
 use socode_core::plugin_catalog::Update;
 use socode_core::plugins::socode_plugins::catalog::types::Release;
-use socode_core::plugins::socode_plugins::catalog::{PluginEntry, Summary};
+use socode_core::plugins::socode_plugins::catalog::{Collection, PluginEntry, Summary};
 use socode_core::store::Store as Database;
 
 use super::account::{People, Turn};
 use super::discover::{Sort, found};
 use super::installed::what_is_new;
 use super::page::page_text;
+use super::shelves::{groups, theme_name};
 use super::state::{self, Standing, Store};
 use super::{Place, PluginsView, Sheet, Tab};
 use crate::settings::{Preferences, palette, theme_options};
@@ -1036,4 +1037,108 @@ fn a_panel_has_its_tab_until_it_is_turned_off_and_says_how_to_open_it(cx: &mut T
     visual.run_until_parked();
     assert!(!shown(visual));
     assert_eq!(saved().as_deref(), Some(r#"{"shown":true,"area":"right"}"#));
+}
+
+fn collections() -> Vec<Collection> {
+    serde_json::from_value(json!([
+        {"id": "covers", "title": "Covers", "plugins": ["socode.word"]},
+        {"id": "files", "title": "Files", "description": "Beside your code.",
+         "plugins": ["socode.sheet", "socode.word"]},
+        {"id": "break", "title": "Take a break", "plugins": ["socode.lounge"]},
+        {"id": "themes", "title": "Themes", "plugins": ["socode.theme-0"]},
+        {"id": "gone", "title": "Nothing listed", "plugins": ["socode.gone"]},
+    ]))
+    .unwrap()
+}
+
+fn own_plugins() -> Vec<Summary> {
+    let mut list = vec![
+        summary("socode.word", "Word", "sealed", "editors", 9),
+        summary("socode.sheet", "Sheet", "sealed", "editors", 8),
+        summary("socode.lounge", "Lounge", "network", "productivity", 7),
+        summary("socode.other", "Other", "sealed", "other", 6),
+    ];
+    list.extend((0..9).map(|ix| {
+        let name = format!("Theme {ix}");
+        summary(
+            &format!("socode.theme-{ix}"),
+            &name,
+            "colors-only",
+            "themes",
+            0,
+        )
+    }));
+    list
+}
+
+#[test]
+fn every_plugin_is_in_one_collection() {
+    let list = own_plugins();
+    let told: Vec<(String, usize)> = (groups(&list, &collections()).iter())
+        .map(|g| (g.id.clone(), g.plugins.len()))
+        .collect();
+    let want = [("files", 2), ("break", 1), ("themes", 9), ("more", 1)];
+    assert_eq!(told, want.map(|(id, n)| (id.to_owned(), n)));
+    // The order is the list's, not the collection's.
+    assert_eq!(
+        groups(&list, &collections())[0].plugins[0].key,
+        "socode.word"
+    );
+    // A catalog with covers only leaves one shelf.
+    assert!(groups(&list, &collections()[..1]).is_empty());
+
+    assert_eq!(theme_name("GitHub Theme for SOCode"), "GitHub");
+    assert_eq!(theme_name("Nord for SOCode"), "Nord");
+    assert_eq!(theme_name("My Theme"), "My Theme");
+}
+
+#[gpui::test]
+fn the_official_shelf_shows_collections_until_something_is_searched(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = window(store(dir.path()), cx);
+    cx.update(|cx| {
+        let store = cx.global_mut::<Store>();
+        store.index = own_plugins();
+        store.collections = collections();
+        store.checked_at = Some(1);
+        for s in own_plugins() {
+            store.entries.insert(s.key.clone(), entry(&s).into());
+        }
+    });
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let inside = |visual: &mut VisualTestContext, group, card| {
+        let group = visual.debug_bounds(group).unwrap();
+        group.contains(&visual.debug_bounds(card).unwrap().center())
+    };
+    for (group, card) in [
+        ("plugins-group-files", "plugin-card-socode.sheet"),
+        ("plugins-group-break", "plugin-card-socode.lounge"),
+        ("plugins-group-themes", "plugin-card-socode.theme-0"),
+        ("plugins-group-more", "plugin-card-socode.other"),
+    ] {
+        assert!(inside(visual, group, card), "{card} is not in {group}");
+    }
+
+    // Two rows of themes, and the rest on request.
+    assert!(visual.debug_bounds("plugin-card-socode.theme-8").is_none());
+    window
+        .update(visual, |view, _, cx| {
+            view.scroll.scroll_to_bottom();
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    click(visual, "plugins-all-themes");
+    assert!(visual.debug_bounds("plugin-card-socode.theme-8").is_some());
+
+    window
+        .update(visual, |view, _, cx| {
+            view.category = Some("themes".into());
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("plugins-group-themes").is_none());
+    assert!(visual.debug_bounds("plugin-card-socode.theme-8").is_some());
 }

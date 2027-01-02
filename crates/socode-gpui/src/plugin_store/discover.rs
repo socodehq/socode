@@ -1,4 +1,4 @@
-//! Discover: the featured plugins, the themes, then SOCode's own plugins and
+//! Discover: the featured plugins, then SOCode's own plugins in collections and
 //! the community's, with search, categories and an order (marketplace.md
 //! §9.2). What a plugin may reach is told on its page and before installing.
 
@@ -6,12 +6,12 @@ use gpui::{
     AnyElement, Context, Focusable, FontWeight, Role, SharedString, Window, div, linear_color_stop,
     linear_gradient, prelude::*, px,
 };
-use socode_core::plugins::socode_plugins::catalog::{Risk, Summary};
+use socode_core::plugins::socode_plugins::catalog::{Collection, Risk, Summary};
 
 use super::parts::{author, beam, capital, mark, official, signature};
-use super::ratings::rating_fact;
+use super::shelves::{facts, groups};
 use super::state::{self, Store};
-use super::style::{Ink, Look, art, button, cover_art, fact, fade, glyph, rounded};
+use super::style::{Ink, Look, art, button, cover_art, fade, glyph};
 use super::{MAX_WIDTH, MenuFor, PAGE_SIZE, PluginsView};
 use crate::popover::{MenuAction, MenuItem};
 
@@ -194,15 +194,9 @@ impl PluginsView {
         let error = store.offline.clone();
         let chips = categories(&store.index);
         let tops = if plain { featured(store) } else { Vec::new() };
-        let themes: Vec<Summary> = if plain {
-            let themes = found(&store.index, "", Some("themes"), None, Sort::Installs);
-            if themes.len() >= 3 {
-                themes.into_iter().take(3).cloned().collect()
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
+        let collections = match plain {
+            true => store.collections.clone(),
+            false => Vec::new(),
         };
         let list = found(
             &store.index,
@@ -230,32 +224,6 @@ impl PluginsView {
             if !tops.is_empty() {
                 content = content.child(self.covers(&tops, width, narrow, ink, cx));
             }
-            if !themes.is_empty() {
-                content = content
-                    .child(
-                        section("Themes", "For windows, the editor and terminals.", ink).child(
-                            button(
-                                "plugins-all-themes",
-                                "See all",
-                                Look::Quiet,
-                                false,
-                                true,
-                                ink,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.category = Some("themes".into());
-                                cx.notify();
-                            })),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(if narrow { 1 } else { 3 })
-                            .gap(px(14.))
-                            .children(themes.iter().map(|s| self.theme_card(s, ink, cx))),
-                    );
-            }
             content = content
                 .children((!plain).then(|| self.results_head(&query, total, by, ink)))
                 .child(self.controls(chips, plain, ink, cx));
@@ -280,7 +248,14 @@ impl PluginsView {
                 );
             } else {
                 if !own.is_empty() {
-                    content = content.child(self.official_shelf(&own, narrow, ink, cx));
+                    content = content.child(self.official_shelf(
+                        &own,
+                        &collections,
+                        width,
+                        narrow,
+                        ink,
+                        cx,
+                    ));
                 }
                 if !others.is_empty() || plain {
                     content = content.child(self.community_shelf(&others, narrow, ink, cx));
@@ -594,71 +569,6 @@ impl PluginsView {
             .into_any_element()
     }
 
-    /// A theme with its picture.
-    fn theme_card(&mut self, s: &Summary, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
-        state::open_entry(&s.key, cx);
-        let picture = (cx.global::<Store>().entries.get(&s.key))
-            .and_then(|e| e.images.first())
-            .map(|i| i.url.clone())
-            .and_then(|name| state::picture(&name, cx));
-        let open = s.key.clone();
-        div()
-            .id(SharedString::from(format!("plugin-theme-{}", s.key)))
-            .role(Role::Link)
-            .aria_label(s.name.clone())
-            .cursor_pointer()
-            .child(
-                div()
-                    .relative()
-                    .h(px(172.))
-                    .rounded(px(14.))
-                    .overflow_hidden()
-                    .child(art("store-blue.webp").rounded(px(14.)))
-                    .when_some(picture, |d, path| {
-                        d.child(
-                            crate::image_memory::preview(path)
-                                .absolute()
-                                .inset_0()
-                                .size_full()
-                                .rounded(px(14.))
-                                .object_fit(gpui::ObjectFit::Cover),
-                        )
-                    })
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(14.))
-                            .border_1()
-                            .border_color(ink.edge),
-                    ),
-            )
-            .child(
-                div()
-                    .mt(px(11.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(self.icon(&s.key, 36., ink, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(s.name.clone()),
-                            )
-                            .child(author(s, ink)),
-                    )
-                    .child(self.action(&s.key, false, ink, cx)),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.open_plugin(open.clone(), cx)))
-            .into_any_element()
-    }
-
     /// What a search, a category or an author found.
     fn results_head(&self, query: &str, total: usize, by: Option<String>, ink: &Ink) -> AnyElement {
         let title = match (by, &self.category, query.trim()) {
@@ -710,10 +620,14 @@ impl PluginsView {
     fn official_shelf(
         &mut self,
         list: &[Summary],
+        collections: &[Collection],
+        width: f32,
         narrow: bool,
         ink: &Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let pad = if narrow { 14. } else { 20. };
+        let groups = groups(list, collections);
         let head = div()
             .px(px(8.))
             .pt(px(if narrow { 16. } else { 26. }))
@@ -742,15 +656,22 @@ impl PluginsView {
             .debug_selector(|| "plugins-official".into())
             .relative()
             .overflow_hidden()
-            .p(px(if narrow { 14. } else { 20. }))
+            .p(px(pad))
             .rounded(px(20.))
             .border_1()
             .border_color(ink.edge)
             .bg(ink.card)
             .when(ink.art, |d| d.child(beam(340., 20.)))
             .child(head)
-            .child(self.cards(list, narrow, ink, cx))
-            .children(self.more_cards("plugins-more-official", list.len(), ink, cx))
+            .map(|d| {
+                if groups.is_empty() {
+                    d.child(self.cards(list, narrow, ink, cx))
+                        .children(self.more_cards("plugins-more-official", list.len(), ink, cx))
+                } else {
+                    // Inside the padding and the border.
+                    d.child(self.groups(groups, width - 2. * pad - 2., narrow, ink, cx))
+                }
+            })
             .into_any_element()
     }
 
@@ -902,7 +823,6 @@ impl PluginsView {
         let ink = *ink;
         let open = s.key.clone();
         let selector = format!("plugin-card-{}", s.key);
-        let rating = s.rating.filter(|r| r.count > 0);
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
@@ -951,30 +871,14 @@ impl PluginsView {
                             .text_color(ink.muted)
                             .child(s.tagline.clone()),
                     )
-                    .when(s.installs > 0 || rating.is_some(), |d| {
-                        d.child(
-                            div()
-                                .mt(px(6.))
-                                .flex()
-                                .gap(px(12.))
-                                .text_size(px(12.))
-                                .when(s.installs > 0, |d| {
-                                    d.child(fact(
-                                        "arrow-down-circle",
-                                        rounded(s.installs),
-                                        ink.faint,
-                                    ))
-                                })
-                                .children(rating.map(|r| rating_fact(r, ink.faint))),
-                        )
-                    }),
+                    .children(facts(s, &ink).map(|d| d.mt(px(6.)))),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.open_plugin(open.clone(), cx)))
             .into_any_element()
     }
 }
 
-fn count(total: usize) -> String {
+pub(super) fn count(total: usize) -> String {
     format!("{total} {}", if total == 1 { "plugin" } else { "plugins" })
 }
 

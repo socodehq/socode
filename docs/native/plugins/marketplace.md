@@ -697,10 +697,18 @@ changes to either.
 
 - Search across name, tagline, keywords, publisher, command and tool titles
   (client side over `index.json`, typo tolerant).
-- Featured (collections from `featured.json`) and themes come first, then two
+- Featured (the first collection of `featured.json`) comes first, then two
   shelves that never mix: **Official**, SOCode's own plugins on a panel with
   the light of socode.dev's first screen, and **Community**, everyone
   else's. Search, a category and an author's list use the same two shelves.
+- While nothing is searched or filtered, the official shelf is divided into
+  the other collections of `featured.json`, in their order (decided
+  2027-01-02). A collection is one panel of rows; its only plugin is a wide
+  card with a picture; `themes` is tiles with pictures, two rows until "See
+  all". These cards leave out the author, which the shelf's head tells, and
+  the themes' "for SOCode". The chosen order applies inside each collection.
+  A plugin no collection names is under "More" at the end, a theme under
+  `themes`. Without those collections the shelf is one grid of cards.
 - Categories: themes, editors, languages, agents, cloud, data, productivity,
   other.
 - Sort: popular (installs), trending (7 days), top rated, newest,
